@@ -1,0 +1,49 @@
+# Battle Realms static recompilation for ARM64 Android
+
+Work in progress. A static recompiler that translates the original Windows
+build of *Battle Realms: Zen Edition* (`Battle_Realms_F.exe`) from x86 to C and
+runs it natively on ARM64 Android, so the game logic is the original code
+rather than a reimplementation. A host runtime provides the Win32, COM,
+Direct3D 9, DirectSound and ACM APIs the game imports; Direct3D 9 is
+translated to OpenGL ES 3.
+
+**No game files are included.** This repository holds only the tools and the
+runtime. Everything derived from the game (IDA databases, the generated C,
+binaries and assets) is produced locally under `build/` from your own
+installation and is ignored by git.
+
+## Status
+
+- The recompiled game boots on an ARM64 phone and renders its main menu through
+  OpenGL ES 3, then stops at the game's own Steam check.
+- For offline LAN play, the Goldberg emulator (gbe_fork) `steam_api.dll` is
+  recompiled as a second guest module at a fixed base of `0x51000000`. It
+  compiles; it has not been run on a device yet.
+- Lifted instructions: 1,060,648 of 1,060,784 in the exe and 1,985,981 of
+  1,987,667 in `steam_api.dll`. The remainder are CPUID-gated SSSE3+/AVX paths
+  or data that decodes as code.
+- Not done yet: structured and C++ exception handling, the remaining
+  Winsock/KERNEL32/WINMM imports, campaign script DLLs, display modes, native
+  touch controls (design in `docs/TOUCH_UX.md`) and APK packaging. It is not
+  playable yet.
+
+## Layout
+
+| Path | What it is |
+| --- | --- |
+| `tools/ida_make_db.py`, `tools/recomp_export.py`, `tools/rebase_pe.py` | IDA database creation; export of functions, chunks, switches and relocated code pointers; PE rebasing |
+| `recomp/gen_entrypoints.py` | Mid-function entries from relocations, chunk starts and cross-function branches |
+| `recomp/recompile.py`, `recomp/lift.py`, `recomp/emit*.py` | Capstone-based x86 → C lifter: lazy flags, x87, SSE/SSE2, string ops |
+| `recomp/gen_dispatch.py`, `gen_imports.py`, `gen_modules.py`, `gen_nls.py` | Shared dispatch table, import stubs, guest module tables, code page tables |
+| `recomp/runtime/` | Guest memory and CPU state, PE loader for the exe and guest DLLs, threads, sync and TLS, Win32 APIs, COM, D3D9 → GLES3, DirectSound on OpenSL ES, ACM |
+| `recomp/build_recomp.ps1`, `recomp/run_on_device.ps1` | ARM64 build with NDK r28c; run on a device over adb |
+| `recompapp/` | Android app shell (`org.battlerealms.recomp`) |
+| `tools/input_re/`, `tools/recomp_rtti.py`, `tools/recomp_gameplay_xrefs.py` | IDA scripts for input, RTTI and gameplay cross-references |
+| `tests/test_recomp_*.py` | Lifter checks: generated C is compiled with a host compiler and compared against Python models |
+
+## Requirements
+
+- Your own copy of Battle Realms: Zen Edition
+- IDA Pro with idalib (`import idapro`)
+- Python 3 with `pefile` and `capstone`
+- Android NDK r28c

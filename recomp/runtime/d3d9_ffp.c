@@ -1,0 +1,766 @@
+#include "d3d9_internal.h"
+
+#include <android/log.h>
+#include <math.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+enum {
+    ATTR_POSITION, ATTR_NORMAL, ATTR_DIFFUSE, ATTR_SPECULAR, ATTR_POINT_SIZE,
+    ATTR_UV = 5, ATTR_COUNT = ATTR_UV + D3D_STAGES
+};
+
+typedef struct {
+    uint16_t coord, transform;
+    uint8_t kind, color, alpha, ca[3], aa[3], temp, srgb, address[3];
+} StageKey;
+
+typedef struct {
+    uint8_t rhw, lighting, normalize, local_viewer, specular, flat, stages;
+    uint8_t fog_mode, fog_pixel, fog_range, fog_specular, alpha_compare, clip, srgb;
+    uint8_t diffuse, material[4];
+    StageKey stage[D3D_STAGES];
+} ProgramKey;
+
+typedef struct Program {
+    struct Program *next;
+    ProgramKey key;
+    GLuint handle;
+    GLint world, view, projection, viewport, depth, tex_matrices;
+    GLint material, ambient, lights, point_size, clip_planes;
+    GLint fog, fog_color, factor, constants, borders, bias, alpha_ref;
+} Program;
+
+struct D3dPrograms { Program *buckets[128]; };
+
+typedef struct {
+    char text[32768];
+    size_t used;
+    bool overflow;
+} Source;
+
+static void emit(Source *s, const char *fmt, ...) {
+    if (s->overflow) return;
+    va_list args;
+    va_start(args, fmt);
+    size_t space = sizeof(s->text) - s->used;
+    int count = vsnprintf(s->text + s->used, space, fmt, args);
+    va_end(args);
+    if (count < 0 || (size_t)count >= space) s->overflow = true;
+    else s->used += count;
+}
+
+typedef struct {
+    unsigned count;
+    bool rhw, normal, color, specular;
+    D3dElement elements[65];
+} VertexLayout;
+
+static const struct { uint8_t count, bytes; GLenum type; bool norm; } element_types[] = {
+    {1, 4, GL_FLOAT, false}, {2, 8, GL_FLOAT, false}, {3, 12, GL_FLOAT, false},
+    {4, 16, GL_FLOAT, false}, {4, 4, GL_UNSIGNED_BYTE, true}, {4, 4, GL_UNSIGNED_BYTE, false},
+    {2, 4, GL_SHORT, false}, {4, 8, GL_SHORT, false}, {4, 4, GL_UNSIGNED_BYTE, true},
+    {2, 4, GL_SHORT, true}, {4, 8, GL_SHORT, true}, {2, 4, GL_UNSIGNED_SHORT, true},
+    {4, 8, GL_UNSIGNED_SHORT, true}, {4, 4, GL_UNSIGNED_INT_2_10_10_10_REV, false},
+    {4, 4, GL_INT_2_10_10_10_REV, true}, {2, 4, GL_HALF_FLOAT, false}, {4, 8, GL_HALF_FLOAT, false}
+};
+
+static void fvf_element(VertexLayout *l, unsigned *offset, unsigned type, unsigned usage, unsigned i) {
+    l->elements[l->count++] = (D3dElement){ 0, *offset, type, 0, usage, i };
+    *offset += element_types[type].bytes;
+}
+
+static bool vertex_layout(const D3dState *s, VertexLayout *l) {
+    if (s->declaration) {
+        const D3dDeclaration *decl = com_impl(s->declaration, &d3d_decl_class);
+        if (!decl) return false;
+        l->count = decl->count - 1;
+        memcpy(l->elements, decl->elements, l->count * sizeof(l->elements[0]));
+    } else {
+        uint32_t fvf = s->fvf, pos = fvf & 0x400e;
+        unsigned offset = 0;
+        if (pos == 2 || (pos >= 6 && pos <= 14)) {
+            fvf_element(l, &offset, 2, 0, 0);
+            if (pos > 2) offset += (pos - 4) / 2 * 4;
+        } else if (pos == 4 || pos == 0x4002) fvf_element(l, &offset, 3, pos == 4 ? 9 : 0, 0);
+        else return false;
+        if (fvf & 16) fvf_element(l, &offset, 2, 3, 0);
+        if (fvf & 32) fvf_element(l, &offset, 0, 4, 0);
+        if (fvf & 64) fvf_element(l, &offset, 4, 10, 0);
+        if (fvf & 128) fvf_element(l, &offset, 4, 10, 1);
+        static const uint8_t uv_type[] = { 1, 2, 3, 0 };
+        unsigned count = (fvf >> 8) & 15;
+        if (count > D3D_STAGES) return false;
+        for (unsigned i = 0; i < count; ++i)
+            fvf_element(l, &offset, uv_type[(fvf >> (16 + i * 2)) & 3], 5, i);
+    }
+    bool position = false;
+    for (unsigned i = 0; i < l->count; ++i) {
+        const D3dElement *e = &l->elements[i];
+        if ((e->usage == 0 || e->usage == 9) && !e->index) {
+            l->rhw = e->usage == 9;
+            position = true;
+        }
+        if (e->usage == 3 && !e->index) l->normal = true;
+        if (e->usage == 10 && !e->index) l->color = true;
+        if (e->usage == 10 && e->index == 1) l->specular = true;
+    }
+    return position;
+}
+
+static unsigned attr_location(const D3dElement *e) {
+    switch (e->usage) {
+    case 0: case 9: return e->index == 0 ? ATTR_POSITION : ATTR_COUNT;
+    case 3: return e->index == 0 ? ATTR_NORMAL : ATTR_COUNT;
+    case 4: return e->index == 0 ? ATTR_POINT_SIZE : ATTR_COUNT;
+    case 5: return e->index < D3D_STAGES ? ATTR_UV + e->index : ATTR_COUNT;
+    case 10: return e->index < 2 ? ATTR_DIFFUSE + e->index : ATTR_COUNT;
+    default: return ATTR_COUNT;
+    }
+}
+
+static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *k) {
+    memset(k, 0, sizeof(*k));
+    k->rhw = layout->rhw;
+    k->lighting = !layout->rhw && layout->normal && s->rs[137];
+    k->normalize = s->rs[143] != 0;
+    k->local_viewer = s->rs[142] != 0;
+    k->diffuse = layout->color;
+    k->specular = s->rs[29] != 0;
+    k->flat = s->rs[9] == 1;
+    k->clip = k->rhw ? 0 : s->rs[152] & 63;
+    k->alpha_compare = s->rs[15] ? s->rs[25] : 0;
+    k->srgb = s->rs[194] != 0;
+    unsigned states[] = {145, 147, 146, 148};
+    for (unsigned i = 0; i < ARRAY_COUNT(states); ++i) {
+        unsigned source = s->rs[141] ? s->rs[states[i]] : 0;
+        if ((source == 1 && layout->color) || (source == 2 && layout->specular))
+            k->material[i] = source;
+    }
+    if (s->rs[28]) {
+        k->fog_pixel = s->rs[35] != 0;
+        k->fog_mode = k->fog_pixel ? s->rs[35] : s->rs[140];
+        k->fog_specular = !k->fog_pixel && (k->rhw || !k->fog_mode) && layout->specular;
+        k->fog_range = s->rs[48] != 0;
+    }
+    for (unsigned i = 0; i < D3D_STAGES; ++i) {
+        const uint32_t *t = s->tss[i], *sampler = s->sampler[i];
+        D3dImage *image = d3d_texture(s->textures[i]);
+        if (t[1] <= 1 || (!image && (t[2] & 15) == 2)) break;
+        StageKey *stage = &k->stage[k->stages++];
+        stage->coord = (t[11] & 7) | ((t[11] >> 8) & 0xf00);
+        stage->transform = t[24] & 0x1ff;
+        stage->kind = image ? image->type : 0;
+        stage->color = t[1];
+        stage->alpha = t[4];
+        stage->ca[0] = t[26] & 63;
+        stage->ca[1] = t[2] & 63;
+        stage->ca[2] = t[3] & 63;
+        stage->aa[0] = t[27] & 63;
+        stage->aa[1] = t[5] & 63;
+        stage->aa[2] = t[6] & 63;
+        stage->temp = (t[28] & 15) == 5;
+        stage->srgb = sampler[11] != 0;
+        for (unsigned j = 0; j < 3; ++j)
+            stage->address[j] = sampler[j + 1] == 4 || sampler[j + 1] == 5 ? sampler[j + 1] : 0;
+    }
+}
+
+static void varying_declarations(Source *s, const ProgramKey *k, const char *direction) {
+    const char *flat = k->flat ? "flat " : "";
+    emit(s, "%s%s vec4 v_color;\n%s%s vec4 v_specular;\n%s float v_fog;\n",
+         flat, direction, flat, direction, direction);
+    if (k->clip) emit(s, "%s vec4 v_world;\n", direction);
+    for (unsigned i = 0; i < k->stages; ++i) emit(s, "%s vec4 v_uv%u;\n", direction, i);
+}
+
+static const char *fog_fn =
+    "float fog(float z,int mode,vec3 p){"
+    "if(mode==1)return clamp(exp(-p.z*z),0.0,1.0);"
+    "if(mode==2){float a=p.z*z;return clamp(exp(-a*a),0.0,1.0);}"
+    "if(mode==3)return clamp((p.y-z)/max(p.y-p.x,0.000001),0.0,1.0);return 1.0;}\n";
+
+static void vertex_source(Source *s, const ProgramKey *k) {
+    emit(s, "#version 300 es\nprecision highp float;\n"
+         "layout(location=0) in vec4 a_pos;\nlayout(location=1) in vec3 a_normal;\n"
+         "layout(location=2) in vec4 a_color;\nlayout(location=3) in vec4 a_spec;\n"
+         "layout(location=4) in float a_point;\n");
+    for (unsigned i = 0; i < D3D_STAGES; ++i)
+        emit(s, "layout(location=%u) in vec4 a_uv%u;\n", ATTR_UV + i, i);
+    varying_declarations(s, k, "out");
+    emit(s, "uniform mat4 u_world,u_view,u_projection,u_tm[8];\n"
+         "uniform vec4 u_viewport;\nuniform vec2 u_depth;\nuniform float u_point;\n"
+         "uniform vec3 u_fog;\nuniform vec4 u_mat[5],u_ambient,u_lights[56];\n%s", fog_fn);
+    emit(s, "void main(){\n"
+         "vec4 color=a_color.bgra,spec=a_spec.bgra;\n"
+         "vec4 wpos=u_world*a_pos, camera=u_view*wpos;\n"
+         "vec3 n=transpose(inverse(mat3(u_world)))*a_normal;\n"
+         "vec3 vn=normalize(mat3(u_view)*n);\n");
+    if (k->rhw) {
+        emit(s, "float w=1.0/a_pos.w;"
+             "vec2 screen=2.0*(a_pos.xy-u_viewport.xy+vec2(0.5))/u_viewport.zw-1.0;"
+             "float z=(a_pos.z-u_depth.x)/max(u_depth.y-u_depth.x,0.000001);"
+             "gl_Position=vec4(screen*w,(2.0*z-1.0)*w,w);\n");
+    } else {
+        emit(s, "vec4 p=u_projection*camera;"
+             "gl_Position=vec4(p.x+p.w/u_viewport.z,-p.y+p.w/u_viewport.w,2.0*p.z-p.w,p.w);\n");
+    }
+    if (k->clip) emit(s, "v_world=wpos;\n");
+    emit(s, "gl_PointSize=a_point>0.0?a_point:u_point;\n");
+    if (k->lighting) {
+        static const char *const components[] = {"md", "ma", "ms", "me"};
+        for (unsigned i = 0; i < ARRAY_COUNT(components); ++i) {
+            unsigned source = k->material[i];
+            if (source) emit(s, "vec4 %s=%s;\n", components[i], source == 1 ? "color" : "spec");
+            else emit(s, "vec4 %s=u_mat[%u];\n", components[i], i);
+        }
+        if (k->normalize) emit(s, "n=normalize(n);\n");
+        emit(s, "vec3 lit=me.rgb+ma.rgb*u_ambient.rgb,highlights=vec3(0.0);"
+             "vec3 eye=inverse(u_view)[3].xyz;"
+             "vec3 viewer=normalize(%s);\n", k->local_viewer ? "eye-wpos.xyz" : "-u_view[2].xyz");
+        emit(s, "for(int i=0;i<8;++i){int o=i*7; vec4 lp=u_lights[o+3];"
+             "int type=int(lp.w); if(type==0)continue;"
+             "vec4 ld=u_lights[o+4],att=u_lights[o+5],spot=u_lights[o+6];"
+             "vec3 delta=lp.xyz-wpos.xyz; float dist=length(delta);"
+             "vec3 l=type==3?normalize(-ld.xyz):delta/max(dist,0.000001);"
+             "float a=1.0;"
+             "if(type!=3){if(dist>ld.w)continue;"
+             "a=1.0/max(dot(att.xyz,vec3(1.0,dist,dist*dist)),0.000001);}"
+             "if(type==2){float c=dot(-l,normalize(ld.xyz));"
+             "a*=pow(clamp((c-spot.y)/max(spot.x-spot.y,0.000001),0.0,1.0),max(att.w,0.000001));}"
+             "float ndl=max(dot(n,l),0.0);"
+             "lit+=a*(ma.rgb*u_lights[o+2].rgb+ndl*md.rgb*u_lights[o].rgb);\n");
+        if (k->specular) {
+            emit(s, "if(ndl>0.0){"
+                 "float h=max(dot(n,normalize(l+viewer)),0.0);"
+                 "highlights+=a*pow(h,max(u_mat[4].x,0.000001))*ms.rgb*u_lights[o+1].rgb;}\n");
+        }
+        emit(s, "}v_color=clamp(vec4(lit,md.a),0.0,1.0);"
+             "v_specular=vec4(clamp(highlights,0.0,1.0),spec.a);\n");
+    } else emit(s, "v_color=color; v_specular=spec;\n");
+    if (k->fog_specular) emit(s, "v_fog=spec.a;\n");
+    else if (k->fog_mode && !k->fog_pixel)
+        emit(s, "v_fog=fog(%s,%u,u_fog);\n", k->fog_range ? "length(camera.xyz)" : "abs(camera.z)",
+             k->fog_mode);
+    else emit(s, "v_fog=1.0;\n");
+
+    for (unsigned i = 0; i < k->stages; ++i) {
+        unsigned coord = k->stage[i].coord;
+        switch (coord >> 8) {
+        case 1: emit(s, "v_uv%u=vec4(vn,1.0);\n", i); break;
+        case 2: emit(s, "v_uv%u=camera;\n", i); break;
+        case 3: emit(s, "v_uv%u=vec4(reflect(normalize(camera.xyz),vn),1.0);\n", i); break;
+        case 4:
+            emit(s, "{vec3 r=reflect(normalize(camera.xyz),vn);"
+                 "v_uv%u=vec4(r.xy/max(2.0*length(r+vec3(0,0,1)),0.000001)+0.5,0.0,1.0);}\n", i);
+            break;
+        default: emit(s, "v_uv%u=a_uv%u;\n", i, coord & 7); break;
+        }
+        if (k->stage[i].transform & 0xff) emit(s, "v_uv%u=u_tm[%u]*v_uv%u;\n", i, i, i);
+    }
+    emit(s, "}\n");
+}
+
+static const char *combine_fn =
+    "vec4 combine(int op,vec4 a,vec4 b,vec4 c,vec4 cur,vec4 tx){\n"
+    "switch(op){"
+    "case 2:return a;case 3:return b;case 4:return a*b;"
+    "case 5:return 2.0*a*b;case 6:return 4.0*a*b;"
+    "case 7:return a+b;case 8:return a+b-0.5;case 9:return 2.0*(a+b-0.5);"
+    "case 10:return a-b;case 11:return a+b-a*b;"
+    "case 12:return mix(b,a,v_color.a);case 13:return mix(b,a,tx.a);"
+    "case 14:return mix(b,a,u_factor.a);case 15:return a+b*(1.0-tx.a);"
+    "case 16:return mix(b,a,cur.a);case 17:return a*b;"
+    "case 18:return a+a.a*b;case 19:return a*b+a.a;"
+    "case 20:return a+(1.0-a.a)*b;case 21:return (1.0-a)*b+a.a;"
+    "case 24:return vec4(dot(2.0*a.rgb-1.0,2.0*b.rgb-1.0));"
+    "case 25:return c+a*b;case 26:return mix(b,a,c);default:return cur;}}\n";
+
+static void shader_arg(char out[80], unsigned arg, unsigned stage) {
+    static const char *const sources[] = {
+        "v_color", "current", "texel", "u_factor", "v_specular", "temp", NULL
+    };
+    unsigned index = arg & 15;
+    char constant[32];
+    snprintf(constant, sizeof(constant), "u_const[%u]", stage);
+    const char *src = index == 6 ? constant : index < 6 ? sources[index] : "current";
+    snprintf(out, 80, "%s%s%s%s%s", arg & 16 ? "(vec4(1.0)-" : "",
+             arg & 32 ? "vec4(" : "", src, arg & 32 ? ".a)" : "", arg & 16 ? ")" : "");
+}
+
+static void fragment_source(Source *s, const ProgramKey *k) {
+    emit(s, "#version 300 es\nprecision highp float;\nprecision highp int;\n");
+    varying_declarations(s, k, "in");
+    emit(s, "layout(location=0) out vec4 frag;\n"
+         "uniform vec4 u_factor,u_const[8],u_fog_color,u_borders[8],u_clip[6];\n"
+         "uniform vec3 u_fog;\nuniform int u_alpha_ref;\nuniform float u_bias[8];\n");
+    for (unsigned i = 0; i < k->stages; ++i) {
+        unsigned kind = k->stage[i].kind;
+        if (kind) emit(s, "uniform highp %s u_tex%u;\n",
+                       kind == 5 ? "samplerCube" : kind == 4 ? "sampler3D" : "sampler2D", i);
+    }
+    emit(s, "%s%svoid main(){\nvec4 current=v_color,temp=vec4(0.0);\n", fog_fn, combine_fn);
+    for (unsigned c = 0; c < 6; ++c)
+        if (k->clip & (1 << c)) emit(s, "if(dot(v_world,u_clip[%u])<0.0)discard;\n", c);
+    for (unsigned i = 0; i < k->stages; ++i) {
+        const StageKey *t = &k->stage[i];
+        char args[6][80];
+        for (unsigned a = 0; a < 3; ++a) {
+            shader_arg(args[a], t->ca[a], i);
+            shader_arg(args[a + 3], t->aa[a], i);
+        }
+        emit(s, "{\n");
+        if (t->kind) {
+            emit(s, "vec4 uv=v_uv%u;\n", i);
+            unsigned dims = t->transform & 0xff;
+            if ((t->transform & 0x100) && dims >= 2 && dims <= 4)
+                emit(s, "uv/=(abs(uv[%u])>0.000001?uv[%u]:0.000001);\n", dims - 1, dims - 1);
+            if (t->kind != 5)
+                for (unsigned j = 0; j < (t->kind == 4 ? 3u : 2u); ++j)
+                    if (t->address[j] == 5) emit(s, "uv[%u]=abs(uv[%u]);\n", j, j);
+            emit(s, "vec4 texel=texture(u_tex%u,uv.%s,u_bias[%u]);\n",
+                 i, t->kind == 3 ? "xy" : "xyz", i);
+            if (t->kind != 5)
+                for (unsigned j = 0; j < (t->kind == 4 ? 3u : 2u); ++j)
+                    if (t->address[j] == 4)
+                        emit(s, "if(uv[%u]<0.0||uv[%u]>1.0)texel=u_borders[%u];\n", j, j, i);
+            if (t->srgb) emit(s, "texel.rgb=mix(texel.rgb/12.92,pow((texel.rgb+0.055)/1.055,vec3(2.4)),"
+                                 "step(vec3(0.04045),texel.rgb));\n");
+        } else emit(s, "vec4 texel=vec4(1.0);\n");
+        emit(s, "vec3 rgb=combine(%u,%s,%s,%s,current,texel).rgb;\n",
+             t->color, args[1], args[2], args[0]);
+        if (t->color == 24) emit(s, "float a=rgb.r;\n");
+        else emit(s, "float a=combine(%u,%s,%s,%s,current,texel).a;\n",
+                  t->alpha, args[4], args[5], args[3]);
+        emit(s, "%s=clamp(vec4(rgb,a),0.0,1.0);}\n", t->temp ? "temp" : "current");
+    }
+    if (k->alpha_compare == 1) emit(s, "discard;\n");
+    else if (k->alpha_compare >= 2 && k->alpha_compare <= 7) {
+        static const char *const op[] = {">=", "!=", ">", "<=", "==", "<"};
+        emit(s, "if(int(current.a*255.0+0.5)%su_alpha_ref)discard;\n", op[k->alpha_compare - 2]);
+    }
+    if (k->specular) emit(s, "current.rgb=clamp(current.rgb+v_specular.rgb,0.0,1.0);\n");
+    if (k->fog_pixel) emit(s, "current.rgb=mix(u_fog_color.rgb,current.rgb,"
+                           "fog(gl_FragCoord.z,%u,u_fog));\n", k->fog_mode);
+    else if (k->fog_specular || k->fog_mode)
+        emit(s, "current.rgb=mix(u_fog_color.rgb,current.rgb,v_fog);\n");
+    if (k->srgb) emit(s, "current.rgb=mix(current.rgb*12.92,1.055*pow(current.rgb,vec3(1.0/2.4))-0.055,"
+                        "step(vec3(0.0031308),current.rgb));\n");
+    emit(s, "frag=current;}\n");
+}
+
+static GLuint compile(GLenum type, const char *text) {
+    GLuint shader = glCreateShader(type);
+    const GLchar *source = text;
+    glShaderSource(shader, 1, &source, NULL);
+    glCompileShader(shader);
+    GLint ok;
+    glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+    if (ok) return shader;
+    char log[1024];
+    glGetShaderInfoLog(shader, sizeof(log), NULL, log);
+    __android_log_print(ANDROID_LOG_ERROR, "recomp", "Fixed-function GLSL compile: %s", log);
+    glDeleteShader(shader);
+    return 0;
+}
+
+static GLuint link_program(const char *vertex, const char *fragment) {
+    GLuint vs = compile(GL_VERTEX_SHADER, vertex);
+    GLuint ps = compile(GL_FRAGMENT_SHADER, fragment);
+    GLuint program = 0;
+    if (vs && ps) {
+        program = glCreateProgram();
+        glAttachShader(program, vs);
+        glAttachShader(program, ps);
+        glLinkProgram(program);
+        GLint ok;
+        glGetProgramiv(program, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            char log[1024];
+            glGetProgramInfoLog(program, sizeof(log), NULL, log);
+            __android_log_print(ANDROID_LOG_ERROR, "recomp", "Fixed-function GLSL link: %s", log);
+            glDeleteProgram(program);
+            program = 0;
+        }
+    }
+    if (vs) glDeleteShader(vs);
+    if (ps) glDeleteShader(ps);
+    return program;
+}
+
+static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
+    if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
+    if (!dev->programs) return NULL;
+    uint32_t hash = 2166136261u;
+    const uint8_t *bytes = (const uint8_t *)k;
+    for (size_t i = 0; i < sizeof(*k); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    Program **head = &dev->programs->buckets[hash % ARRAY_COUNT(dev->programs->buckets)];
+    for (Program *p = *head; p; p = p->next)
+        if (!memcmp(&p->key, k, sizeof(*k))) return p;
+    Source vs = {0}, fs = {0};
+    vertex_source(&vs, k);
+    fragment_source(&fs, k);
+    if (vs.overflow || fs.overflow) return NULL;
+    Program *p = calloc(1, sizeof(*p));
+    if (!p) return NULL;
+    p->handle = link_program(vs.text, fs.text);
+    if (p->handle) {
+        glUseProgram(p->handle);
+#define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
+        LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
+        LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
+        LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
+        LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
+        LOCATION(fog, "u_fog"); LOCATION(fog_color, "u_fog_color"); LOCATION(factor, "u_factor");
+        LOCATION(constants, "u_const[0]"); LOCATION(borders, "u_borders[0]");
+        LOCATION(bias, "u_bias[0]"); LOCATION(alpha_ref, "u_alpha_ref");
+#undef LOCATION
+        for (unsigned i = 0; i < k->stages; ++i) {
+            char name[16];
+            snprintf(name, sizeof(name), "u_tex%u", i);
+            glUniform1i(glGetUniformLocation(p->handle, name), i);
+        }
+    }
+    memcpy(&p->key, k, sizeof(*k));
+    p->next = *head;
+    *head = p;
+    return p;
+}
+
+static float float_state(uint32_t bits) {
+    float f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+
+static void program_state(const D3dState *s, const Program *p) {
+    glUseProgram(p->handle);
+    glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
+    glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
+    glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
+    glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
+    const D3dViewport *v = &s->viewport;
+    glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
+    glUniform2f(p->depth, v->min_z, v->max_z);
+    glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
+    glUniform1i(p->alpha_ref, s->rs[24] & 255);
+    glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
+    float color[4];
+    d3d_argb(s->rs[34], color);
+    glUniform4fv(p->fog_color, 1, color);
+    d3d_argb(s->rs[60], color);
+    glUniform4fv(p->factor, 1, color);
+    d3d_argb(s->rs[139], color);
+    glUniform4fv(p->ambient, 1, color);
+    glUniform4fv(p->clip_planes, 6, s->clip[0]);
+    if (p->material >= 0) {
+        float material[5][4] = {{0}};
+        memcpy(material, &s->material, sizeof(s->material));
+        glUniform4fv(p->material, 5, material[0]);
+    }
+    if (p->lights >= 0) {
+        float packed[D3D_LIGHTS][7][4] = {{{0}}};
+        for (unsigned i = 0; i < D3D_LIGHTS; ++i) {
+            if (!s->light_enabled[i]) continue;
+            const D3dLight *l = &s->lights[i];
+            memcpy(packed[i][0], l->diffuse, 16);
+            memcpy(packed[i][1], l->specular, 16);
+            memcpy(packed[i][2], l->ambient, 16);
+            memcpy(packed[i][3], l->position, 12);
+            memcpy(packed[i][4], l->direction, 12);
+            memcpy(packed[i][5], l->attenuation, 12);
+            packed[i][3][3] = l->type;
+            packed[i][4][3] = l->range;
+            packed[i][5][3] = l->falloff;
+            packed[i][6][0] = cosf(l->theta * 0.5f);
+            packed[i][6][1] = cosf(l->phi * 0.5f);
+        }
+        glUniform4fv(p->lights, D3D_LIGHTS * 7, packed[0][0]);
+    }
+    float constants[D3D_STAGES][4], borders[D3D_STAGES][4], bias[D3D_STAGES];
+    for (unsigned i = 0; i < D3D_STAGES; ++i) {
+        d3d_argb(s->tss[i][32], constants[i]);
+        d3d_argb(s->sampler[i][4], borders[i]);
+        bias[i] = float_state(s->sampler[i][8]);
+    }
+    glUniform4fv(p->constants, D3D_STAGES, constants[0]);
+    glUniform4fv(p->borders, D3D_STAGES, borders[0]);
+    glUniform1fv(p->bias, D3D_STAGES, bias);
+}
+
+static GLenum address_mode(unsigned d3d) {
+    return d3d == 1 ? GL_REPEAT : d3d == 2 ? GL_MIRRORED_REPEAT : GL_CLAMP_TO_EDGE;
+}
+
+static bool bind_textures(D3dDevice *dev, const ProgramKey *key, D3dSurface *target) {
+    const D3dState *s = &dev->state;
+    for (unsigned i = 0; i < key->stages; ++i) {
+        if (!key->stage[i].kind) continue;
+        D3dImage *image = d3d_texture(s->textures[i]);
+        glActiveTexture(GL_TEXTURE0 + i);
+        if (image == target->image || !d3d_upload_image(image)) return false;
+        const uint32_t *sampler = s->sampler[i];
+        GLuint id = dev->samplers[i];
+        glBindSampler(i, id);
+        glSamplerParameteri(id, GL_TEXTURE_WRAP_S, address_mode(sampler[1]));
+        glSamplerParameteri(id, GL_TEXTURE_WRAP_T, address_mode(sampler[2]));
+        glSamplerParameteri(id, GL_TEXTURE_WRAP_R, address_mode(sampler[3]));
+        bool linear = sampler[6] > 1;
+        GLenum min_filter = linear ? GL_LINEAR : GL_NEAREST;
+        if (image->levels > 1 && sampler[7] == 1)
+            min_filter = linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+        if (image->levels > 1 && sampler[7] == 2)
+            min_filter = linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+        glSamplerParameteri(id, GL_TEXTURE_MIN_FILTER, min_filter);
+        glSamplerParameteri(id, GL_TEXTURE_MAG_FILTER, sampler[5] > 1 ? GL_LINEAR : GL_NEAREST);
+        glSamplerParameterf(id, GL_TEXTURE_MIN_LOD, (float)sampler[9]);
+    }
+    glActiveTexture(GL_TEXTURE0);
+    return true;
+}
+
+static GLenum compare(unsigned i) {
+    return i >= 1 && i <= 8 ? GL_NEVER + i - 1 : GL_ALWAYS;
+}
+
+static GLenum blend(unsigned i, GLenum fallback) {
+    static const GLenum values[] = {
+        0, GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA,
+        GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA, GL_DST_COLOR,
+        GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA_SATURATE, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA,
+        GL_CONSTANT_COLOR, GL_ONE_MINUS_CONSTANT_COLOR
+    };
+    return i > 0 && i < ARRAY_COUNT(values) ? values[i] : fallback;
+}
+
+static GLenum blend_op(unsigned i) {
+    static const GLenum values[] = {GL_FUNC_ADD, GL_FUNC_ADD, GL_FUNC_SUBTRACT,
+                                    GL_FUNC_REVERSE_SUBTRACT, GL_MIN, GL_MAX};
+    return i < ARRAY_COUNT(values) ? values[i] : GL_FUNC_ADD;
+}
+
+static GLenum stencil_op(unsigned i) {
+    static const GLenum values[] = {GL_KEEP, GL_KEEP, GL_ZERO, GL_REPLACE, GL_INCR,
+                                    GL_DECR, GL_INVERT, GL_INCR_WRAP, GL_DECR_WRAP};
+    return i < ARRAY_COUNT(values) ? values[i] : GL_KEEP;
+}
+
+static void capability(GLenum cap, bool enabled) {
+    if (enabled) glEnable(cap);
+    else glDisable(cap);
+}
+
+static void raster_state(const D3dState *s, bool depth_buffer, bool has_alpha) {
+    const uint32_t *r = s->rs;
+    const D3dViewport *v = &s->viewport;
+    glViewport(v->x, v->y, v->width, v->height);
+    glDepthRangef(v->min_z, v->max_z);
+    capability(GL_SCISSOR_TEST, r[174] != 0);
+    if (r[174]) {
+        const D3dRect *b = &s->scissor;
+        glScissor(b->left, b->top, b->right > b->left ? b->right - b->left : 0,
+                  b->bottom > b->top ? b->bottom - b->top : 0);
+    }
+    capability(GL_DEPTH_TEST, depth_buffer && r[7]);
+    glDepthMask(r[14] != 0);
+    glDepthFunc(compare(r[23]));
+    glFrontFace(GL_CCW);
+    capability(GL_CULL_FACE, r[22] == 2 || r[22] == 3);
+    glCullFace(r[22] == 2 ? GL_FRONT : GL_BACK);
+    glColorMask(r[168] & 1, (r[168] & 2) != 0, (r[168] & 4) != 0, has_alpha && (r[168] & 8));
+    capability(GL_DITHER, r[26] != 0);
+    capability(GL_BLEND, r[27] != 0);
+    if (r[27]) {
+        GLenum src = blend(r[19], GL_ONE), dst = blend(r[20], GL_ZERO);
+        if (r[19] == 12) dst = GL_ONE_MINUS_SRC_ALPHA;
+        if (r[19] == 13) dst = GL_SRC_ALPHA;
+        GLenum sa = r[206] ? blend(r[207], GL_ONE) : src;
+        GLenum da = r[206] ? blend(r[208], GL_ZERO) : dst;
+        // SRC_ALPHA_SATURATE is only a valid source factor; its alpha is one.
+        if (sa == GL_SRC_ALPHA_SATURATE) sa = GL_ONE;
+        if (dst == GL_SRC_ALPHA_SATURATE) dst = GL_ONE;
+        if (da == GL_SRC_ALPHA_SATURATE) da = GL_ONE;
+        glBlendFuncSeparate(src, dst, sa, da);
+        glBlendEquationSeparate(blend_op(r[171]), blend_op(r[206] ? r[209] : r[171]));
+        float rgba[4];
+        d3d_argb(r[193], rgba);
+        glBlendColor(rgba[0], rgba[1], rgba[2], rgba[3]);
+    }
+    capability(GL_STENCIL_TEST, depth_buffer && r[52]);
+    if (depth_buffer && r[52]) {
+        glStencilMask(r[59]);
+        glStencilFunc(compare(r[56]), r[57], r[58]);
+        glStencilOp(stencil_op(r[53]), stencil_op(r[54]), stencil_op(r[55]));
+        if (r[185]) {
+            glStencilFuncSeparate(GL_BACK, compare(r[189]), r[57], r[58]);
+            glStencilOpSeparate(GL_BACK, stencil_op(r[186]), stencil_op(r[187]), stencil_op(r[188]));
+        }
+    }
+    float slope = float_state(r[175]), offset = float_state(r[195]);
+    capability(GL_POLYGON_OFFSET_FILL, slope != 0.0f || offset != 0.0f);
+    glPolygonOffset(slope, offset / 0.00000011920929f);
+}
+
+static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
+                          uint32_t first, uint32_t end, uint32_t up_data, uint32_t up_stride) {
+    for (unsigned i = 0; i < ATTR_COUNT; ++i) {
+        glDisableVertexAttribArray(i);
+        glVertexAttrib4f(i, 0, 0, 0, 1);
+    }
+    glVertexAttrib4f(ATTR_DIFFUSE, 1, 1, 1, 1);
+    glVertexAttrib4f(ATTR_SPECULAR, 0, 0, 0, 0);
+    glVertexAttrib3f(ATTR_NORMAL, 0, 0, 1);
+    if (up_data) {
+        size_t vertex_bytes = (size_t)end * up_stride;
+        if (!up_stride || up_stride > 2048 || vertex_bytes > 64 * 1024 * 1024) return false;
+        glBindBuffer(GL_ARRAY_BUFFER, dev->up_vb);
+        glBufferData(GL_ARRAY_BUFFER, vertex_bytes, guest_ptr(up_data), GL_STREAM_DRAW);
+    }
+    uint32_t bound = UINT32_MAX;
+    for (unsigned i = 0; i < layout->count; ++i) {
+        const D3dElement *e = &layout->elements[i];
+        unsigned attr = attr_location(e);
+        if (attr == ATTR_COUNT) continue;
+        if (up_data && e->stream) return false;
+        const D3dStream *stream = &dev->state.streams[e->stream];
+        unsigned stride = up_data ? up_stride : stream->stride;
+        unsigned offset = up_data ? 0 : stream->offset;
+        unsigned size = element_types[e->type].bytes;
+        if (!stride || (uint32_t)e->offset + size > stride) return false;
+        if (!up_data) {
+            D3dBuffer *buffer = d3d_buffer(stream->object, false);
+            if (!buffer || (uint64_t)offset + (uint64_t)(end - 1) * stride + e->offset + size >
+                           buffer->length) return false;
+            if (bound != stream->object && !d3d_bind_buffer(buffer)) return false;
+            bound = stream->object;
+        }
+        size_t ptr = offset + (size_t)first * stride + e->offset;
+        glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
+                              element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
+        glEnableVertexAttribArray(attr);
+    }
+    return true;
+}
+
+static unsigned draw_count(unsigned type, unsigned primitives) {
+    switch (type) {
+    case 1: return primitives;
+    case 2: return primitives * 2;
+    case 3: return primitives + 1;
+    case 4: return primitives * 3;
+    case 5: case 6: return primitives + 2;
+    default: return 0;
+    }
+}
+
+static uint32_t index_at(const void *data, unsigned i, unsigned size) {
+    uint32_t index = 0;
+    memcpy(&index, (const uint8_t *)data + (size_t)i * size, size);
+    return index;
+}
+
+static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode,
+                         unsigned count, int32_t base, unsigned start, unsigned minimum,
+                         unsigned vertices, uint32_t up_data, uint32_t up_stride,
+                         uint32_t up_indices, uint32_t up_format) {
+    D3dBuffer *ib = up_data ? NULL : d3d_buffer(dev->state.indices, true);
+    if (up_data ? !up_indices : !ib || ib->locked) return false;
+    uint32_t format = up_data ? up_format : ib->format;
+    if (format != 101 && format != 102) return false;
+    unsigned size = format == 101 ? 2 : 4;
+    uint64_t byte_start = (uint64_t)start * size, byte_count = (uint64_t)count * size;
+    if (ib && byte_start + byte_count > ib->length) return false;
+    const void *data = guest_ptr(up_data ? up_indices : ib->data + (uint32_t)byte_start);
+    if (!vertices || (int64_t)base + minimum < 0 ||
+        (int64_t)base + minimum + vertices > UINT32_MAX) return false;
+    uint32_t first = base >= 0 ? (uint32_t)base : 0;
+    uint32_t end = (uint32_t)((int64_t)base + minimum + vertices);
+    if (!bind_vertices(dev, layout, first, end, up_data, up_stride)) return false;
+    size_t offset;
+    if (base < 0) {
+        uint32_t *rebased = malloc((size_t)count * sizeof(*rebased));
+        if (!rebased) return false;
+        for (unsigned i = 0; i < count; ++i) {
+            int64_t idx = (int64_t)base + index_at(data, i, size);
+            if (idx < 0 || idx >= end) { free(rebased); return false; }
+            rebased[i] = idx;
+        }
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * sizeof(*rebased), rebased, GL_STREAM_DRAW);
+        free(rebased);
+        size = 4;
+        offset = 0;
+    } else if (up_data) {
+        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib);
+        glBufferData(GL_ELEMENT_ARRAY_BUFFER, byte_count, data, GL_STREAM_DRAW);
+        offset = 0;
+    } else {
+        if (!d3d_bind_buffer(ib)) return false;
+        offset = (size_t)byte_start;
+    }
+    glDrawElements(mode, (GLsizei)count, size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
+                   (const void *)(uintptr_t)offset);
+    return true;
+}
+
+uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
+                      int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,
+                      uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
+                      uint32_t up_format, bool indexed) {
+    static const GLenum modes[] = {0, GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES,
+                                   GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN};
+    if (type == 0 || type >= ARRAY_COUNT(modes) || primitives > 0xfffff) return D3D_INVALIDCALL;
+    if (!primitives) return S_OK;
+    if (dev->state.vs || dev->state.ps) {
+        __android_log_print(ANDROID_LOG_ERROR, "recomp",
+                            "Guest tried to draw with D3D shader bytecode (VS=%08x PS=%08x)",
+                            dev->state.vs, dev->state.ps);
+        return D3D_NOTAVAILABLE;
+    }
+    D3dSurface *target = d3d_surface(dev->target), *depth = d3d_surface(dev->depth);
+    VertexLayout layout = {0};
+    if (!dev->scene || !target || !vertex_layout(&dev->state, &layout) ||
+        !d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, target, depth)) return D3D_INVALIDCALL;
+    ProgramKey key;
+    make_key(&dev->state, &layout, &key);
+    Program *program = find_program(dev, &key);
+    if (!program || !program->handle) return D3D_NOTAVAILABLE;
+    program_state(&dev->state, program);
+    if (!bind_textures(dev, &key, target)) return D3D_INVALIDCALL;
+    unsigned id = target->image->format->id;
+    raster_state(&dev->state, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
+    glBindVertexArray(dev->vao);
+    unsigned count = draw_count(type, primitives);
+    if (indexed) {
+        if (!draw_indexed(dev, &layout, modes[type], count, base, start, minimum, vertices,
+                          up_data, up_stride, up_indices, up_format)) return D3D_INVALIDCALL;
+    } else {
+        if ((uint64_t)start + count > UINT32_MAX ||
+            !bind_vertices(dev, &layout, 0, start + count, up_data, up_stride)) return D3D_INVALIDCALL;
+        glDrawArrays(modes[type], start, count);
+    }
+    GLenum error = glGetError();
+    if (error != GL_NO_ERROR) {
+        __android_log_print(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
+                            error, dev->state.fvf);
+        return D3D_INVALIDCALL;
+    }
+    d3d_surface_changed(target);
+    return S_OK;
+}
+
+void d3d_ffp_destroy(D3dDevice *dev) {
+    if (!dev->programs) return;
+    for (unsigned i = 0; i < ARRAY_COUNT(dev->programs->buckets); ++i) {
+        Program *p = dev->programs->buckets[i];
+        while (p) {
+            Program *next = p->next;
+            if (p->handle) glDeleteProgram(p->handle);
+            free(p);
+            p = next;
+        }
+    }
+    free(dev->programs);
+    dev->programs = NULL;
+}

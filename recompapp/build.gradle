@@ -1,0 +1,69 @@
+plugins {
+    id 'com.android.application' version '8.9.1'
+}
+
+def cachedNdk = file('../.cache/android-ndk-r28c')
+// The recompiled image is 135 MB of generated C and is built ahead of time by
+// recomp/build_recomp.ps1 into a static library. Compiling it through Gradle
+// on every build would add about nine minutes to each cycle, so CMake links
+// the prebuilt archive instead.
+def recompLib = file('../build/recomp/librecomp.a')
+
+// Keep one installation root in the APK: assets/game, for both the PE and
+// its data. The default is the full local bundle; a CRT-only developer build
+// can still request -PbundleGameData=false.
+def bundleGameData = providers.gradleProperty('bundleGameData').getOrElse('true').toBoolean()
+def gameDir = file(providers.gradleProperty('gameDir').getOrElse('../..'))
+def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${bundleGameData ? 'full' : 'lean'}")
+def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
+    def args = ['python', file('../tools/stage_recomp_assets.py'), '--game-dir', gameDir,
+                '--output-dir', new File(guestAssets.get().asFile, 'game')]
+    if (bundleGameData) args += '--data'
+    commandLine args
+}
+
+android {
+    namespace 'org.battlerealms.recomp'
+    compileSdk 35
+    ndkVersion '28.2.13676358'
+    if (cachedNdk.isDirectory()) ndkPath cachedNdk.absolutePath
+
+    defaultConfig {
+        applicationId 'org.battlerealms.recomp'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '0.1-recomp'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DANDROID_STL=none',
+                          "-DRECOMP_LIB=${recompLib.absolutePath}"
+                targets 'recompjni'
+            }
+        }
+    }
+
+    androidResources {
+        // The guest image is mapped and read directly, so it must not be
+        // compressed inside the APK.
+        noCompress += ['exe', 'h2o', 'H2O', 'xlsx', 'tts', 'ini', 'wbr']
+    }
+
+    externalNativeBuild {
+        cmake { path file('CMakeLists.txt') }
+    }
+
+    sourceSets.main.assets.srcDir(guestAssets)
+
+    buildTypes {
+        debug { debuggable true }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.named('preBuild').configure { dependsOn stageGuestAssets }

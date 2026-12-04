@@ -1,0 +1,237 @@
+#ifndef RECOMP_D3D9_INTERNAL_H
+#define RECOMP_D3D9_INTERNAL_H
+
+#include "com.h"
+#include "gles_platform.h"
+
+#include <GLES3/gl3.h>
+#include <pthread.h>
+#include <stdbool.h>
+#include <string.h>
+
+#define D3D_INVALIDCALL 0x8876086cu
+#define D3D_NOTAVAILABLE 0x8876086au
+#define D3D_OUTOFVIDEOMEMORY 0x8876017cu
+#define D3D_STILLDRAWING 0x8876021cu
+#define D3D_OCCLUDED 0x08760878u
+#define D3D_USAGE_TARGET 1u
+#define D3D_USAGE_DEPTH 2u
+#define D3D_USAGE_DYNAMIC 0x200u
+#define D3D_USAGE_AUTOGEN 0x400u
+#define D3D_POOL_DEFAULT 0u
+#define D3D_POOL_SYSTEMMEM 2u
+#define D3D_LOCK_READONLY 0x10u
+#define D3D_LOCK_DISCARD 0x2000u
+#define D3D_X8R8G8B8 22u
+#define D3D_STAGES 8
+#define D3D_STREAMS 16
+#define D3D_LIGHTS 8
+#define D3D_TRANSFORMS 512
+#define ARRAY_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+typedef struct D3dDevice D3dDevice;
+typedef struct D3dPrograms D3dPrograms;
+
+typedef struct {
+    uint32_t id;
+    uint8_t bytes, block, depth, stencil;
+    GLenum storage;
+} D3dFormat;
+
+typedef struct {
+    int32_t left, top, right, bottom;
+} D3dRect;
+
+typedef struct {
+    uint32_t x, y, width, height;
+    float min_z, max_z;
+} D3dViewport;
+
+typedef struct {
+    uint32_t width, height, format, count, samples, quality, swap, window;
+    uint32_t windowed, auto_depth, depth_format, flags, refresh, interval;
+} D3dPresent;
+
+typedef struct {
+    float diffuse[4], ambient[4], specular[4], emissive[4], power;
+} D3dMaterial;
+
+typedef struct {
+    uint32_t type;
+    float diffuse[4], specular[4], ambient[4], position[3], direction[3];
+    float range, falloff, attenuation[3], theta, phi;
+} D3dLight;
+
+typedef struct {
+    uint32_t width, height, depth, pitch, slice_pitch;
+    uint8_t *shadow;
+    uint32_t locked_ptr, lock_flags;
+    uint32_t lock_x, lock_y, lock_z, lock_rows, lock_bytes, lock_slices;
+    bool dirty, gpu_written;
+} D3dLevel;
+
+typedef struct {
+    unsigned refs, levels, faces;
+    uint32_t type, usage, pool, owner, lod, filter;
+    const D3dFormat *format;
+    GLuint name;
+    GLenum target;
+    D3dLevel sub[];
+} D3dImage;
+
+typedef struct {
+    uint32_t device, self, priority;
+    D3dImage *image;
+    unsigned face, level;
+} D3dSurface;
+
+typedef struct {
+    uint32_t device, priority, type, usage, format, pool, length, fvf;
+    uint32_t data, lock_flags, lock_offset, lock_size;
+    uint32_t dirty_begin, dirty_end;
+    bool locked, discard;
+    GLuint name;
+} D3dBuffer;
+
+typedef struct {
+    uint16_t stream, offset;
+    uint8_t type, method, usage, index;
+} D3dElement;
+
+typedef struct {
+    uint32_t device, count;
+    D3dElement elements[65];
+} D3dDeclaration;
+
+typedef struct {
+    uint32_t object, offset, stride, frequency;
+} D3dStream;
+
+typedef struct {
+    uint32_t rs[256], tss[D3D_STAGES][33], sampler[D3D_STAGES][14];
+    uint32_t textures[D3D_STAGES], indices, fvf, declaration, vs, ps;
+    D3dStream streams[D3D_STREAMS];
+    D3dViewport viewport;
+    D3dRect scissor;
+    float transforms[D3D_TRANSFORMS][16];
+    D3dMaterial material;
+    D3dLight lights[D3D_LIGHTS];
+    bool light_set[D3D_LIGHTS], light_enabled[D3D_LIGHTS];
+    float clip[6][4];
+    uint32_t clip_status[2];
+    uint32_t palette;
+    bool software_vp;
+    float npatch;
+    uint32_t vf[256][4], vi[16][4], vb[16];
+    uint32_t pf[224][4], pi[16][4], pb[16];
+} D3dState;
+
+typedef struct {
+    uint32_t device_type, adapter, window, flags;
+} D3dCreation;
+
+struct D3dDevice {
+    uint32_t self, parent, swapchain, target, depth;
+    D3dCreation creation;
+    D3dPresent params;
+    D3dState state;
+    bool scene;
+    uint64_t frame;
+    uint32_t recording;
+    int32_t gpu_priority;
+    uint32_t frame_latency;
+    uint16_t gamma[3][256];
+    GLuint vao, framebuffer, read_fb, draw_fb, up_vb, up_ib, samplers[D3D_STAGES];
+    D3dPrograms *programs;
+};
+
+extern pthread_mutex_t d3d_lock;
+extern ComClass d3d_device_class;
+extern ComClass d3d_decl_class;
+extern ComClass d3d_vs_class;
+extern ComClass d3d_ps_class;
+
+// Most calls update CPU-side state under the D3D lock. Only operations that
+// touch GL are dispatched to the render thread, with that same lock held.
+#define D3D_METHOD(iface, name)                                              \
+    static void impl_##iface##_##name(Cpu *cpu);                            \
+    static void iface##_##name(Cpu *cpu) {                                  \
+        uint32_t seq = recomp_import_enter(#iface "::" #name, cpu);          \
+        pthread_mutex_lock(&d3d_lock);                                      \
+        impl_##iface##_##name(cpu);                                         \
+        pthread_mutex_unlock(&d3d_lock);                                    \
+        recomp_import_leave(seq, cpu->eax);                                 \
+    }                                                                       \
+    static void impl_##iface##_##name(Cpu *cpu)
+
+#define D3D_GPU_METHOD(iface, name, argc)                                   \
+    static void gpu_##iface##_##name(Cpu *cpu);                             \
+    static void run_##iface##_##name(void *arg) { gpu_##iface##_##name(arg); } \
+    D3D_METHOD(iface, name) {                                                \
+        if (!gles_run(run_##iface##_##name, cpu))                            \
+            return_stdcall(cpu, E_OUTOFMEMORY, argc);                        \
+    }                                                                       \
+    static void gpu_##iface##_##name(Cpu *cpu)
+
+#define D3D_UNSUPPORTED(iface, name, argc)                                   \
+    COM_METHOD(iface, name) { return_stdcall(cpu, D3D_NOTAVAILABLE, argc); }
+
+#define D3D_IUNKNOWN com_QueryInterface, com_AddRef, d3d_release
+#define GUID_D3D(name, a, b, c, ...) \
+    static const ComGuid name = { a, b, c, { __VA_ARGS__ } }
+
+void d3d_release(Cpu *cpu);
+uint32_t guest_alloc_zeroed(uint32_t size);
+int guest_free(uint32_t address);
+uint32_t d3d_write_ref(uint32_t out, uint32_t object);
+void d3d_replace_ref(uint32_t *binding, uint32_t object);
+void d3d_argb(uint32_t color, float rgba[4]);
+const D3dFormat *d3d_format(uint32_t id);
+bool d3d_texture_format(const D3dFormat *format);
+void d3d_decode(const D3dFormat *format, const uint8_t *src,
+                unsigned width, unsigned height, uint8_t *rgba);
+void d3d_encode(const D3dFormat *format, const uint8_t *rgba,
+                unsigned width, unsigned height, uint8_t *dst);
+void d3d_caps(uint32_t out);
+void d3d_mode(uint32_t out, uint32_t width, uint32_t height, uint32_t format, bool ex);
+uint32_t d3d_read_present(uint32_t address, D3dPresent *params);
+uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
+                           uint32_t present, uint32_t out);
+
+D3dDevice *d3d_device(uint32_t object);
+D3dSurface *d3d_surface(uint32_t object);
+D3dImage *d3d_texture(uint32_t object);
+D3dBuffer *d3d_buffer(uint32_t object, bool index);
+D3dLevel *d3d_subresource(D3dImage *image, unsigned face, unsigned level);
+uint32_t d3d_new_image(uint32_t device, uint32_t type, uint32_t width, uint32_t height,
+                       uint32_t depth, uint32_t levels, uint32_t usage, uint32_t format,
+                       uint32_t pool, uint32_t out);
+uint32_t d3d_new_surface(uint32_t device, uint32_t width, uint32_t height, uint32_t usage,
+                         uint32_t format, uint32_t pool);
+uint32_t d3d_new_buffer(uint32_t device, bool index, uint32_t length, uint32_t usage,
+                        uint32_t format, uint32_t pool, uint32_t out);
+uint32_t d3d_new_swapchain(uint32_t device, const D3dPresent *params);
+uint32_t d3d_backbuffer(uint32_t chain, uint32_t index);
+const D3dPresent *d3d_swapchain_params(uint32_t chain);
+uint32_t d3d_new_query(uint32_t device, uint32_t type, uint32_t out);
+uint32_t d3d_new_declaration(uint32_t device, uint32_t elements, uint32_t out);
+uint32_t d3d_new_shader(uint32_t device, bool pixel, uint32_t code, uint32_t out);
+
+bool d3d_realize_image(D3dImage *image);
+bool d3d_upload_image(D3dImage *image);
+bool d3d_bind_buffer(D3dBuffer *buffer);
+bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth);
+void d3d_surface_changed(D3dSurface *surface);
+uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
+                          D3dSurface *dst, const D3dRect *dst_rect, bool linear, bool readback);
+uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst);
+uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
+uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
+uint32_t d3d_rect(uint32_t address, const D3dLevel *level, D3dRect *rect);
+uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
+                      int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,
+                      uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
+                      uint32_t up_format, bool indexed);
+void d3d_ffp_destroy(D3dDevice *dev);
+
+#endif

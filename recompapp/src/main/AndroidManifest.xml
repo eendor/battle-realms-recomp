@@ -4,9 +4,10 @@
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
     <application
         android:allowBackup="false"
+        android:icon="${recompIcon}"
         android:label="Battle Realms (recomp)"
         android:hardwareAccelerated="true"
-        android:theme="@android:style/Theme.Material.NoActionBar">
+        android:theme="@style/RecompTheme">
         <activity
             android:name=".BootActivity"
             android:exported="true"

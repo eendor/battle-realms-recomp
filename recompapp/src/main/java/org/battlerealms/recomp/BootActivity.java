@@ -11,6 +11,7 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Log;
+import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
 import android.view.Surface;
@@ -21,6 +22,9 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import java.io.File;
@@ -59,10 +63,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                                                     float density);
     private static native void nativeTouch(int action, int count, float x, float y,
                                            float x2, float y2, long timeMs);
+    private static native boolean nativeHasGuestFrame();
     private static native String nativeBoot(String exePath, String installDir,
-                                             boolean profileBoot, boolean auditDraws);
+                                              boolean profileBoot, boolean auditDraws,
+                                              boolean traceTouch);
 
     private TextView output;
+    private TextView loadingLabel;
+    private FrameLayout loading;
     private ScrollView status;
     private boolean surfaceReady;
     private boolean resumed;
@@ -73,11 +81,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         public void run() {
             String report = sessionReport;
             if (report != null) {
+                loading.setVisibility(View.GONE);
                 output.setText(report);
                 status.setVisibility(View.VISIBLE);
                 return;
             }
-            status.setVisibility(filesReady ? View.GONE : View.VISIBLE);
+            if (nativeHasGuestFrame()) {
+                loading.setVisibility(View.GONE);
+            } else if (filesReady && loadingLabel.getText().equals("Preparing game files…")) {
+                loadingLabel.setText("Loading Battle Realms…");
+            }
             status.postDelayed(this, 250);
         }
     };
@@ -103,20 +116,53 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         surface.getHolder().addCallback(this);
         surface.setOnTouchListener(this::onSurfaceTouch);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        addLoadingScreen(root);
 
         output = new TextView(this);
         output.setTextColor(Color.WHITE);
         output.setTextSize(13f);
         output.setTypeface(android.graphics.Typeface.MONOSPACE);
-        output.setText("Preparing bundled Battle Realms files…");
-
         status = new ScrollView(this);
         status.setBackgroundColor(Color.BLACK);
+        status.setVisibility(View.GONE);
         status.addView(output);
         root.addView(status, new FrameLayout.LayoutParams(-1, -1));
         applySafeInsets(root);
         setContentView(root);
         hideSystemBars();
+    }
+
+    private int dp(int amount) {
+        return Math.round(amount * getResources().getDisplayMetrics().density);
+    }
+
+    private void addLoadingScreen(FrameLayout root) {
+        loading = new FrameLayout(this);
+        loading.setBackgroundColor(Color.BLACK);
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        loading.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        int logo = getResources().getIdentifier("br_logo", "drawable", getPackageName());
+        if (logo != 0) {
+            ImageView image = new ImageView(this);
+            image.setImageResource(logo);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            int width = Math.min(340, getResources().getConfiguration().screenWidthDp - 48);
+            content.addView(image, new LinearLayout.LayoutParams(dp(Math.max(120, width)), dp(112)));
+        }
+        ProgressBar spinner = new ProgressBar(this);
+        LinearLayout.LayoutParams progress = new LinearLayout.LayoutParams(dp(26), dp(26));
+        progress.topMargin = dp(10);
+        content.addView(spinner, progress);
+        loadingLabel = new TextView(this);
+        loadingLabel.setTextColor(Color.WHITE);
+        loadingLabel.setGravity(Gravity.CENTER);
+        loadingLabel.setText(filesReady ? "Loading Battle Realms…" : "Preparing game files…");
+        loadingLabel.setPadding(0, dp(8), 0, 0);
+        content.addView(loadingLabel);
+        root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 
     @Override
@@ -183,7 +229,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
             boolean profileBoot = debug && getIntent().getBooleanExtra("profile_boot", false);
             boolean auditDraws = debug && getIntent().getBooleanExtra("audit_draws", false);
-            new Thread(() -> boot(context, profileBoot, auditDraws), "guest-boot").start();
+            boolean traceTouch = debug && getIntent().getBooleanExtra("trace_touch", false);
+            new Thread(() -> boot(context, profileBoot, auditDraws, traceTouch), "guest-boot").start();
         }
     }
 
@@ -231,6 +278,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 bottom = Math.max(bottom, Math.max(bl, br));
             }
             status.setPadding(left + 16, top + 16, right + 16, bottom + 16);
+            loading.setPadding(left, top, right, bottom);
             nativeSetTouchLayout(left, top, right, bottom,
                     getResources().getDisplayMetrics().density);
             return insets;
@@ -242,14 +290,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return corner == null ? 0 : (int)Math.ceil(corner.getRadius() * 0.2928932188);
     }
 
-    private static void boot(Context context, boolean profileBoot, boolean auditDraws) {
+    private static void boot(Context context, boolean profileBoot, boolean auditDraws, boolean traceTouch) {
         try {
             long stageStart = SystemClock.elapsedRealtime();
             File installDir = stageAssets(context);
             Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart) + "ms");
             filesReady = true;
             sessionReport = nativeBoot(new File(installDir, GUEST_EXE).getPath(), installDir.getPath(),
-                                       profileBoot, auditDraws);
+                                        profileBoot, auditDraws, traceTouch);
             Log.i(TAG, sessionReport);
         } catch (IOException e) {
             Log.e(TAG, "staging failed", e);

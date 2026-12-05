@@ -22,6 +22,7 @@ static bool requested_counts;
 static uint64_t started;
 static atomic_bool first_archive;
 static atomic_bool main_loop;
+static atomic_bool guest_presented;
 static atomic_bool menu_presented;
 static atomic_uint_fast64_t level_started;
 static atomic_bool level_presented;
@@ -63,6 +64,7 @@ void recomp_boot_profile_begin(void) {
         atomic_store_explicit(&recomp_boot_counts[i], 0, memory_order_relaxed);
     atomic_store(&first_archive, false);
     atomic_store(&main_loop, false);
+    atomic_store(&guest_presented, false);
     atomic_store(&menu_presented, false);
     atomic_store(&level_started, 0);
     atomic_store(&level_presented, false);
@@ -113,6 +115,7 @@ void recomp_boot_level_begin(void) {
 }
 
 void recomp_boot_presented(void) {
+    if (!recomp_boot_has_presented()) atomic_store(&guest_presented, true);
     if (!atomic_load(&main_loop) || atomic_load(&level_presented)) return;
     // Original Zen EXE's front end (0) and running/paused world (1/2).
     // Called after a successful swap, with guest rendering suspended on EGL.
@@ -127,4 +130,8 @@ void recomp_boot_presented(void) {
                                "Boot level-to-first-match %"PRIu64"ms", now_ms() - load);
         }
     }
+}
+
+bool recomp_boot_has_presented(void) {
+    return atomic_load(&guest_presented);
 }

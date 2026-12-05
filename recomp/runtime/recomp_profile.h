@@ -28,6 +28,7 @@ void recomp_boot_first_archive(void);
 void recomp_boot_main_loop(void);
 void recomp_boot_level_begin(void);
 void recomp_boot_presented(void);
+bool recomp_boot_has_presented(void);
 
 // The count covers native runtime logcat writes, not Android/framework logs
 // or guest writes to files (which have a separate counter).

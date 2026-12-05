@@ -3,6 +3,7 @@
 #include "win32_abi.h"
 
 #include <android/input.h>
+#include <android/log.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -27,6 +28,7 @@ enum {
     DeskIndex = 0x8445ec,
     DeskFirst = 0x84453c,
     DeskStride = 0x38,
+    MessageDialog = 0x7dd1c4,
     HudPassThrough = 0x84456c,
     Player = 0x8426d0,
     SelectedUnits = 0x842720,
@@ -59,6 +61,7 @@ static TouchEvent events[QUEUE_SIZE];
 static unsigned event_count;
 static _Atomic bool touch_enabled;
 static _Atomic float dp_scale = 1.0f;
+static bool trace_touch;
 // Zero means hidden; the low nine bits mark occupied slots.
 static _Atomic unsigned group_snapshot;
 static int64_t next_group_sample;
@@ -69,12 +72,12 @@ static struct {
     TouchEvent previous;
     Point start;
     Pixel start_pixel;
-    uint32_t desk;
+    uint32_t desk, panel;
     int slot;
     int64_t start_ms;
-    bool dragged, box, order_drag;
-    // Desk 0 (modal dialogs): press held back until the finger lifts.
-    bool deferred_press;
+    bool dragged, box, order_drag, deferred_press;
+    float twist_pending;
+    bool twisting;
 } gesture;
 static int last_group = -1;
 static int64_t last_group_ms;
@@ -86,6 +89,10 @@ void recomp_touch_enable(float density) {
 
 bool recomp_touch_enabled(void) {
     return atomic_load(&touch_enabled);
+}
+
+void recomp_touch_trace(bool enabled) {
+    trace_touch = enabled;
 }
 
 void recomp_touch_cancel(void) {
@@ -139,22 +146,34 @@ static uint32_t active_desk(void) {
     return recomp_read32(DesksInteractive) && index < 3 ? DeskFirst + index * DeskStride : 0;
 }
 
-enum { DeskMove = 0x651159 };
+// 0x650E82 resolves the panel at the head of the desk's stack. We only need
+// its handle to detect a popup and to bind a tap to the panel it started on.
+static uint32_t top_panel(uint32_t desk) {
+    if (!desk || !recomp_read32(desk + 0x18)) return 0;
+    uint32_t head = recomp_read32(desk + 4);
+    return head ? recomp_read32(head + 8) : 0;
+}
+
+static bool message_dialog(uint32_t panel) {
+    // The settings and campaign prompts both push this panel, sometimes on
+    // different desks. The script can leave the world input enable flag set.
+    return panel && panel == recomp_read32(MessageDialog);
+}
+
+enum { DeskPress = 0x650ead, DeskRelease = 0x650f15, DeskMove = 0x651159 };
+static const Pixel off_desk = {-10000, -10000};
 
 static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
-    // The original mouse-move dispatch (0x52EFD3) forwards moves only to
-    // desks 1 and 2. Desk 0 holds the modal dialogs; a move there breaks the
-    // press, so a finger (which always jitters) could never click their OK.
-    if (fn == DeskMove && recomp_read32(DeskIndex) == 0) return;
-    if (gesture.desk == active_desk()) {
+    if (gesture.desk && gesture.desk == active_desk() &&
+        gesture.panel == top_panel(gesture.desk)) {
         const uint32_t args[] = { (uint32_t)p.x, (uint32_t)p.y, 0 };
         call(cpu, fn, gesture.desk, 3, args);
     }
 }
 
-static bool world_ready(void) {
+static bool world_ready(uint32_t panel) {
     return recomp_read32(WorldInteractive) && recomp_read32(WorldInput) &&
-           recomp_read32(Terrain) && !recomp_read32(ModalDesk);
+           recomp_read32(Terrain) && !recomp_read32(ModalDesk) && !message_dialog(panel);
 }
 
 static bool hud_hit(Cpu *cpu, Pixel p) {
@@ -264,7 +283,7 @@ static int64_t monotonic_ms(void) {
 }
 
 static void sample_groups(Cpu *cpu) {
-    if (!world_ready() || recomp_read32(GroupLocked)) {
+    if (!world_ready(top_panel(active_desk())) || recomp_read32(GroupLocked)) {
         atomic_store(&group_snapshot, 0);
         next_group_sample = 0;
         return;
@@ -298,14 +317,14 @@ TouchGroupBar recomp_touch_group_bar(GlesRect safe) {
     unsigned snapshot = atomic_load(&group_snapshot);
     if (!snapshot) return (TouchGroupBar){0};
     float density = atomic_load(&dp_scale);
-    int space = safe.right - safe.left;
-    int cell = (int)ceilf(32 * density);
-    int height = (int)ceilf(44 * density); // forgiving vertical hit area
-    int margin = (int)ceilf(2 * density);
+    int cell = (int)ceilf(24 * density);
+    int height = (int)ceilf(36 * density); // forgiving vertical hit area
+    int margin = (int)ceilf(4 * density);
+    int space = safe.right - safe.left - margin;
     // Keep all nine compact slots in one row without clipping.
     if (cell * TOUCH_GROUP_COUNT > space) cell = space / TOUCH_GROUP_COUNT;
     if (cell <= 0 || safe.bottom - safe.top < height + margin) return (TouchGroupBar){0};
-    int left = safe.left + (space - cell * TOUCH_GROUP_COUNT) / 2;
+    int left = safe.left + margin; // top-left corner
     int top = safe.top + margin;
     return (TouchGroupBar){
         .rect = {left, top, left + cell * TOUCH_GROUP_COUNT, top + height},
@@ -394,7 +413,15 @@ static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
     if (old_dist < 16 || new_dist < 16) return;
     float angle = remainderf(atan2f(new_span.y, new_span.x) - atan2f(old_span.y, old_span.x),
                              6.2831853f);
-    if (angle != 0) {
+    // Ignore small changes in finger spacing angle while pinching or panning.
+    if (!gesture.twisting) {
+        gesture.twist_pending += angle;
+        if (fabsf(gesture.twist_pending) >= 0.14f) { // about 8 degrees
+            gesture.twisting = true;
+            angle = gesture.twist_pending;
+        }
+    }
+    if (gesture.twisting && angle != 0) {
         float rotation = guest_float(recomp_read32(CameraRotatePending) ?
                                      CameraNextRotation : CameraRotation);
         rotation = remainderf(rotation + angle * 57.29578f, 360);
@@ -419,7 +446,8 @@ static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
 }
 
 static void cancel_gesture(Cpu *cpu) {
-    if (gesture.mode == Desk) desk_event(cpu, 0x650f15, (Pixel){-10000, -10000});
+    if (gesture.mode == Desk && !gesture.deferred_press)
+        desk_event(cpu, DeskRelease, off_desk);
     clear_box();
     gesture.mode = Idle;
 }
@@ -439,7 +467,16 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
     Pixel p = map_point(frame, event.first);
     TouchGroupBar bar = recomp_touch_group_bar(frame.safe);
     int slot = group_at(bar, event.first);
-    bool world = world_ready();
+    uint32_t desk = active_desk(), panel = top_panel(desk);
+    bool popup = message_dialog(panel);
+    bool world = world_ready(panel);
+    if (trace_touch && event.action != AMOTION_EVENT_ACTION_MOVE)
+        __android_log_print(ANDROID_LOG_INFO, "recomp-touch",
+                            "act=%d n=%d at=%.0f,%.0f px=%d,%d frame=%d mode=%d "
+                            "desk=%#x panel=%#x popup=%d world=%d deferred=%d",
+                            event.action, event.count, event.first.x, event.first.y, p.x, p.y,
+                            on_frame, gesture.mode, desk, panel, popup, world,
+                            gesture.deferred_press);
     switch (event.action) {
     case AMOTION_EVENT_ACTION_DOWN:
         cancel_gesture(cpu);
@@ -453,16 +490,17 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             gesture.mode = Group;
             gesture.slot = slot;
         } else if (on_frame) {
-            gesture.desk = active_desk();
-            if (gesture.desk && (!world || hud_hit(cpu, p))) {
+            if (panel && (!world || hud_hit(cpu, p))) {
                 gesture.mode = Desk;
-                // Modal dialogs poll their press between frames and drop it
-                // while a finger is held; send press + release together on
-                // lift, as one instantaneous click.
-                gesture.deferred_press = recomp_read32(DeskIndex) == 0;
+                gesture.desk = desk;
+                gesture.panel = panel;
+                // Dispatch an atomic click on lift for prompts, no matter
+                // which desk is showing them. Keep normal menu drags intact.
+                // Desk 0 already ignores motion in the desktop dispatcher.
+                gesture.deferred_press = popup || desk == DeskFirst;
                 if (!gesture.deferred_press) {
                     desk_event(cpu, DeskMove, p);
-                    desk_event(cpu, 0x650ead, p);
+                    desk_event(cpu, DeskPress, p);
                 }
             } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
                 gesture.mode = World;
@@ -472,10 +510,14 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         }
         break;
     case AMOTION_EVENT_ACTION_POINTER_DOWN:
-        if (world && event.count == 2 && gesture.mode == World) {
+        if (gesture.mode == Desk && gesture.deferred_press) {
+            gesture.mode = WaitForUp;
+        } else if (world && event.count == 2 && gesture.mode == World) {
             clear_box();
             gesture.mode = Camera;
             gesture.previous = event;
+            gesture.twist_pending = 0;
+            gesture.twisting = false;
         } else if (gesture.mode == Camera) {
             gesture.mode = WaitForUp;
         }
@@ -493,13 +535,13 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         case Desk:
             if (gesture.deferred_press) {
                 if (ended && on_frame) {
-                    desk_event(cpu, 0x650ead, p);
-                    desk_event(cpu, 0x650f15, p);
+                    desk_event(cpu, DeskPress, gesture.start_pixel);
+                    desk_event(cpu, DeskRelease, p);
                 }
             } else if (ended) {
-                desk_event(cpu, 0x650f15, on_frame ? p : (Pixel){-10000, -10000});
+                desk_event(cpu, DeskRelease, on_frame ? p : off_desk);
             } else {
-                desk_event(cpu, DeskMove, p);
+                desk_event(cpu, DeskMove, on_frame ? p : off_desk);
             }
             break;
         case World:

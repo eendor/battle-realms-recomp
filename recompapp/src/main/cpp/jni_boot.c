@@ -51,10 +51,16 @@ Java_org_battlerealms_recomp_BootActivity_nativeTouch(
     recomp_touch_event(action, count, x, y, x2, y2, time_ms);
 }
 
+JNIEXPORT jboolean JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeHasGuestFrame(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return recomp_boot_has_presented() ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
         JNIEnv *env, jclass clazz, jstring exePath, jstring installDir,
-        jboolean profileBoot, jboolean auditDraws) {
+        jboolean profileBoot, jboolean auditDraws, jboolean traceTouch) {
     (void)clazz;
 
     const char *exe = (*env)->GetStringUTFChars(env, exePath, NULL);
@@ -71,6 +77,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
     win32_set_module_path(exe);
     gles_latch_mobile_mode();
     recomp_boot_profile_options(profileBoot == JNI_TRUE, auditDraws == JNI_TRUE);
+    recomp_touch_trace(traceTouch == JNI_TRUE);
 
     int stopped = recomp_boot(exe);
 

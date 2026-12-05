@@ -273,6 +273,52 @@ class Recompiler(Emitter):
         return [f"recomp_unresolved({insn.address:#x}u, \"ud2\");"]
 
     # -- function emission --------------------------------------------------
+    def _resync_targets(self, chunks: list[dict], instructions: list) -> list:
+        """Decodes runs starting at branch targets the linear sweep missed.
+
+        Data inside a chunk (a jump table placed before the code it indexes,
+        as in the CRT memcpy tails) desynchronises a linear decode, so a
+        target right after the data never becomes an instruction start. Each
+        run stops where it rejoins decoded code; the caller appends the runs
+        after the body, where fallthrough becomes an explicit goto.
+        """
+        decoded = {insn.address for insn in instructions}
+
+        def chunk_end(ea: int) -> int | None:
+            for c in chunks:
+                if c["start"] <= ea < c["end"]:
+                    return c["end"]
+            return None
+
+        def targets_of(insn) -> list[int]:
+            name = insn.mnemonic
+            if name == "jmp" or (name.startswith("j") and name != "jmp"):
+                info = self.switches.get(insn.address)
+                if info:
+                    return list(info["targets"])
+                op = insn.operands[0] if insn.operands else None
+                if op is not None and op.type == CS_OP_IMM:
+                    return [op.imm]
+            return []
+
+        extra: list = []
+        pending = [t for insn in instructions for t in targets_of(insn)]
+        while pending:
+            target = pending.pop()
+            end = chunk_end(target)
+            if target in decoded or end is None:
+                continue
+            data = self.code_at(target, end - target)
+            for insn in self.md.disasm(data, target):
+                if insn.address in decoded:
+                    break
+                decoded.add(insn.address)
+                extra.append(insn)
+                pending.extend(targets_of(insn))
+                if not has_fallthrough(insn.mnemonic):
+                    break
+        return extra
+
     def emit_function(self, fn: dict) -> tuple[str, int, int]:
         """Returns (C source, instructions lifted, instructions failed)."""
         self.begin_function()
@@ -288,6 +334,7 @@ class Recompiler(Emitter):
         for chunk in fn["chunks"]:
             data = self.code_at(chunk["start"], chunk["end"] - chunk["start"])
             instructions.extend(self.md.disasm(data, chunk["start"]))
+        instructions += self._resync_targets(fn["chunks"], instructions)
         self._decoded = {insn.address for insn in instructions}
 
         # Pass 2: translate.

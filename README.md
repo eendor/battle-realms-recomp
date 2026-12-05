@@ -14,8 +14,7 @@ installation and is ignored by git.
 
 ## Download
 
-A prebuilt ARM64 APK with the game data bundled (about 2 GB, debug build) is
-shared with the developer's permission:
+A prebuilt ARM64 APK with the game data bundled (about 2 GB, debug build):
 [BattleRealmsRecomp-debug.apk on Google Drive](https://drive.google.com/file/d/1RhpycV4tSScyIiIWs2QVdhGxFrnz3uDE/view?usp=sharing)
 
 Install it with `adb install -r BattleRealmsRecomp-debug.apk`, or open it on the

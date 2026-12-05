@@ -8,6 +8,8 @@
 // of the parent directory rather than failing.
 #include "recomp_runtime.h"
 #include "win32_abi.h"
+#include "win32_archive.h"
+#include "recomp_profile.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -159,17 +161,67 @@ static int guest_path(uint32_t addr, char *out, size_t out_size) {
     return translate_path(guest_ptr(addr), out, out_size);
 }
 
-static int guest_path_wide(uint32_t addr, char *out, size_t out_size) {
-    if (!addr) { out[0] = 0; return 0; }
-    char narrow[MAX_PATH_LEN];
-    size_t i = 0;
-    for (; i + 1 < sizeof(narrow); ++i) {
-        uint16_t unit = recomp_read16(addr + (uint32_t)i * 2);
-        if (!unit) break;
-        narrow[i] = unit < 0x100 ? (char)unit : '?';
+static void read_path_wide(uint32_t addr, char out[MAX_PATH_LEN]) {
+    size_t length = 0;
+    while (addr) {
+        uint32_t code = recomp_read16(addr);
+        if (!code) break;
+        addr += 2;
+        if (code >= 0xd800 && code <= 0xdbff) {
+            uint32_t low = recomp_read16(addr);
+            if (low >= 0xdc00 && low <= 0xdfff) {
+                code = 0x10000 + ((code - 0xd800) << 10) + low - 0xdc00;
+                addr += 2;
+            }
+        }
+        if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd;
+        unsigned bytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+        if (length + bytes >= MAX_PATH_LEN) {
+            out[0] = '\0';
+            return;
+        }
+        static const uint8_t prefix[] = {0, 0, 0xc0, 0xe0, 0xf0};
+        for (unsigned i = bytes; i-- > 1;) {
+            out[length + i] = (char)(0x80 | (code & 0x3f));
+            code >>= 6;
+        }
+        out[length] = (char)(prefix[bytes] | code);
+        length += bytes;
     }
-    narrow[i] = '\0';
-    return translate_path(narrow, out, out_size);
+    out[length] = '\0';
+}
+
+static unsigned path_to_wide(uint32_t out, const char *text) {
+    unsigned length = 0;
+    const unsigned char *p = (const unsigned char *)text;
+    while (*p) {
+        uint32_t code = *p++;
+        unsigned count = code < 0x80 ? 0 : code < 0xe0 ? 1 : code < 0xf0 ? 2 : 3;
+        if (count) {
+            code &= 0x7fu >> (count + 1);
+            while (count && (*p & 0xc0) == 0x80) {
+                code = code << 6 | (*p++ & 0x3f);
+                --count;
+            }
+            if (count || code > 0x10ffff) code = 0xfffd;
+        }
+        if (code > 0xffff) {
+            code -= 0x10000;
+            if (out) recomp_write16(out + 2 * length, 0xd800 | (code >> 10));
+            ++length;
+            code = 0xdc00 | (code & 0x3ff);
+        }
+        if (out) recomp_write16(out + 2 * length, (uint16_t)code);
+        ++length;
+    }
+    if (out) recomp_write16(out + 2 * length, 0);
+    return length;
+}
+
+static int guest_path_wide(uint32_t addr, char *out, size_t out_size) {
+    char narrow[MAX_PATH_LEN];
+    read_path_wide(addr, narrow);
+    return translate_path(*narrow ? narrow : NULL, out, out_size);
 }
 
 // ---------------------------------------------------------------------------
@@ -210,7 +262,8 @@ static int open_flags(uint32_t access, uint32_t disposition) {
 }
 
 static void do_create_file(Cpu *cpu, const char *path, uint32_t access,
-                           uint32_t disposition, unsigned argc) {
+                            uint32_t disposition, uint32_t flags, unsigned argc) {
+    recomp_boot_count(BOOT_OPEN, 1);
     int fd = open(path, open_flags(access, disposition), 0644);
     if (fd < 0) {
         win32_set_last_error(errno == ENOENT ? ERROR_FILE_NOT_FOUND
@@ -218,8 +271,22 @@ static void do_create_file(Cpu *cpu, const char *path, uint32_t access,
         return_stdcall(cpu, INVALID_HANDLE_VALUE, argc);
         return;
     }
-    uint32_t handle = win32_handle_create_file(fd);
-    if (handle == INVALID_HANDLE_VALUE) close(fd);
+    size_t length = strlen(path);
+    bool h2o = length >= 4 && strcasecmp(path + length - 4, ".H2O") == 0;
+    // Only the synchronous read-only data path. Ordinary files, writable
+    // handles, and mmap failures retain the kernel read/lseek behavior.
+    Win32Archive *archive = h2o && access == GENERIC_READ && disposition == OPEN_EXISTING &&
+                            !(flags & 0x40000000u) ? win32_archive_map(fd) : NULL;
+    uint32_t handle = archive ? win32_handle_create_archive(fd, archive)
+                              : win32_handle_create_file(fd);
+    if (handle == INVALID_HANDLE_VALUE) {
+        win32_archive_release(archive);
+        close(fd);
+    } else if (h2o) {
+        recomp_boot_count(BOOT_H2O_OPEN, 1);
+        if (archive) recomp_boot_count(BOOT_H2O_MAP, 1);
+        recomp_boot_first_archive();
+    }
     win32_set_last_error(handle == INVALID_HANDLE_VALUE
         ? ERROR_NOT_ENOUGH_MEMORY : ERROR_SUCCESS);
     return_stdcall(cpu, handle, argc);
@@ -228,14 +295,25 @@ static void do_create_file(Cpu *cpu, const char *path, uint32_t access,
 WIN32_IMPORT(kernel32, CreateFileA) {
     char path[MAX_PATH_LEN];
     guest_path(ARG32(0), path, sizeof(path));
-    do_create_file(cpu, path, ARG32(1), ARG32(4), 7);
+    do_create_file(cpu, path, ARG32(1), ARG32(4), ARG32(5), 7);
 }
 
 WIN32_IMPORT(kernel32, CreateFileW) {
     char path[MAX_PATH_LEN];
     guest_path_wide(ARG32(0), path, sizeof(path));
-    do_create_file(cpu, path, ARG32(1), ARG32(4), 7);
+    do_create_file(cpu, path, ARG32(1), ARG32(4), ARG32(5), 7);
 }
+
+WIN32_IMPORT(kernel32, CreateFile2) {
+    char path[MAX_PATH_LEN];
+    guest_path_wide(ARG32(0), path, sizeof(path));
+    uint32_t params = ARG32(4);
+    // CREATEFILE2_EXTENDED_PARAMETERS::dwFileFlags
+    uint32_t flags = params && recomp_read32(params) >= 12 ? recomp_read32(params + 8) : 0;
+    do_create_file(cpu, path, ARG32(1), ARG32(3), flags, 5);
+}
+
+WIN32_IMPORT(kernel32, AreFileApisANSI) { return_stdcall(cpu, 1, 0); }
 
 // ---------------------------------------------------------------------------
 // Reading and writing
@@ -243,19 +321,34 @@ WIN32_IMPORT(kernel32, CreateFileW) {
 WIN32_IMPORT(kernel32, ReadFile) {
     uint32_t handle = ARG32(0), buffer = ARG32(1), count = ARG32(2);
     uint32_t read_out = ARG32(3);
-    int fd = win32_handle_fd(handle);
+    recomp_boot_count(BOOT_READ, 1);
+    if (count && !buffer) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 5);
+        return;
+    }
+    Win32Archive *archive;
+    int fd = win32_handle_file(handle, &archive);
     if (fd < 0) {
         win32_set_last_error(ERROR_INVALID_HANDLE);
         return_stdcall(cpu, 0, 5);
         return;
     }
-    // Read straight into guest memory: no staging buffer, no copy.
-    ssize_t got = read(fd, guest_ptr(buffer), count);
+    ssize_t got;
+    if (archive) {
+        got = win32_archive_read(archive, guest_ptr(buffer), count);
+        win32_archive_release(archive);
+        recomp_boot_count(BOOT_H2O_READ, 1);
+        recomp_boot_count(BOOT_H2O_BYTES, (uint64_t)got);
+    } else {
+        got = read(fd, guest_ptr(buffer), count);
+    }
     if (got < 0) {
         win32_set_last_error(ERROR_ACCESS_DENIED);
         return_stdcall(cpu, 0, 5);
         return;
     }
+    recomp_boot_count(BOOT_READ_BYTES, (uint64_t)got);
     if (read_out) recomp_write32(read_out, (uint32_t)got);
     return_stdcall(cpu, 1, 5);
 }
@@ -270,30 +363,45 @@ WIN32_IMPORT(kernel32, ReadFile) {
 static int whence_of(uint32_t method) {
     return method == FILE_CURRENT ? SEEK_CUR
          : method == FILE_END     ? SEEK_END
-                                  : SEEK_SET;
+         : method == FILE_BEGIN   ? SEEK_SET : -1;
+}
+
+static int64_t seek_file(uint32_t handle, int64_t offset, uint32_t method) {
+    recomp_boot_count(BOOT_SEEK, 1);
+    Win32Archive *archive;
+    int fd = win32_handle_file(handle, &archive);
+    if (fd < 0) {
+        win32_set_last_error(ERROR_INVALID_HANDLE);
+        return -1;
+    }
+    int whence = whence_of(method);
+    int64_t result;
+    if (archive) {
+        recomp_boot_count(BOOT_H2O_SEEK, 1);
+        result = win32_archive_seek(archive, offset, whence);
+        win32_archive_release(archive);
+    } else {
+        result = whence < 0 ? -1 : lseek(fd, (off_t)offset, whence);
+    }
+    if (result < 0) win32_set_last_error(ERROR_INVALID_PARAMETER);
+    return result;
 }
 
 WIN32_IMPORT(kernel32, SetFilePointer) {
     uint32_t handle = ARG32(0);
     int32_t low = (int32_t)ARG32(1);
     uint32_t high_ptr = ARG32(2), method = ARG32(3);
-    int fd = win32_handle_fd(handle);
-    if (fd < 0) {
-        win32_set_last_error(ERROR_INVALID_HANDLE);
-        return_stdcall(cpu, INVALID_HANDLE_VALUE, 4);
-        return;
-    }
     int64_t offset = high_ptr
         ? (int64_t)(((uint64_t)recomp_read32(high_ptr) << 32) | (uint32_t)low)
         : low;
 
-    off_t result = lseek(fd, (off_t)offset, whence_of(method));
+    int64_t result = seek_file(handle, offset, method);
     if (result < 0) {
-        win32_set_last_error(ERROR_INVALID_PARAMETER);
         return_stdcall(cpu, INVALID_HANDLE_VALUE, 4);
         return;
     }
     if (high_ptr) recomp_write32(high_ptr, (uint32_t)((uint64_t)result >> 32));
+    if ((uint32_t)result == INVALID_HANDLE_VALUE) win32_set_last_error(ERROR_SUCCESS);
     return_stdcall(cpu, (uint32_t)result, 4);
 }
 
@@ -301,15 +409,8 @@ WIN32_IMPORT(kernel32, SetFilePointerEx) {
     uint32_t handle = ARG32(0);
     uint64_t offset = arg64(cpu, 1);
     uint32_t new_ptr = ARG32(3), method = ARG32(4);
-    int fd = win32_handle_fd(handle);
-    if (fd < 0) {
-        win32_set_last_error(ERROR_INVALID_HANDLE);
-        return_stdcall(cpu, 0, 5);
-        return;
-    }
-    off_t result = lseek(fd, (off_t)(int64_t)offset, whence_of(method));
+    int64_t result = seek_file(handle, (int64_t)offset, method);
     if (result < 0) {
-        win32_set_last_error(ERROR_INVALID_PARAMETER);
         return_stdcall(cpu, 0, 5);
         return;
     }
@@ -368,20 +469,49 @@ WIN32_IMPORT(kernel32, SetEndOfFile) {
 #define FILE_ATTRIBUTE_NORMAL    0x080u
 #define INVALID_FILE_ATTRIBUTES  0xFFFFFFFFu
 
-WIN32_IMPORT(kernel32, GetFileAttributesA) {
-    char path[MAX_PATH_LEN];
-    guest_path(ARG32(0), path, sizeof(path));
-    struct stat st;
-    if (stat(path, &st) != 0) {
-        win32_set_last_error(ERROR_FILE_NOT_FOUND);
-        return_stdcall(cpu, INVALID_FILE_ATTRIBUTES, 1);
-        return;
-    }
-    uint32_t attributes = S_ISDIR(st.st_mode) ? FILE_ATTRIBUTE_DIRECTORY
-                                              : FILE_ATTRIBUTE_NORMAL;
-    if (!(st.st_mode & S_IWUSR)) attributes |= FILE_ATTRIBUTE_READONLY;
-    return_stdcall(cpu, attributes, 1);
+static uint32_t file_attributes(const struct stat *st) {
+    uint32_t attr = S_ISDIR(st->st_mode) ? FILE_ATTRIBUTE_DIRECTORY : 0;
+    if (!(st->st_mode & S_IWUSR)) attr |= FILE_ATTRIBUTE_READONLY;
+    return attr ? attr : FILE_ATTRIBUTE_NORMAL;
 }
+
+static uint64_t filetime(struct timespec time) {
+    return 116444736000000000ull + (uint64_t)time.tv_sec * 10000000ull + time.tv_nsec / 100u;
+}
+
+static void write_file_attributes(uint32_t out, const struct stat *st) {
+    uint64_t size = S_ISDIR(st->st_mode) ? 0 : (uint64_t)st->st_size;
+    recomp_write32(out, file_attributes(st));
+    recomp_write64(out + 4, filetime(st->st_ctim));
+    recomp_write64(out + 12, filetime(st->st_atim));
+    recomp_write64(out + 20, filetime(st->st_mtim));
+    recomp_write32(out + 28, (uint32_t)(size >> 32));
+    recomp_write32(out + 32, (uint32_t)size);
+}
+
+static void get_attributes(Cpu *cpu, bool wide, bool extended) {
+    char path[MAX_PATH_LEN];
+    if (wide) guest_path_wide(ARG32(0), path, sizeof(path));
+    else guest_path(ARG32(0), path, sizeof(path));
+    struct stat st;
+    uint32_t out = extended ? ARG32(2) : 0;
+    if (extended && (!out || ARG32(1))) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 3);
+    } else if (stat(path, &st) != 0) {
+        win32_set_last_error(ERROR_FILE_NOT_FOUND);
+        return_stdcall(cpu, extended ? 0 : INVALID_FILE_ATTRIBUTES, extended ? 3 : 1);
+    } else if (extended) {
+        write_file_attributes(out, &st);
+        return_stdcall(cpu, 1, 3);
+    } else {
+        return_stdcall(cpu, file_attributes(&st), 1);
+    }
+}
+
+WIN32_IMPORT(kernel32, GetFileAttributesA) { get_attributes(cpu, false, false); }
+WIN32_IMPORT(kernel32, GetFileAttributesW) { get_attributes(cpu, true, false); }
+WIN32_IMPORT(kernel32, GetFileAttributesExW) { get_attributes(cpu, true, true); }
 
 WIN32_IMPORT(kernel32, SetFileAttributesA) {
     return_stdcall(cpu, 1, 2);
@@ -392,23 +522,190 @@ WIN32_IMPORT(kernel32, GetFileTime) {
     int fd = win32_handle_fd(handle);
     struct stat st;
     if (fd < 0 || fstat(fd, &st) != 0) { return_stdcall(cpu, 0, 4); return; }
-    uint64_t ticks = 116444736000000000ull + (uint64_t)st.st_mtime * 10000000ull;
+    const struct timespec times[] = {st.st_ctim, st.st_atim, st.st_mtim};
     for (unsigned i = 1; i <= 3; ++i) {
         uint32_t out = ARG32(i);
-        if (!out) continue;
-        recomp_write32(out, (uint32_t)ticks);
-        recomp_write32(out + 4, (uint32_t)(ticks >> 32));
+        if (out) recomp_write64(out, filetime(times[i - 1]));
     }
     return_stdcall(cpu, 1, 4);
 }
 
-WIN32_IMPORT(kernel32, DeleteFileA) {
+WIN32_IMPORT(kernel32, GetFileInformationByHandle) {
+    struct stat st;
+    uint32_t out = ARG32(1);
+    if (!out || fstat(win32_handle_fd(ARG32(0)), &st) != 0) {
+        win32_set_last_error(out ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 2);
+        return;
+    }
+    write_file_attributes(out, &st);
+    memmove(recomp_ptr(out + 32), recomp_ptr(out + 28), 8);
+    recomp_write32(out + 28, (uint32_t)st.st_dev);
+    recomp_write32(out + 40, st.st_nlink);
+    recomp_write32(out + 44, (uint32_t)((uint64_t)st.st_ino >> 32));
+    recomp_write32(out + 48, (uint32_t)st.st_ino);
+    return_stdcall(cpu, 1, 2);
+}
+
+WIN32_IMPORT(kernel32, GetFileInformationByHandleEx) {
+    uint32_t kind = ARG32(1), out = ARG32(2), capacity = ARG32(3);
+    struct stat st;
+    if (!out || fstat(win32_handle_fd(ARG32(0)), &st) != 0) {
+        win32_set_last_error(out ? ERROR_INVALID_HANDLE : ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 4);
+        return;
+    }
+    unsigned size = kind == 0 ? 40 : kind == 1 ? 24 : kind == 9 ? 8 : kind == 18 ? 24 : 0;
+    if (!size || capacity < size) {
+        win32_set_last_error(size ? ERROR_INSUFFICIENT_BUFFER : ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 4);
+        return;
+    }
+    memset(recomp_ptr(out), 0, size);
+    switch (kind) {
+    case 0: // FileBasicInfo
+        recomp_write64(out, filetime(st.st_ctim));
+        recomp_write64(out + 8, filetime(st.st_atim));
+        recomp_write64(out + 16, filetime(st.st_mtim));
+        recomp_write64(out + 24, filetime(st.st_ctim));
+        recomp_write32(out + 32, file_attributes(&st));
+        break;
+    case 1: // FileStandardInfo
+        recomp_write64(out, (uint64_t)st.st_blocks * 512u);
+        recomp_write64(out + 8, (uint64_t)st.st_size);
+        recomp_write32(out + 16, st.st_nlink);
+        recomp_write8(out + 21, S_ISDIR(st.st_mode) != 0);
+        break;
+    case 9: // FileAttributeTagInfo
+        recomp_write32(out, file_attributes(&st));
+        break;
+    case 18: // FileIdInfo
+        recomp_write64(out, (uint64_t)st.st_dev);
+        recomp_write64(out + 8, (uint64_t)st.st_ino);
+        break;
+    }
+    return_stdcall(cpu, 1, 4);
+}
+
+static void delete_file(Cpu *cpu, bool wide) {
     char path[MAX_PATH_LEN];
-    guest_path(ARG32(0), path, sizeof(path));
+    if (wide) guest_path_wide(ARG32(0), path, sizeof(path));
+    else guest_path(ARG32(0), path, sizeof(path));
     int ok = unlink(path) == 0;
     if (!ok) win32_set_last_error(ERROR_FILE_NOT_FOUND);
     return_stdcall(cpu, (uint32_t)ok, 1);
 }
+
+WIN32_IMPORT(kernel32, DeleteFileA) { delete_file(cpu, false); }
+WIN32_IMPORT(kernel32, DeleteFileW) { delete_file(cpu, true); }
+
+static uint32_t file_error(int error) {
+    switch (error) {
+    case 0: return ERROR_SUCCESS;
+    case ENOENT: return ERROR_FILE_NOT_FOUND;
+    case ENOTDIR: return ERROR_PATH_NOT_FOUND;
+    case EEXIST: return 80; // ERROR_FILE_EXISTS
+    case ENOSPC: return 112; // ERROR_DISK_FULL
+    case EXDEV: return 17; // ERROR_NOT_SAME_DEVICE
+    default: return ERROR_ACCESS_DENIED;
+    }
+}
+
+static uint32_t copy_file(const char *source, const char *target, bool exclusive) {
+    int from = open(source, O_RDONLY | O_CLOEXEC);
+    if (from < 0) return file_error(errno);
+    struct stat src, dst;
+    int error = 0;
+    if (fstat(from, &src) != 0 || !S_ISREG(src.st_mode)) error = EACCES;
+    else if (!stat(target, &dst) && src.st_dev == dst.st_dev && src.st_ino == dst.st_ino)
+        error = EEXIST;
+    int to = error ? -1 : open(target, O_WRONLY | O_CREAT | O_CLOEXEC |
+                                      (exclusive ? O_EXCL : O_TRUNC), 0666);
+    if (to < 0 && !error) error = errno;
+    if (to >= 0) {
+        uint8_t buffer[32768];
+        for (;;) {
+            ssize_t n = read(from, buffer, sizeof(buffer));
+            if (n < 0 && errno == EINTR) continue;
+            if (n <= 0) {
+                if (n < 0) error = errno;
+                break;
+            }
+            ssize_t sent = 0;
+            while (sent < n) {
+                ssize_t bytes = write(to, buffer + sent, n - sent);
+                if (bytes < 0 && errno == EINTR) continue;
+                if (bytes <= 0) { error = bytes < 0 ? errno : EIO; break; }
+                sent += bytes;
+            }
+            if (error) break;
+        }
+        if (!error) {
+            struct timespec times[] = {src.st_atim, src.st_mtim};
+            futimens(to, times);
+        }
+        if (close(to) != 0 && !error) error = errno;
+        if (error && exclusive) unlink(target);
+    }
+    close(from);
+    return file_error(error);
+}
+
+WIN32_IMPORT(kernel32, CopyFileA) {
+    char source[MAX_PATH_LEN], target[MAX_PATH_LEN];
+    guest_path(ARG32(0), source, sizeof(source));
+    guest_path(ARG32(1), target, sizeof(target));
+    uint32_t error = copy_file(source, target, ARG32(2) != 0);
+    if (error) win32_set_last_error(error);
+    return_stdcall(cpu, error == 0, 3);
+}
+
+WIN32_IMPORT(kernel32, CopyFile2) {
+    char source[MAX_PATH_LEN], target[MAX_PATH_LEN];
+    guest_path_wide(ARG32(0), source, sizeof(source));
+    guest_path_wide(ARG32(1), target, sizeof(target));
+    uint32_t args = ARG32(2);
+    uint32_t error;
+    if (args && (recomp_read32(args) != 20 || (recomp_read32(args + 4) & ~1u) ||
+                 recomp_read32(args + 8) || recomp_read32(args + 12))) {
+        error = ERROR_CALL_NOT_IMPLEMENTED;
+    } else error = copy_file(source, target, args && (recomp_read32(args + 4) & 1u));
+    return_stdcall(cpu, error ? 0x80070000u | error : 0, 3);
+}
+
+static void move_file(Cpu *cpu, bool wide) {
+    char source[MAX_PATH_LEN], target[MAX_PATH_LEN];
+    uint32_t flags = ARG32(2);
+    bool exists;
+    if (wide) {
+        guest_path_wide(ARG32(0), source, sizeof(source));
+        exists = guest_path_wide(ARG32(1), target, sizeof(target));
+    } else {
+        guest_path(ARG32(0), source, sizeof(source));
+        exists = guest_path(ARG32(1), target, sizeof(target));
+    }
+    uint32_t error = 0;
+    if (!source[0] || !target[0] || (flags & ~0xbu)) error = ERROR_INVALID_PARAMETER;
+    else if (exists && !(flags & 1) && strcmp(source, target)) error = 183;
+    else if (rename(source, target) != 0) {
+        if (errno == EXDEV && (flags & 2u)) {
+            error = copy_file(source, target, !(flags & 1u));
+            if (!error) unlink(source);
+        } else error = file_error(errno);
+    }
+    if (!error && (flags & 8u)) {
+        int fd = open(target, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) {
+            fsync(fd);
+            close(fd);
+        }
+    }
+    if (error) win32_set_last_error(error);
+    return_stdcall(cpu, error == 0, 3);
+}
+
+WIN32_IMPORT(kernel32, MoveFileExA) { move_file(cpu, false); }
+WIN32_IMPORT(kernel32, MoveFileExW) { move_file(cpu, true); }
 
 static uint32_t directory_error(int error) {
     if (error == EEXIST) return ERROR_ALREADY_EXISTS;
@@ -416,16 +713,21 @@ static uint32_t directory_error(int error) {
     return ERROR_ACCESS_DENIED;
 }
 
-static void create_directory(Cpu *cpu, uint32_t destination, mode_t mode, unsigned argc) {
+static void create_directory(Cpu *cpu, uint32_t destination, mode_t mode, unsigned argc, bool wide) {
     char path[MAX_PATH_LEN];
-    guest_path(destination, path, sizeof(path));
+    if (wide) guest_path_wide(destination, path, sizeof(path));
+    else guest_path(destination, path, sizeof(path));
     int ok = mkdir(path, mode) == 0;
     if (!ok) win32_set_last_error(directory_error(errno));
     return_stdcall(cpu, ok, argc);
 }
 
 WIN32_IMPORT(kernel32, CreateDirectoryA) {
-    create_directory(cpu, ARG32(0), 0755, 2);
+    create_directory(cpu, ARG32(0), 0755, 2, false);
+}
+
+WIN32_IMPORT(kernel32, CreateDirectoryW) {
+    create_directory(cpu, ARG32(0), 0755, 2, true);
 }
 
 WIN32_IMPORT(kernel32, CreateDirectoryExA) {
@@ -442,10 +744,10 @@ WIN32_IMPORT(kernel32, CreateDirectoryExA) {
         }
         mode = st.st_mode & 0777;
     }
-    create_directory(cpu, ARG32(1), mode, 3);
+    create_directory(cpu, ARG32(1), mode, 3, false);
 }
 
-WIN32_IMPORT(kernel32, GetCurrentDirectoryA) {
+static void get_current_directory(Cpu *cpu, bool wide) {
     uint32_t size = ARG32(0), buffer = ARG32(1);
     char value[MAX_PATH_LEN + sizeof("C:\\Battle Realms\\")];
     pthread_mutex_lock(&g_path_lock);
@@ -453,14 +755,17 @@ WIN32_IMPORT(kernel32, GetCurrentDirectoryA) {
              *g_current_dir ? "\\" : "", g_current_dir);
     pthread_mutex_unlock(&g_path_lock);
     for (char *p = value; *p; ++p) if (*p == '/') *p = '\\';
-    uint32_t length = (uint32_t)strlen(value);
-    if (size <= length) { return_stdcall(cpu, length + 1, 2); return; }
-    memcpy(recomp_ptr(buffer), value, length + 1);
+    uint32_t length = wide ? path_to_wide(0, value) : (uint32_t)strlen(value);
+    if (!buffer || size <= length) { return_stdcall(cpu, length + 1, 2); return; }
+    if (wide) path_to_wide(buffer, value);
+    else memcpy(recomp_ptr(buffer), value, length + 1);
     return_stdcall(cpu, length, 2);
 }
 
-WIN32_IMPORT(kernel32, SetCurrentDirectoryA) {
-    const char *guest = guest_ptr(ARG32(0));
+WIN32_IMPORT(kernel32, GetCurrentDirectoryA) { get_current_directory(cpu, false); }
+WIN32_IMPORT(kernel32, GetCurrentDirectoryW) { get_current_directory(cpu, true); }
+
+static void set_current_directory(Cpu *cpu, const char *guest) {
     char path[MAX_PATH_LEN];
     struct stat st;
     if (!guest || !*guest || !translate_path(guest, path, sizeof(path)) ||
@@ -477,8 +782,47 @@ WIN32_IMPORT(kernel32, SetCurrentDirectoryA) {
     return_stdcall(cpu, 1, 1);
 }
 
+WIN32_IMPORT(kernel32, SetCurrentDirectoryA) { set_current_directory(cpu, guest_ptr(ARG32(0))); }
+WIN32_IMPORT(kernel32, SetCurrentDirectoryW) {
+    char path[MAX_PATH_LEN];
+    read_path_wide(ARG32(0), path);
+    set_current_directory(cpu, path);
+}
+
+WIN32_IMPORT(kernel32, GetFullPathNameW) {
+    char narrow[MAX_PATH_LEN], relative[MAX_PATH_LEN];
+    char full[MAX_PATH_LEN + sizeof("C:\\Battle Realms\\")];
+    uint32_t cap = ARG32(1), out = ARG32(2), part = ARG32(3);
+    if (part) recomp_write32(part, 0);
+    read_path_wide(ARG32(0), narrow);
+    if (!narrow[0] || !relative_path(narrow, relative, sizeof(relative))) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 4);
+        return;
+    }
+    snprintf(full, sizeof(full), "%s\\%s", win32_guest_root(), relative);
+    for (char *p = full; *p; ++p) if (*p == '/') *p = '\\';
+    unsigned length = path_to_wide(0, full);
+    if (!out || cap <= length) {
+        return_stdcall(cpu, length + 1, 4);
+        return;
+    }
+    path_to_wide(out, full);
+    if (part && relative[0]) {
+        char *leaf = strrchr(full, '\\') + 1;
+        recomp_write32(part, out + 2 * (length - path_to_wide(0, leaf)));
+    }
+    return_stdcall(cpu, length, 4);
+}
+
 WIN32_IMPORT(kernel32, GetDriveTypeA) {
     return_stdcall(cpu, 3u, 1);   // DRIVE_FIXED
+}
+
+WIN32_IMPORT(kernel32, GetDriveTypeW) {
+    uint32_t root = ARG32(0);
+    uint16_t drive = root ? recomp_read16(root) : 'C';
+    return_stdcall(cpu, drive == 'C' || drive == 'c' ? 3u : 1u, 1);
 }
 
 WIN32_IMPORT(kernel32, GetLogicalDrives) {
@@ -595,19 +939,7 @@ static int next_match(FindState *state, char *name, size_t name_size,
 // The fields both WIN32_FIND_DATA variants share: 44 bytes of attributes,
 // times and size, followed by the names.
 static void write_find_header(uint32_t data, const struct stat *st) {
-    uint32_t attributes = S_ISDIR(st->st_mode) ? FILE_ATTRIBUTE_DIRECTORY
-                                               : FILE_ATTRIBUTE_NORMAL;
-    if (!(st->st_mode & S_IWUSR)) attributes |= FILE_ATTRIBUTE_READONLY;
-    uint64_t ticks = 116444736000000000ull + (uint64_t)st->st_mtime * 10000000ull;
-    uint64_t size = S_ISDIR(st->st_mode) ? 0 : (uint64_t)st->st_size;
-
-    recomp_write32(data + 0, attributes);
-    for (uint32_t i = 0; i < 3; ++i) {        // creation, access, write
-        recomp_write32(data + 4 + i * 8, (uint32_t)ticks);
-        recomp_write32(data + 8 + i * 8, (uint32_t)(ticks >> 32));
-    }
-    recomp_write32(data + 28, (uint32_t)(size >> 32));  // nFileSizeHigh
-    recomp_write32(data + 32, (uint32_t)size);          // nFileSizeLow
+    write_file_attributes(data, st);
     recomp_write32(data + 36, 0);
     recomp_write32(data + 40, 0);
 }
@@ -623,8 +955,7 @@ static void write_find_data_a(uint32_t data, const char *name, const struct stat
 static void write_find_data_w(uint32_t data, const char *name, const struct stat *st) {
     write_find_header(data, st);
     memset(recomp_ptr(data + 44), 0, (260 + 14) * 2);
-    for (uint32_t i = 0; name[i] && i < 259; ++i)
-        recomp_write16(data + 44 + i * 2, (uint8_t)name[i]);
+    path_to_wide(data + 44, name);
 }
 
 static void find_first(Cpu *cpu, const char *guest, uint32_t data, int wide,
@@ -677,20 +1008,17 @@ WIN32_IMPORT(kernel32, FindFirstFileA) {
     find_first(cpu, pattern ? (const char *)recomp_ptr(pattern) : "", data, 0, 2);
 }
 
+WIN32_IMPORT(kernel32, FindFirstFileW) {
+    char narrow[MAX_PATH_LEN];
+    read_path_wide(ARG32(0), narrow);
+    find_first(cpu, narrow, ARG32(1), 1, 2);
+}
+
 // (lpFileName, fInfoLevelId, lpFindFileData, fSearchOp, lpSearchFilter, flags)
 WIN32_IMPORT(kernel32, FindFirstFileExW) {
-    uint32_t pattern = ARG32(0), data = ARG32(2);
-    char narrow[MAX_PATH_LEN] = "";
-    if (pattern) {
-        size_t i = 0;
-        for (; i + 1 < sizeof(narrow); ++i) {
-            uint16_t unit = recomp_read16(pattern + (uint32_t)i * 2);
-            if (!unit) break;
-            narrow[i] = unit < 0x100 ? (char)unit : '?';
-        }
-        narrow[i] = '\0';
-    }
-    find_first(cpu, narrow, data, 1, 6);
+    char narrow[MAX_PATH_LEN];
+    read_path_wide(ARG32(0), narrow);
+    find_first(cpu, narrow, ARG32(2), 1, 6);
 }
 
 WIN32_IMPORT(kernel32, FindNextFileA) {

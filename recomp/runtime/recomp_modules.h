@@ -32,20 +32,28 @@ typedef struct {
     const GuestExport *exports;       // named exports first, sorted by name
     uint32_t           named_count;
     uint32_t           export_count;
+    const char        *path;          // Windows path relative to the installation
+    bool               on_demand;     // campaign scripts are loaded by the game
 } GuestModuleInfo;
 
+extern const GuestModuleInfo kGuestExecutable;
 extern const GuestModuleInfo kGuestModules[];
 extern const size_t kGuestModuleCount;
 
-// Maps every guest module from the directory holding the executable. Must run
-// after the executable is loaded and before any guest code. Returns 0 or -1.
+// Maps startup DLLs from the install directory before any guest code.
 int recomp_load_guest_modules(const char *exe_path);
+
+// Returns false for a name not built into this image; otherwise sets the
+// handle (zero with Win32 last-error on failure).
+bool recomp_load_guest_module(Cpu *cpu, const char *name, uint32_t *handle);
+bool recomp_free_guest_module(Cpu *cpu, uint32_t handle);
+void recomp_retain_guest_module(uint32_t handle, bool pin);
+void recomp_leave_loader(void);
 
 // Handle (= base) of a loaded guest module by normalized file name, or 0.
 uint32_t recomp_guest_module_handle(const char *normalized_name);
 
-// Normalized file name of the guest module with this handle, or NULL.
-const char *recomp_guest_module_name(uint32_t handle);
+const GuestModuleInfo *recomp_loaded_module(uint32_t handle);
 
 // Handle of the guest image (executable or module) containing addr, or 0.
 uint32_t recomp_image_containing(uint32_t addr);

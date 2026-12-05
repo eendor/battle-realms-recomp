@@ -72,6 +72,8 @@ typedef union {
     uint64_t u64[2];
 } Xmm;
 
+struct RecompFrame;
+
 typedef struct Cpu {
     // General purpose registers, indexable for lifted ModRM decoding.
     union {
@@ -108,6 +110,8 @@ typedef struct Cpu {
 
     // Set when the guest returns from the outermost recompiled frame.
     uint32_t eip;
+    struct RecompFrame *eh_frames;
+    uint32_t eh_resume;
 } Cpu;
 
 #define FLAG_CF 0x0001u
@@ -129,7 +133,38 @@ static inline uint32_t recomp_sign_bit(uint8_t size) {
     return size == 4 ? 0x80000000u : (size == 2 ? 0x8000u : 0x80u);
 }
 
-bool recomp_flag_cf(const Cpu *cpu);
+// Inline: profiling showed the out-of-line call at ~15% of boot CPU time.
+// Unsigned branches after CMP dominate, so that case comes first and needs
+// only the operands, not the result.
+static inline bool recomp_flag_cf(const Cpu *cpu) {
+    const FlagOp op = cpu->flags_op;
+    if (op == FLAGS_SUB) {
+        const uint32_t mask = recomp_mask(cpu->flags_size);
+        return (cpu->flags_a & mask) < (cpu->flags_b & mask);
+    }
+    switch (op) {
+        case FLAGS_NONE:
+        case FLAGS_INC:
+        case FLAGS_DEC:   return (cpu->flags_eager & FLAG_CF) != 0;
+        case FLAGS_LOGIC: return false;
+        case FLAGS_MUL:
+        case FLAGS_SHL:
+        case FLAGS_SHR:
+        case FLAGS_SAR:   return cpu->flags_aux != 0;
+        case FLAGS_NEG:   return (cpu->flags_a & recomp_mask(cpu->flags_size)) != 0;
+        case FLAGS_ADD:
+        case FLAGS_ADC:
+        case FLAGS_SBB: {
+            const uint32_t mask = recomp_mask(cpu->flags_size);
+            const uint32_t a = cpu->flags_a & mask;
+            const uint32_t other = (op == FLAGS_SBB ? cpu->flags_b : cpu->flags_res) & mask;
+            const uint32_t lhs = op == FLAGS_SBB ? a : other;
+            const uint32_t rhs = op == FLAGS_SBB ? other : a;
+            return (op != FLAGS_ADD && cpu->flags_aux) ? lhs <= rhs : lhs < rhs;
+        }
+        default: return false;
+    }
+}
 bool recomp_flag_of(const Cpu *cpu);
 bool recomp_flag_af(const Cpu *cpu);
 bool recomp_flag_pf(const Cpu *cpu);

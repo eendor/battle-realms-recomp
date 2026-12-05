@@ -3,32 +3,6 @@
 
 uint8_t *recomp_mem_base = NULL;
 
-bool recomp_flag_cf(const Cpu *cpu) {
-    const uint32_t mask = recomp_mask(cpu->flags_size);
-    const uint32_t a = cpu->flags_a & mask;
-    const uint32_t b = cpu->flags_b & mask;
-    const uint32_t res = cpu->flags_res & mask;
-    switch (cpu->flags_op) {
-        case FLAGS_NONE: return (cpu->flags_eager & FLAG_CF) != 0;
-        case FLAGS_ADD:  return res < a;
-        case FLAGS_ADC:  return cpu->flags_aux ? res <= a : res < a;
-        case FLAGS_SUB:  return a < b;
-        case FLAGS_SBB:  return cpu->flags_aux ? a <= b : a < b;
-        case FLAGS_LOGIC: return false;
-        // INC/DEC leave CF untouched; the lifter keeps the prior value in
-        // flags_eager when it emits one.
-        case FLAGS_INC:
-        case FLAGS_DEC:  return (cpu->flags_eager & FLAG_CF) != 0;
-        case FLAGS_NEG:  return a != 0;
-        case FLAGS_MUL:  return cpu->flags_aux != 0;
-        // Shifts: the lifter stores the last bit shifted out in flags_aux.
-        case FLAGS_SHL:
-        case FLAGS_SHR:
-        case FLAGS_SAR:  return cpu->flags_aux != 0;
-        default:         return false;
-    }
-}
-
 bool recomp_flag_of(const Cpu *cpu) {
     const uint32_t sign = recomp_sign_bit(cpu->flags_size);
     const uint32_t mask = recomp_mask(cpu->flags_size);

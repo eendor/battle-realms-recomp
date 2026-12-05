@@ -31,9 +31,14 @@ target_include_directories(recompjni PRIVATE
 )
 
 target_compile_options(recompjni PRIVATE
+    -O2
     -fno-strict-aliasing
     -fwrapv
     -Wno-unused-label
 )
+
+# Guest addresses still resolve through the exported symbols (dladdr can name
+# a fault), but calls within the one shared library need not go through PLT.
+target_link_options(recompjni PRIVATE -Wl,-Bsymbolic-functions)
 
 target_link_libraries(recompjni PRIVATE "${RECOMP_LIB}" log m android EGL GLESv3 OpenSLES)

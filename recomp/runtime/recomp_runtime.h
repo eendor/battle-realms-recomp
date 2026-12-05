@@ -2,6 +2,8 @@
 #ifndef RECOMP_RUNTIME_H
 #define RECOMP_RUNTIME_H
 
+#include <setjmp.h>
+
 #include "recomp_functions.h"
 #include "recomp_imports.h"
 #include "x86_state.h"
@@ -39,6 +41,29 @@ void recomp_missing_import(const char *module, const char *name);
 _Noreturn void recomp_not_lifted(Cpu *cpu, uint32_t guest_addr, const char *text);
 _Noreturn void recomp_divide_error(Cpu *cpu);
 void recomp_breakpoint(Cpu *cpu, uint32_t guest_addr);
+
+// -- non-local CRT exception transfers --------------------------------------
+typedef struct RecompFrame {
+    struct RecompFrame *prev;
+    uint32_t entry_esp, guest_ebp, fn;
+    jmp_buf jb;
+} RecompFrame;
+
+static inline void recomp_frame_push(Cpu *cpu, RecompFrame *frame, uint32_t fn,
+                                     unsigned alignment) {
+    frame->prev = cpu->eh_frames;
+    frame->entry_esp = cpu->esp;
+    frame->guest_ebp = alignment ? (cpu->esp - 12u) & (0u - alignment) : cpu->esp - 4u;
+    frame->fn = fn;
+    cpu->eh_frames = frame;
+}
+
+static inline void recomp_frame_pop(Cpu *cpu, const RecompFrame *frame) {
+    cpu->eh_frames = frame->prev;
+}
+
+_Noreturn void recomp_resume(Cpu *cpu, uint32_t target);
+_Noreturn void recomp_exception_fault(uint32_t code, uint32_t address, const char *detail);
 
 // -- x87 state --------------------------------------------------------------
 double recomp_read_f80(uint32_t addr);

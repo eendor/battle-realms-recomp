@@ -9,7 +9,6 @@
 #include "guest_thread.h"
 #include "win32_abi.h"
 
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -25,6 +24,7 @@ typedef struct {
     uint16_t machine;
     uint32_t image_base;
     uint32_t size_of_image;
+    uint32_t size_of_headers;
     uint32_t entry_point;
     uint16_t section_count;
     uint32_t section_table_offset;
@@ -81,7 +81,7 @@ static int parse_headers(const uint8_t *file, size_t size, PeInfo *out) {
         return -1;
     }
     uint32_t pe = rd32(file + 0x3C);
-    if (pe + 0xF8 > size || rd32(file + pe) != 0x00004550) {
+    if ((uint64_t)pe + 0xF8 > size || rd32(file + pe) != 0x00004550) {
         fprintf(stderr, "recomp: bad PE signature\n");
         return -1;
     }
@@ -89,6 +89,8 @@ static int parse_headers(const uint8_t *file, size_t size, PeInfo *out) {
     out->machine = rd16(coff);
     out->section_count = rd16(coff + 2);
     uint16_t optional_size = rd16(coff + 16);
+    if (optional_size < 0xE0 || (uint64_t)pe + 24 + optional_size +
+        out->section_count * 40u > size) return -1;
 
     const uint8_t *opt = coff + 20;
     if (rd16(opt) != 0x010B) {
@@ -98,6 +100,9 @@ static int parse_headers(const uint8_t *file, size_t size, PeInfo *out) {
     out->entry_point = rd32(opt + 16);
     out->image_base = rd32(opt + 28);
     out->size_of_image = rd32(opt + 56);
+    out->size_of_headers = rd32(opt + 60);
+    if (out->size_of_headers > size || out->size_of_headers > out->size_of_image ||
+        out->size_of_headers < pe + 0xF8) return -1;
     // PE data directories: imports, base relocations, and static TLS.
     out->import_rva = rd32(opt + 96 + 1 * 8);
     out->import_size = rd32(opt + 96 + 1 * 8 + 4);
@@ -213,15 +218,9 @@ static const char *ordinal_name(const char *module, uint32_t ordinal) {
 // A guest module's export, from the generated table. Binding needs only the
 // table, not the mapped module, so the executable can be bound first.
 static const GuestModuleInfo *guest_module_info(const char *module) {
-    char normalized[64];
-    size_t n = 0;
-    for (; module[n] && n + 1 < sizeof(normalized); ++n)
-        normalized[n] = (char)(module[n] >= 'A' && module[n] <= 'Z' ? module[n] - 'A' + 'a' : module[n]);
-    normalized[n] = '\0';
-    if (n < 4 || strcmp(normalized + n - 4, ".dll") != 0)
-        snprintf(normalized + n, sizeof(normalized) - n, ".dll");
+    if (strcasecmp(kGuestExecutable.name, module) == 0) return &kGuestExecutable;
     for (size_t i = 0; i < kGuestModuleCount; ++i)
-        if (strcmp(kGuestModules[i].name, normalized) == 0) return &kGuestModules[i];
+        if (strcasecmp(kGuestModules[i].name, module) == 0) return &kGuestModules[i];
     return NULL;
 }
 
@@ -324,12 +323,11 @@ static uint32_t g_exe_size = 0;
 // Windows loader numbers them: the executable first, then each DLL in load
 // order. Every thread gets its own copy of each image's template, and
 // ThreadLocalStoragePointer[index] points at it.
-#define MAX_TLS_IMAGES 8
+#define MAX_TLS_IMAGES 128
 typedef struct {
     uint32_t base, start, initialized_size, size, callbacks;
 } ImageTls;
 static ImageTls g_tls[MAX_TLS_IMAGES];
-static uint32_t g_tls_count;
 
 // Returns the image's TLS record index, -1 when it has no TLS, -2 on error.
 static int load_tls(const PeInfo *info, uint32_t base) {
@@ -344,8 +342,9 @@ static int load_tls(const PeInfo *info, uint32_t base) {
     if (index < base || (uint64_t)index + 4 > image_end) return -2;
     if (callbacks && (callbacks < base || (uint64_t)callbacks + 4 > image_end)) return -2;
     if (zero_fill > UINT32_MAX - (end - start)) return -2;
-    if (g_tls_count == MAX_TLS_IMAGES) return -2;
-    uint32_t slot = g_tls_count++;
+    uint32_t slot = 0;
+    while (slot < MAX_TLS_IMAGES && g_tls[slot].base) ++slot;
+    if (slot == MAX_TLS_IMAGES) return -2;
     recomp_write32(index, slot);
     g_tls[slot].base = base;
     g_tls[slot].start = start;
@@ -417,7 +416,7 @@ static int map_image(const char *path, uint32_t load_base, const GuestModuleInfo
 
     // Headers stay mapped: code reads the DOS/PE header through its module handle.
     if (commit(load_base, info->size_of_image, PROT_READ | PROT_WRITE) != 0) goto done;
-    memcpy(recomp_ptr(load_base), file, 0x1000);
+    memcpy(recomp_ptr(load_base), file, info->size_of_headers);
 
     const uint8_t *sections = file + info->section_table_offset;
     for (uint16_t i = 0; i < info->section_count; ++i) {
@@ -429,23 +428,26 @@ static int map_image(const char *path, uint32_t load_base, const GuestModuleInfo
         uint32_t raw_size = rd32(s + 16);
         uint32_t raw_offset = rd32(s + 20);
 
+        if ((uint64_t)virtual_addr + virtual_size > info->size_of_image) goto unmap;
         uint8_t *dst = recomp_ptr(load_base + virtual_addr);
-        memset(dst, 0, virtual_size);
         if (raw_size) {
             uint32_t copy = raw_size < virtual_size ? raw_size : virtual_size;
             if ((uint64_t)raw_offset + copy > (uint64_t)st.st_size) {
                 fprintf(stderr, "recomp: section %s runs past end of file\n", name);
-                goto done;
+                goto unmap;
             }
             memcpy(dst, file + raw_offset, copy);
         }
     }
-    if (apply_relocations(info, load_base) != 0) goto done;
+    if (apply_relocations(info, load_base) != 0) goto unmap;
     // Like the Windows loader, record where the image really is.
     uint32_t pe = recomp_read32(load_base + 0x3C);
     recomp_write32(load_base + pe + 4 + 20 + 28, load_base);
     *base_out = load_base;
     result = 0;
+    goto done;
+unmap:
+    commit(load_base, info->size_of_image, PROT_NONE);
 done:
     munmap(file, (size_t)st.st_size);
     return result;
@@ -455,7 +457,8 @@ int recomp_load_pe(const char *path) {
     if (recomp_reserve_address_space() != 0) return -1;
     PeInfo info;
     uint32_t load_base;
-    if (map_image(path, 0, NULL, &info, &load_base) != 0) return -1;
+    if (map_image(path, kGuestExecutable.base, &kGuestExecutable, &info, &load_base) != 0)
+        return -1;
     // The executable is always the first static TLS image (index 0).
     if (load_tls(&info, load_base) == -2) return -1;
     bind_imports(&info, load_base);
@@ -469,30 +472,105 @@ int recomp_load_pe(const char *path) {
 // ---------------------------------------------------------------------------
 // Guest modules (recompiled DLLs)
 // ---------------------------------------------------------------------------
-#define MAX_GUEST_MODULES 8
+// The Windows loader serializes initialization and notifications. Recursion
+// permits DllMain to query its own HMODULE and exports while being attached.
+static pthread_mutex_t g_loader_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
+static _Thread_local unsigned g_loader_depth;
+
+static void lock_loader(void) {
+    pthread_mutex_lock(&g_loader_lock);
+    ++g_loader_depth;
+}
+
+static void unlock_loader(void) {
+    --g_loader_depth;
+    pthread_mutex_unlock(&g_loader_lock);
+}
+
+void recomp_leave_loader(void) {
+    while (g_loader_depth) unlock_loader();
+}
+
+#define WORKER_COUNT 30u
+#define TLS_OFFSET   0x1000u
+static uint32_t g_thread_tibs[WORKER_COUNT + 1];
+
 typedef struct {
     const GuestModuleInfo *info;
-    uint32_t base, size, entry;
-    int tls;                 // g_tls index or -1
-    bool thread_calls;       // DisableThreadLibraryCalls not called
+    uint32_t entry, references;
+    int tls;
+    bool thread_calls, attached, pinned;
 } LoadedGuestModule;
-static LoadedGuestModule g_guest[MAX_GUEST_MODULES];
-static uint32_t g_guest_count;
+static LoadedGuestModule *g_guest;
+static LoadedGuestModule **g_load_order;
+static size_t g_loaded_count;
 
-// Case-insensitive lookup of name in dir, as Windows file names are.
-static bool find_file(const char *dir, const char *name, char *out, size_t out_size) {
-    DIR *d = opendir(dir);
-    if (!d) return false;
-    bool found = false;
-    for (struct dirent *e; (e = readdir(d)) != NULL;) {
-        if (strcasecmp(e->d_name, name) == 0) {
-            snprintf(out, out_size, "%s/%s", dir, e->d_name);
-            found = true;
-            break;
+static bool init_tls_slot(uint32_t tib, unsigned slot) {
+    const ImageTls *tls = &g_tls[slot];
+    uint32_t data = guest_alloc_zeroed(tls->size ? tls->size : 4u);
+    if (!data) return false;
+    if (tls->initialized_size) memcpy(recomp_ptr(data), recomp_ptr(tls->start), tls->initialized_size);
+    recomp_write32(tib + TLS_OFFSET + slot * 4u, data);
+    return true;
+}
+
+static void free_tls_slot(uint32_t tib, unsigned slot) {
+    uint32_t address = tib + TLS_OFFSET + slot * 4u;
+    uint32_t data = recomp_read32(address);
+    if (data) guest_free(data);
+    recomp_write32(address, 0);
+}
+
+static void discard_tls(unsigned slot) {
+    for (unsigned i = 0; i <= WORKER_COUNT; ++i)
+        if (g_thread_tibs[i]) free_tls_slot(g_thread_tibs[i], slot);
+    g_tls[slot] = (ImageTls){0};
+}
+
+static int map_guest_module(LoadedGuestModule *g, const GuestModuleInfo *m) {
+    char guest_path[256], path[1024];
+    const char *win32_guest_root(void);
+    int win32_translate_path(const char *, char *, size_t);
+    snprintf(guest_path, sizeof(guest_path), "%s\\%s", win32_guest_root(), m->path);
+    if (!win32_translate_path(guest_path, path, sizeof(path))) {
+        fprintf(stderr, "recomp: %s is missing\n", guest_path);
+        return ERROR_MOD_NOT_FOUND;
+    }
+    PeInfo info;
+    uint32_t base;
+    if (map_image(path, m->base, m, &info, &base) != 0) return 193;
+    int tls = load_tls(&info, base);
+    if (tls >= 0) {
+        for (unsigned i = 0; i <= WORKER_COUNT; ++i) {
+            if (g_thread_tibs[i] && !init_tls_slot(g_thread_tibs[i], (unsigned)tls)) {
+                discard_tls((unsigned)tls);
+                tls = -2;
+                break;
+            }
         }
     }
-    closedir(d);
-    return found;
+    if (tls == -2) {
+        commit(base, m->size_of_image, PROT_NONE);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    printf("%s: mapped at %#010x (%#x bytes)%s\n", m->path, base, info.size_of_image,
+           tls >= 0 ? ", static TLS" : "");
+    bind_imports(&info, base);
+    *g = (LoadedGuestModule){ .info = m, .entry = info.entry_point ? base + info.entry_point : 0,
+                             .references = 1, .tls = tls, .thread_calls = true,
+                             .pinned = !m->on_demand };
+    g_load_order[g_loaded_count++] = g;
+    return 0;
+}
+
+static void unmap_guest_module(LoadedGuestModule *g) {
+    size_t i = 0;
+    while (g_load_order[i] != g) ++i;
+    --g_loaded_count;
+    memmove(&g_load_order[i], &g_load_order[i + 1], (g_loaded_count - i) * sizeof(*g_load_order));
+    if (g->tls >= 0) discard_tls((unsigned)g->tls);
+    commit(g->info->base, g->info->size_of_image, PROT_NONE);
+    *g = (LoadedGuestModule){0};
 }
 
 int recomp_load_guest_modules(const char *exe_path) {
@@ -500,95 +578,161 @@ int recomp_load_guest_modules(const char *exe_path) {
     snprintf(dir, sizeof(dir), "%s", exe_path);
     char *slash = strrchr(dir, '/');
     if (slash) *slash = '\0'; else snprintf(dir, sizeof(dir), ".");
+    void win32_set_install_dir(const char *);
+    win32_set_install_dir(dir);
 
+    if (!kGuestModuleCount) return 0;
+    g_guest = calloc(kGuestModuleCount, sizeof(*g_guest));
+    g_load_order = calloc(kGuestModuleCount, sizeof(*g_load_order));
+    if (!g_guest || !g_load_order) return -1;
     for (size_t i = 0; i < kGuestModuleCount; ++i) {
         const GuestModuleInfo *m = &kGuestModules[i];
-        char path[768];
-        if (!find_file(dir, m->name, path, sizeof(path))) {
-            fprintf(stderr, "recomp: %s is missing from %s\n", m->name, dir);
-            return -1;
-        }
-        if (g_guest_count == MAX_GUEST_MODULES) return -1;
-        PeInfo info;
-        uint32_t base;
-        if (map_image(path, m->base, m, &info, &base) != 0) return -1;
-        int tls = load_tls(&info, base);
-        if (tls == -2) return -1;
-        printf("%s: mapped at %#010x (%#x bytes)%s\n", m->name, base,
-               info.size_of_image, tls >= 0 ? ", static TLS" : "");
-        bind_imports(&info, base);
-        LoadedGuestModule *g = &g_guest[g_guest_count++];
-        g->info = m;
-        g->base = base;
-        g->size = info.size_of_image;
-        g->entry = info.entry_point ? base + info.entry_point : 0;
-        g->tls = tls;
-        g->thread_calls = true;
+        if (!m->on_demand && map_guest_module(&g_guest[i], m) != 0) return -1;
     }
     return 0;
 }
 
 uint32_t recomp_guest_module_handle(const char *normalized_name) {
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (strcmp(g_guest[i].info->name, normalized_name) == 0) return g_guest[i].base;
-    return 0;
+    const GuestModuleInfo *info = guest_module_info(normalized_name);
+    if (!info || info == &kGuestExecutable) return info ? recomp_image_base : 0;
+    lock_loader();
+    uint32_t handle = g_guest[info - kGuestModules].info ? info->base : 0;
+    unlock_loader();
+    return handle;
 }
 
-const char *recomp_guest_module_name(uint32_t handle) {
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (g_guest[i].base == handle) return g_guest[i].info->name;
+static LoadedGuestModule *guest_by_handle(uint32_t handle) {
+    for (size_t i = 0; i < g_loaded_count; ++i)
+        if (g_load_order[i]->info->base == handle) return g_load_order[i];
     return NULL;
+}
+
+const GuestModuleInfo *recomp_loaded_module(uint32_t handle) {
+    if (handle == recomp_image_base && handle) return &kGuestExecutable;
+    lock_loader();
+    const LoadedGuestModule *g = guest_by_handle(handle);
+    const GuestModuleInfo *info = g ? g->info : NULL;
+    unlock_loader();
+    return info;
 }
 
 uint32_t recomp_image_containing(uint32_t addr) {
     if (addr >= recomp_image_base && addr - recomp_image_base < g_exe_size)
         return recomp_image_base;
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (addr >= g_guest[i].base && addr - g_guest[i].base < g_guest[i].size)
-            return g_guest[i].base;
-    return 0;
+    uint32_t base = 0;
+    lock_loader();
+    for (size_t i = 0; i < g_loaded_count; ++i) {
+        const GuestModuleInfo *info = g_load_order[i]->info;
+        if (addr >= info->base && addr - info->base < info->size_of_image) {
+            base = info->base;
+            break;
+        }
+    }
+    unlock_loader();
+    return base;
 }
 
 uint32_t recomp_guest_export(uint32_t handle, const char *name) {
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (g_guest[i].base == handle) return info_export(g_guest[i].info, name);
-    return 0;
+    const GuestModuleInfo *info = recomp_loaded_module(handle);
+    return info ? info_export(info, name) : 0;
 }
 
 uint32_t recomp_guest_export_ordinal(uint32_t handle, uint32_t ordinal) {
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (g_guest[i].base == handle) return info_export_ordinal(g_guest[i].info, ordinal);
-    return 0;
+    const GuestModuleInfo *info = recomp_loaded_module(handle);
+    return info ? info_export_ordinal(info, ordinal) : 0;
 }
 
 bool recomp_disable_thread_calls(uint32_t handle) {
-    for (uint32_t i = 0; i < g_guest_count; ++i)
-        if (g_guest[i].base == handle) { g_guest[i].thread_calls = false; return true; }
-    return false;
+    lock_loader();
+    LoadedGuestModule *g = guest_by_handle(handle);
+    bool allowed = g && g->tls < 0;
+    if (allowed) g->thread_calls = false;
+    unlock_loader();
+    return allowed;
 }
 
 static uint32_t call_dll_main(Cpu *cpu, const LoadedGuestModule *g, uint32_t reason,
                               uint32_t reserved) {
-    uint32_t args[] = { g->base, reason, reserved };
+    uint32_t args[] = { g->info->base, reason, reserved };
     return recomp_call_guest(cpu, g->entry, 3, args);
 }
 
+static bool attach_module(Cpu *cpu, LoadedGuestModule *g, uint32_t reserved) {
+    if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], 1);
+    if (g->entry && !call_dll_main(cpu, g, 1, reserved)) {
+        fprintf(stderr, "recomp: %s DllMain refused DLL_PROCESS_ATTACH\n", g->info->path);
+        return false;
+    }
+    g->attached = true;
+    printf("%s: attached\n", g->info->path);
+    return true;
+}
+
+bool recomp_load_guest_module(Cpu *cpu, const char *name, uint32_t *handle) {
+    const GuestModuleInfo *m = guest_module_info(name);
+    if (!m) return false;
+    if (m == &kGuestExecutable) {
+        *handle = recomp_image_base;
+        return true;
+    }
+    lock_loader();
+    LoadedGuestModule *g = &g_guest[m - kGuestModules];
+    uint32_t error = 0;
+    if (g->info) {
+        ++g->references;
+    } else {
+        error = map_guest_module(g, m);
+        if (!error && !attach_module(cpu, g, 0)) {
+            if (g->entry) call_dll_main(cpu, g, 0, 0);
+            if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], 0);
+            unmap_guest_module(g);
+            error = 1114; // ERROR_DLL_INIT_FAILED
+        }
+    }
+    *handle = error ? 0 : m->base;
+    unlock_loader();
+    win32_set_last_error(error);
+    return true;
+}
+
+bool recomp_free_guest_module(Cpu *cpu, uint32_t handle) {
+    lock_loader();
+    LoadedGuestModule *g = guest_by_handle(handle);
+    if (g && g->references) {
+        if (g->references > 1 || !g->pinned) --g->references;
+        if (!g->references && g->attached) {
+            g->attached = false;
+            if (g->entry) call_dll_main(cpu, g, 0, 0);
+            if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], 0);
+            unmap_guest_module(g);
+        }
+    }
+    unlock_loader();
+    return g != NULL;
+}
+
+void recomp_retain_guest_module(uint32_t handle, bool pin) {
+    lock_loader();
+    LoadedGuestModule *g = guest_by_handle(handle);
+    if (g) {
+        ++g->references;
+        g->pinned |= pin;
+    }
+    unlock_loader();
+}
+
 bool recomp_attach_process(Cpu *cpu) {
-    // Dependencies first: every guest module is a static import of the
-    // executable, so each is initialised before the executable's own TLS
-    // callbacks and entry point, as the Windows loader orders them.
-    for (uint32_t i = 0; i < g_guest_count; ++i) {
-        const LoadedGuestModule *g = &g_guest[i];
-        if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], 1);
-        // lpReserved is non-NULL for a module loaded with the process.
-        if (g->entry && !call_dll_main(cpu, g, 1, 1)) {
-            fprintf(stderr, "recomp: %s DllMain refused DLL_PROCESS_ATTACH\n", g->info->name);
+    lock_loader();
+    for (size_t i = 0; i < g_loaded_count; ++i) {
+        LoadedGuestModule *g = g_load_order[i];
+        if (!g->attached && !attach_module(cpu, g, 1)) {
+            unlock_loader();
             return false;
         }
-        printf("%s: attached\n", g->info->name);
     }
-    for (uint32_t i = 0; i < g_tls_count; ++i)
+    for (unsigned i = 0; i < MAX_TLS_IMAGES; ++i)
         if (g_tls[i].base == recomp_image_base) run_tls_callbacks(cpu, &g_tls[i], 1);
+    unlock_loader();
     return true;
 }
 
@@ -604,9 +748,7 @@ bool recomp_attach_process(Cpu *cpu) {
 #define STACK_SIZE  (8u << 20)
 #define WORKER_BASE 0x60000000u
 #define WORKER_STRIDE (16u << 20)
-#define WORKER_COUNT 30u
 #define TIB_SIZE    0x10000u
-#define TLS_OFFSET  0x1000u
 
 static pthread_mutex_t worker_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t worker_slots;
@@ -666,61 +808,63 @@ int recomp_init_thread(Cpu *cpu, uint32_t requested_stack, bool main_thread) {
     recomp_write32(tib + 0x20, (uint32_t)getpid());
     recomp_write32(tib + 0x24, (uint32_t)gettid());
     recomp_write32(tib + 0x30, PEB_ADDR);
-    uint32_t tls_slots = tib + TLS_OFFSET;
-    for (uint32_t i = 0; i < g_tls_count; ++i) {
-        // Even an empty template gets a block: code indexes the array blindly.
-        uint32_t data = guest_alloc_zeroed(g_tls[i].size ? g_tls[i].size : 4u);
-        if (!data) goto fail;
-        if (g_tls[i].initialized_size)
-            memcpy(recomp_ptr(data), recomp_ptr(g_tls[i].start), g_tls[i].initialized_size);
-        recomp_write32(tls_slots + i * 4u, data);
+    lock_loader();
+    for (unsigned i = 0; i < MAX_TLS_IMAGES; ++i) {
+        if (g_tls[i].base && !init_tls_slot(tib, i)) {
+            while (i) free_tls_slot(tib, --i);
+            unlock_loader();
+            goto fail;
+        }
     }
-    recomp_write32(tib + 0x2c, tls_slots);            // ThreadLocalStoragePointer
+    recomp_write32(tib + 0x2c, tib + TLS_OFFSET);    // ThreadLocalStoragePointer
+    g_thread_tibs[slot] = tib;
+    unlock_loader();
     return 0;
 
 fail:
-    for (uint32_t i = 0; i < g_tls_count; ++i) {
-        uint32_t data = recomp_read32(tls_slots + i * 4u);
-        if (data) guest_free(data);
-        recomp_write32(tls_slots + i * 4u, 0);
-    }
     if (slot < WORKER_COUNT) free_worker_slot(slot);
     return -1;
 }
 
 void recomp_free_thread(Cpu *cpu) {
     uint32_t tib = cpu->fs_base;
-    for (uint32_t i = 0; i < g_tls_count; ++i) {
-        uint32_t data = recomp_read32(tib + TLS_OFFSET + i * 4u);
-        if (data) guest_free(data);
-    }
-    if (tib >= WORKER_BASE && tib < WORKER_BASE + WORKER_COUNT * WORKER_STRIDE)
-        free_worker_slot((tib - WORKER_BASE) / WORKER_STRIDE);
+    unsigned slot = tib == TIB_ADDR ? WORKER_COUNT : (tib - WORKER_BASE) / WORKER_STRIDE;
+    lock_loader();
+    for (unsigned i = 0; i < MAX_TLS_IMAGES; ++i)
+        if (g_tls[i].base) free_tls_slot(tib, i);
+    g_thread_tibs[slot] = 0;
+    unlock_loader();
+    if (slot < WORKER_COUNT) free_worker_slot(slot);
     cpu->fs_base = 0;
 }
 
 // Thread attach/detach (2/3) and process detach (0) notifications. Process
 // attach goes through recomp_attach_process, which can fail.
 void recomp_notify_tls(Cpu *cpu, uint32_t reason) {
+    lock_loader();
     const ImageTls *exe = NULL;
-    for (uint32_t i = 0; i < g_tls_count; ++i)
+    for (unsigned i = 0; i < MAX_TLS_IMAGES; ++i)
         if (g_tls[i].base == recomp_image_base) exe = &g_tls[i];
 
     if (reason == 2) {
-        for (uint32_t i = 0; i < g_guest_count; ++i) {
-            const LoadedGuestModule *g = &g_guest[i];
+        for (size_t i = 0; i < g_loaded_count; ++i) {
+            const LoadedGuestModule *g = g_load_order[i];
+            if (!g->attached) continue;
             if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], reason);
             if (g->entry && g->thread_calls) call_dll_main(cpu, g, reason, 0);
         }
         if (exe) run_tls_callbacks(cpu, exe, reason);
+        unlock_loader();
         return;
     }
     // Detach runs in the reverse order of attach.
     if (exe) run_tls_callbacks(cpu, exe, reason);
-    for (uint32_t i = g_guest_count; i-- > 0;) {
-        const LoadedGuestModule *g = &g_guest[i];
+    for (size_t i = g_loaded_count; i-- > 0;) {
+        const LoadedGuestModule *g = g_load_order[i];
+        if (!g->attached) continue;
         if (g->entry && (reason == 0 || g->thread_calls))
             call_dll_main(cpu, g, reason, reason == 0 ? 1u : 0u);
         if (g->tls >= 0) run_tls_callbacks(cpu, &g_tls[g->tls], reason);
     }
+    unlock_loader();
 }

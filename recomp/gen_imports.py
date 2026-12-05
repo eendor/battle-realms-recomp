@@ -34,7 +34,7 @@ def symbol(module: str, name: str) -> str:
 
 def dll_name(module: str) -> str:
     module = module.lower()
-    return module if module.endswith(".dll") else module + ".dll"
+    return module if module.endswith((".exe", ".dll")) else module + ".dll"
 
 
 def write_if_changed(path: Path, text: str) -> None:
@@ -43,7 +43,7 @@ def write_if_changed(path: Path, text: str) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     parser.add_argument("image", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("--module", type=Path, action="append", default=[],
@@ -62,14 +62,17 @@ def main():
         imports += json.loads(path.read_text(encoding="utf-8"))["imports"]
 
     by_module = defaultdict(list)
-    seen = set()
+    seen = {}
     unique = []          # host-provided imports: stubs and the export table
     for entry in imports:
         entry = dict(entry, name=import_name(entry["name"]))
         key = symbol(entry["module"], entry["name"])
+        identity = (dll_name(entry["module"]), entry["name"])
         if key in seen:
+            if seen[key] != identity:
+                raise SystemExit(f"import symbol collision: {key}: {seen[key]} and {identity}")
             continue
-        seen.add(key)
+        seen[key] = identity
         by_module[entry["module"]].append(entry["name"])
         if dll_name(entry["module"]) not in guest_modules:
             unique.append((key, entry))

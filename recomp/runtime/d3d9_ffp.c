@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "recomp_profile.h"
 
 #include <android/log.h>
 #include <math.h>
@@ -360,12 +361,12 @@ static GLuint compile(GLenum type, const char *text) {
     if (ok) return shader;
     char log[1024];
     glGetShaderInfoLog(shader, sizeof(log), NULL, log);
-    __android_log_print(ANDROID_LOG_ERROR, "recomp", "Fixed-function GLSL compile: %s", log);
+    recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLSL compile: %s", log);
     glDeleteShader(shader);
     return 0;
 }
 
-static GLuint link_program(const char *vertex, const char *fragment) {
+GLuint d3d_link_program(const char *vertex, const char *fragment) {
     GLuint vs = compile(GL_VERTEX_SHADER, vertex);
     GLuint ps = compile(GL_FRAGMENT_SHADER, fragment);
     GLuint program = 0;
@@ -379,7 +380,7 @@ static GLuint link_program(const char *vertex, const char *fragment) {
         if (!ok) {
             char log[1024];
             glGetProgramInfoLog(program, sizeof(log), NULL, log);
-            __android_log_print(ANDROID_LOG_ERROR, "recomp", "Fixed-function GLSL link: %s", log);
+            recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLSL link: %s", log);
             glDeleteProgram(program);
             program = 0;
         }
@@ -404,7 +405,7 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     if (vs.overflow || fs.overflow) return NULL;
     Program *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    p->handle = link_program(vs.text, fs.text);
+    p->handle = d3d_link_program(vs.text, fs.text);
     if (p->handle) {
         glUseProgram(p->handle);
 #define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
@@ -436,6 +437,8 @@ static float float_state(uint32_t bits) {
 
 static void program_state(const D3dState *s, const Program *p) {
     glUseProgram(p->handle);
+    // D3D stores row-major row-vector matrices. Uploading those bytes as
+    // column-major gives their transposes, so GLSL uses P*(V*(W*p)).
     glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
     glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
     glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
@@ -565,6 +568,8 @@ static void raster_state(const D3dState *s, bool depth_buffer, bool has_alpha) {
     capability(GL_DEPTH_TEST, depth_buffer && r[7]);
     glDepthMask(r[14] != 0);
     glDepthFunc(compare(r[23]));
+    // Guest Y grows down; row zero is GL row zero until Present flips it.
+    // A clockwise screen-space D3D triangle is therefore GL front-facing.
     glFrontFace(GL_CCW);
     capability(GL_CULL_FACE, r[22] == 2 || r[22] == 3);
     glCullFace(r[22] == 2 ? GL_FRONT : GL_BACK);
@@ -704,6 +709,112 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
     return true;
 }
 
+// Log one representative draw for each FVF/state shape, not every draw.
+// This lets us distinguish absent guest geometry from rejected GL work.
+static bool audit_shape(const D3dDevice *dev, const VertexLayout *layout, uint32_t type,
+                        bool indexed, uint32_t up_stride, const char *result) {
+    if (!recomp_audit_draws) return false;
+    static uint64_t seen[96];
+    static unsigned used;
+    const D3dState *s = &dev->state;
+    bool offscreen = s->viewport.width != dev->params.width;
+    bool world = !offscreen && s->viewport.height != dev->params.height;
+    uint64_t shape = s->fvf | ((uint64_t)*result << 32) | ((uint64_t)type << 40) |
+                     ((uint64_t)(up_stride != 0) << 43) | ((uint64_t)indexed << 44) |
+                     ((uint64_t)(s->declaration != 0) << 45) | ((uint64_t)layout->rhw << 46) |
+                     ((uint64_t)offscreen << 47) | ((uint64_t)world << 48) |
+                     ((uint64_t)(s->rs[7] != 0) << 49) | ((uint64_t)(s->rs[15] != 0) << 50) |
+                     ((uint64_t)(s->rs[137] != 0) << 51);
+    for (unsigned i = 0; i < used; ++i) if (seen[i] == shape) return false;
+    if (used == ARRAY_COUNT(seen)) return false;
+    seen[used++] = shape;
+    return true;
+}
+
+static void audit_state(const D3dDevice *dev, const VertexLayout *layout, uint32_t type,
+                        bool indexed, uint32_t up_stride, unsigned count, int samples) {
+    const D3dState *s = &dev->state;
+    const D3dViewport *v = &s->viewport;
+    const float *p = s->transforms[3], *view = s->transforms[2], *world = s->transforms[256];
+    D3dImage *tex = d3d_texture(s->textures[0]);
+    recomp_android_log(ANDROID_LOG_INFO, "recomp",
+        "Draw OK frame=%llu fvf=%#x decl=%#x RHW=%d UP=%u indexed=%d count=%u type=%u "
+        "vp=%u,%u/%ux%u samples=%d depth=%u/%u/%u cull=%u scissor=%u light=%u "
+        "tex=%#x/%u/%ux%u op=%u/%u blend=%u/%u/%u alpha=%u/%u/%u clip=%#x stencil=%u "
+        "P=%g,%g,%g,%g,%g Vt=%g,%g,%g Wt=%g,%g,%g",
+        (unsigned long long)dev->frame, s->fvf, s->declaration, layout->rhw,
+        up_stride, indexed, count, type, v->x, v->y, v->width, v->height, samples,
+        s->rs[7], s->rs[14], s->rs[23], s->rs[22], s->rs[174], s->rs[137], s->textures[0],
+        tex ? tex->format->id : 0, tex ? tex->sub[0].width : 0, tex ? tex->sub[0].height : 0,
+        s->tss[0][1], s->tss[0][4], s->rs[27], s->rs[19], s->rs[20],
+        s->rs[15], s->rs[25], s->rs[24], s->rs[152], s->rs[52], p[0], p[5], p[10], p[11], p[14],
+        view[12], view[13], view[14], world[12], world[13], world[14]);
+}
+
+static void row_multiply(float v[4], const float m[16]) {
+    float out[4] = {0};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j) out[i] += v[j] * m[j * 4 + i];
+    memcpy(v, out, sizeof(out));
+}
+
+static void audit_vertices(const D3dState *s, const VertexLayout *l, int32_t base, uint32_t start,
+                           uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
+                           uint32_t up_format, bool indexed, unsigned count) {
+    if (l->rhw) return;
+    const D3dElement *p = NULL, *color = NULL;
+    for (unsigned i = 0; i < l->count; ++i) {
+        const D3dElement *e = &l->elements[i];
+        if (e->usage == 0 && !e->index) p = e;
+        if (e->usage == 10 && !e->index && e->type == 4) color = e;
+    }
+    if (!p || p->type != 2) return;
+    const D3dStream *stream = &s->streams[p->stream];
+    D3dBuffer *vb = up_data ? NULL : d3d_buffer(stream->object, false);
+    D3dBuffer *ib = indexed && !up_data ? d3d_buffer(s->indices, true) : NULL;
+    const uint8_t *vertices = guest_ptr(up_data ? up_data : vb->data + stream->offset);
+    unsigned stride = up_data ? up_stride : stream->stride;
+    const void *indices = guest_ptr(ib ? ib->data : up_indices);
+    unsigned size = (ib ? ib->format : up_format) == 101 ? 2 : 4;
+    float clip[3][4] = {{0}};
+    float xy[3][2] = {{0}};
+    uint32_t indices_seen[3] = {0};
+    uint32_t diffuse[3] = {0};
+    for (unsigned i = 0; i < 3 && i < count; ++i) {
+        int64_t vi = (int64_t)base + (indexed ? index_at(indices, start + i, size) : start + i);
+        if (vi < 0 || (vb && (uint64_t)vi * stride + p->offset + 12 + stream->offset > vb->length))
+            return;
+        const uint8_t *data = vertices + (size_t)vi * stride;
+        memcpy(clip[i], data + p->offset, 12);
+        clip[i][3] = 1.0f;
+        if (color && color->stream == p->stream) memcpy(diffuse + i, data + color->offset, 4);
+        row_multiply(clip[i], s->transforms[256]);
+        row_multiply(clip[i], s->transforms[2]);
+        row_multiply(clip[i], s->transforms[3]);
+        xy[i][0] = clip[i][0] / clip[i][3];
+        xy[i][1] = clip[i][1] / clip[i][3];
+        indices_seen[i] = (uint32_t)vi;
+    }
+    float area = (xy[1][0] - xy[0][0]) * (xy[2][1] - xy[0][1]) -
+                 (xy[1][1] - xy[0][1]) * (xy[2][0] - xy[0][0]);
+    recomp_android_log(ANDROID_LOG_INFO, "recomp",
+        "XYZ stride=%u offset=%u indices=%u,%u,%u diffuse=%#x,%#x,%#x "
+        "clip=(%.4g,%.4g,%.4g,%.4g) (%.4g,%.4g,%.4g,%.4g) (%.4g,%.4g,%.4g,%.4g) area=%g",
+        stride, p->offset, indices_seen[0], indices_seen[1], indices_seen[2],
+        diffuse[0], diffuse[1], diffuse[2],
+        clip[0][0], clip[0][1], clip[0][2], clip[0][3], clip[1][0], clip[1][1], clip[1][2],
+        clip[1][3], clip[2][0], clip[2][1], clip[2][2], clip[2][3], area);
+}
+
+static void audit_reject(const D3dDevice *dev, const VertexLayout *layout, uint32_t type,
+                         bool indexed, uint32_t up_stride, unsigned count, const char *result) {
+    if (!audit_shape(dev, layout, type, indexed, up_stride, result)) return;
+    recomp_android_log(ANDROID_LOG_INFO, "recomp",
+        "Draw %s frame=%llu fvf=%#x RHW=%d UP=%u indexed=%d count=%u type=%u",
+        result, (unsigned long long)dev->frame, dev->state.fvf, layout->rhw,
+        up_stride, indexed, count, type);
+}
+
 uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
                       int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,
                       uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
@@ -713,39 +824,82 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
     if (type == 0 || type >= ARRAY_COUNT(modes) || primitives > 0xfffff) return D3D_INVALIDCALL;
     if (!primitives) return S_OK;
     if (dev->state.vs || dev->state.ps) {
-        __android_log_print(ANDROID_LOG_ERROR, "recomp",
-                            "Guest tried to draw with D3D shader bytecode (VS=%08x PS=%08x)",
-                            dev->state.vs, dev->state.ps);
+        static unsigned warnings;
+        if (warnings < 4) {
+            ++warnings;
+            recomp_android_log(ANDROID_LOG_ERROR, "recomp",
+                               "Guest tried to draw with D3D shader bytecode (VS=%08x PS=%08x)",
+                               dev->state.vs, dev->state.ps);
+        }
         return D3D_NOTAVAILABLE;
     }
     D3dSurface *target = d3d_surface(dev->target), *depth = d3d_surface(dev->depth);
     VertexLayout layout = {0};
-    if (!dev->scene || !target || !vertex_layout(&dev->state, &layout) ||
-        !d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, target, depth)) return D3D_INVALIDCALL;
+    unsigned count = draw_count(type, primitives);
+#define AUDIT(result) audit_reject(dev, &layout, type, indexed, up_stride, count, result)
+    if (!dev->scene || !target || !vertex_layout(&dev->state, &layout)) {
+        AUDIT("Layout");
+        return D3D_INVALIDCALL;
+    }
+    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, target, depth)) {
+        AUDIT("Framebuffer");
+        return D3D_INVALIDCALL;
+    }
     ProgramKey key;
     make_key(&dev->state, &layout, &key);
     Program *program = find_program(dev, &key);
-    if (!program || !program->handle) return D3D_NOTAVAILABLE;
+    if (!program || !program->handle) {
+        AUDIT("Program");
+        return D3D_NOTAVAILABLE;
+    }
     program_state(&dev->state, program);
-    if (!bind_textures(dev, &key, target)) return D3D_INVALIDCALL;
+    if (!bind_textures(dev, &key, target)) {
+        AUDIT("Textures");
+        return D3D_INVALIDCALL;
+    }
     unsigned id = target->image->format->id;
     raster_state(&dev->state, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
     glBindVertexArray(dev->vao);
-    unsigned count = draw_count(type, primitives);
+    bool audit = audit_shape(dev, &layout, type, indexed, up_stride, "OK");
+    GLuint query = 0, samples = 0;
+    if (audit) {
+        glGenQueries(1, &query);
+        glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
+    }
+    bool drew = false;
     if (indexed) {
-        if (!draw_indexed(dev, &layout, modes[type], count, base, start, minimum, vertices,
-                          up_data, up_stride, up_indices, up_format)) return D3D_INVALIDCALL;
+        drew = draw_indexed(dev, &layout, modes[type], count, base, start, minimum, vertices,
+                            up_data, up_stride, up_indices, up_format);
     } else {
-        if ((uint64_t)start + count > UINT32_MAX ||
-            !bind_vertices(dev, &layout, 0, start + count, up_data, up_stride)) return D3D_INVALIDCALL;
-        glDrawArrays(modes[type], start, count);
+        drew = (uint64_t)start + count <= UINT32_MAX &&
+               bind_vertices(dev, &layout, 0, start + count, up_data, up_stride);
+        if (drew) glDrawArrays(modes[type], start, count);
+    }
+    if (query) {
+        glEndQuery(GL_ANY_SAMPLES_PASSED);
+        glGetQueryObjectuiv(query, GL_QUERY_RESULT, &samples);
+        glDeleteQueries(1, &query);
     }
     GLenum error = glGetError();
     if (error != GL_NO_ERROR) {
-        __android_log_print(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
-                            error, dev->state.fvf);
+        static unsigned errors;
+        if (errors < 8) {
+            ++errors;
+            recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
+                               error, dev->state.fvf);
+        }
         return D3D_INVALIDCALL;
     }
+    if (!drew) {
+        AUDIT(indexed ? "Indices/vertices" : "Vertices");
+        return D3D_INVALIDCALL;
+    }
+    if (audit) {
+        audit_state(dev, &layout, type, indexed, up_stride, count, (int)samples);
+        audit_vertices(&dev->state, &layout, base, start, up_data, up_stride, up_indices,
+                       up_format, indexed, count);
+    }
+#undef AUDIT
     d3d_surface_changed(target);
     return S_OK;
 }

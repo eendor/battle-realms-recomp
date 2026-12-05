@@ -1,0 +1,227 @@
+#include "d3d9_internal.h"
+#include "game_touch.h"
+#include "recomp_profile.h"
+
+#include <android/log.h>
+#include <stdlib.h>
+
+struct D3dCompositor {
+    GLuint program, sampler, lookup;
+    GLint height, source, destination, gamma, bar, slots, occupied, selected;
+    bool ramp_ready;
+    uint16_t ramp[3][256];
+};
+
+static const char vertex_shader[] =
+    "#version 300 es\n"
+    "void main() {\n"
+    "  vec2 corner = vec2(gl_VertexID == 1 ? 3.0 : -1.0,\n"
+    "                     gl_VertexID == 2 ? 3.0 : -1.0);\n"
+    "  gl_Position = vec4(corner, 0.0, 1.0);\n"
+    "}\n";
+
+static const char fragment_shader[] =
+    "#version 300 es\n"
+    "precision highp float;\n"
+    "precision highp int;\n"
+    "uniform sampler2D scene, ramp;\n"
+    "uniform bool gamma;\n"
+    "uniform vec4 source, destination;\n"
+    "uniform float height;\n"
+    "uniform vec3 bar;\n"
+    "uniform int slots, occupied, selected;\n"
+    "out vec4 color;\n"
+    "const int digits[10] = int[](63, 6, 91, 79, 102, 109, 125, 7, 127, 111);\n"
+    "bool segment(int mask, int bit, vec2 p, vec2 center, vec2 radius) {\n"
+    "  return (mask & (1 << bit)) != 0 && all(lessThan(abs(p - center), radius));\n"
+    "}\n"
+    "bool digit(int mask, vec2 p) {\n"
+    "  vec2 horizontal = vec2(.13, .023), vertical = vec2(.023, .113);\n"
+    "  return segment(mask, 0, p, vec2(0, -.25), horizontal) ||\n"
+    "         segment(mask, 1, p, vec2(.14, -.125), vertical) ||\n"
+    "         segment(mask, 2, p, vec2(.14, .125), vertical) ||\n"
+    "         segment(mask, 3, p, vec2(0, .25), horizontal) ||\n"
+    "         segment(mask, 4, p, vec2(-.14, .125), vertical) ||\n"
+    "         segment(mask, 5, p, vec2(-.14, -.125), vertical) ||\n"
+    "         segment(mask, 6, p, vec2(0, 0), horizontal);\n"
+    "}\n"
+    "void main() {\n"
+    "  vec2 p = vec2(gl_FragCoord.x, height - gl_FragCoord.y);\n"
+    "  vec2 t = (p - destination.xy) / destination.zw;\n"
+    "  vec3 rgb = vec3(0);\n"
+    "  if (all(greaterThanEqual(t, vec2(0))) && all(lessThan(t, vec2(1)))) {\n"
+    "    rgb = texture(scene, source.xy + t * source.zw).rgb;\n"
+    "    if (gamma) {\n"
+    "      vec3 g = (rgb * 255.0 + 0.5) / 256.0;\n"
+    "      rgb = vec3(texture(ramp, vec2(g.r, .5)).r,\n"
+    "                 texture(ramp, vec2(g.g, .5)).g,\n"
+    "                 texture(ramp, vec2(g.b, .5)).b);\n"
+    "    }\n"
+    "  }\n"
+    "  if (bar.z > 0.0) {\n"
+    "    vec2 cell = (p - bar.xy) / bar.z;\n"
+    "    if (cell.x >= 0.0 && cell.x < float(slots) && cell.y >= 0.0 && cell.y < 1.0) {\n"
+    "      int slot = int(cell.x);\n"
+    "      bool used = (occupied & (1 << slot)) != 0;\n"
+    "      vec2 local = vec2(fract(cell.x), cell.y) - .5;\n"
+    "      vec2 edge = abs(local);\n"
+    "      if (all(lessThan(edge, vec2(.42, .34)))) {\n"
+    "        vec3 trim = slot == selected ? vec3(.98, .72, .31) : vec3(.44, .33, .21);\n"
+    "        vec3 fill = used ? vec3(.18, .11, .055) : vec3(.06, .047, .04);\n"
+    "        bool border = edge.x > .403 || edge.y > .323;\n"
+    "        rgb = mix(rgb, border ? trim : fill, used || border ? .93 : .78);\n"
+    "        if (digit(digits[slot + 1], local))\n"
+    "          rgb = used ? vec3(1.0, .86, .60) : vec3(.68, .60, .51);\n"
+    "      }\n"
+    "    }\n"
+    "  }\n"
+    "  color = vec4(rgb, 1.0);\n"
+    "}\n";
+
+static D3dCompositor *compositor(D3dDevice *dev) {
+    if (dev->compositor) return dev->compositor;
+    D3dCompositor *c = calloc(1, sizeof(*c));
+    if (!c) return NULL;
+    c->program = d3d_link_program(vertex_shader, fragment_shader);
+    if (!c->program) {
+        free(c);
+        return NULL;
+    }
+    glGenSamplers(1, &c->sampler);
+    glSamplerParameteri(c->sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glSamplerParameteri(c->sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glSamplerParameteri(c->sampler, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glSamplerParameteri(c->sampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glGenTextures(1, &c->lookup);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, c->lookup);
+    glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGB8, 256, 1);
+
+    glUseProgram(c->program);
+    glUniform1i(glGetUniformLocation(c->program, "scene"), 0);
+    glUniform1i(glGetUniformLocation(c->program, "ramp"), 1);
+    c->height = glGetUniformLocation(c->program, "height");
+    c->source = glGetUniformLocation(c->program, "source");
+    c->destination = glGetUniformLocation(c->program, "destination");
+    c->gamma = glGetUniformLocation(c->program, "gamma");
+    c->bar = glGetUniformLocation(c->program, "bar");
+    c->slots = glGetUniformLocation(c->program, "slots");
+    c->occupied = glGetUniformLocation(c->program, "occupied");
+    c->selected = glGetUniformLocation(c->program, "selected");
+    dev->compositor = c;
+    return c;
+}
+
+void d3d_present_destroy(D3dDevice *dev) {
+    D3dCompositor *c = dev->compositor;
+    if (!c) return;
+    glDeleteProgram(c->program);
+    glDeleteSamplers(1, &c->sampler);
+    glDeleteTextures(1, &c->lookup);
+    free(c);
+}
+
+static void composite(D3dDevice *dev, D3dCompositor *c, const D3dSurface *surface,
+                      GlesFrame frame, int width, int height, TouchGroupBar bar,
+                      bool gamma, const uint16_t ramp[3][256]) {
+    glUseProgram(c->program);
+    glActiveTexture(GL_TEXTURE1);
+    glBindTexture(GL_TEXTURE_2D, c->lookup);
+    glBindSampler(1, c->sampler);
+    if (gamma && (!c->ramp_ready || memcmp(c->ramp, ramp, sizeof(c->ramp)))) {
+        uint8_t rgb[256][3];
+        for (unsigned i = 0; i < 256; ++i)
+            for (unsigned ch = 0; ch < 3; ++ch) rgb[i][ch] = (ramp[ch][i] + 128) / 257;
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 256, 1, GL_RGB, GL_UNSIGNED_BYTE, rgb);
+        memcpy(c->ramp, ramp, sizeof(c->ramp));
+        c->ramp_ready = true;
+    }
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_2D, surface->image->name);
+    glBindSampler(0, c->sampler);
+    const D3dLevel *level = &surface->image->sub[0];
+    GlesRect src = frame.source, dst = frame.destination;
+    glUniform1f(c->height, (float)height);
+    glUniform4f(c->source, (float)src.left / level->width, (float)src.top / level->height,
+                (float)(src.right - src.left) / level->width,
+                (float)(src.bottom - src.top) / level->height);
+    glUniform4f(c->destination, dst.left, dst.top, dst.right - dst.left, dst.bottom - dst.top);
+    glUniform1i(c->gamma, gamma);
+    float bar_top = .5f * (bar.rect.top + bar.rect.bottom - bar.cell_size);
+    glUniform3f(c->bar, bar.rect.left, bar_top, bar.cell_size);
+    glUniform1i(c->slots, TOUCH_GROUP_COUNT);
+    glUniform1i(c->occupied, (GLint)bar.occupied);
+    glUniform1i(c->selected, bar.selected);
+    glViewport(0, 0, width, height);
+    glDisable(GL_BLEND);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_STENCIL_TEST);
+    glBindVertexArray(dev->vao);
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+static GlesRect fit_to_safe_area(GlesRect safe, unsigned width, unsigned height) {
+    int w = safe.right - safe.left, h = safe.bottom - safe.top;
+    int shown_w = w, shown_h = h;
+    if ((int64_t)w * height > (int64_t)h * width)
+        shown_w = (int)((int64_t)h * width / height);
+    else
+        shown_h = (int)((int64_t)w * height / width);
+    int left = safe.left + (w - shown_w) / 2;
+    int top = safe.top + (h - shown_h) / 2;
+    return (GlesRect){left, top, left + shown_w, top + shown_h};
+}
+
+uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst) {
+    const D3dPresent *p = d3d_swapchain_params(chain);
+    D3dSurface *surface = d3d_surface(d3d_backbuffer(chain, 0));
+    if (!p || !surface || !dev || dev->scene) return D3D_INVALIDCALL;
+    D3dRect from;
+    if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
+    int width, height;
+    if (!gles_begin_present(p->interval == 0x80000000u ? 0 : 1, &width, &height) ||
+        width <= 0 || height <= 0) return D3D_OCCLUDED;
+
+    GlesRect safe = gles_safe_rect(width, height);
+    GlesRect to = fit_to_safe_area(safe, from.right - from.left, from.bottom - from.top);
+    if (dst) {
+        D3dRect requested;
+        memcpy(&requested, guest_ptr(dst), sizeof(requested));
+        to = (GlesRect){ safe.left + requested.left, safe.top + requested.top,
+                         safe.left + requested.right, safe.top + requested.bottom };
+    }
+    if (to.right <= to.left || to.bottom <= to.top) return D3D_INVALIDCALL;
+    GlesFrame frame = { {from.left, from.top, from.right, from.bottom}, to, safe };
+    TouchGroupBar bar = recomp_touch_group_bar(safe);
+    uint16_t ramp[3][256];
+    bool gamma = gles_get_gamma(ramp);
+
+    if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL)) return D3D_INVALIDCALL;
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+    glDisable(GL_SCISSOR_TEST);
+    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+    D3dCompositor *c = gamma || bar.cell_size ? compositor(dev) : NULL;
+    if (c) {
+        composite(dev, c, surface, frame, width, height, bar, gamma, ramp);
+    } else {
+        if (to.left || to.top || to.right != width || to.bottom != height) {
+            const float black[] = {0, 0, 0, 1};
+            glClearBufferfv(GL_COLOR, 0, black);
+        }
+        // Guest row zero is GL row zero. Convert to Android top-left pixels
+        // once here; the touch layer inverts the very same source/dest mapping.
+        glBlitFramebuffer(from.left, from.top, from.right, from.bottom, to.left,
+                          height - to.top, to.right, height - to.bottom, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+    }
+    if (glGetError() != GL_NO_ERROR) return D3D_INVALIDCALL;
+    if (!gles_end_present(++dev->frame, width, height)) return D3D_OCCLUDED;
+    if (dev->frame == 1)
+        recomp_android_log(ANDROID_LOG_INFO, "recomp",
+                            "First present: source %d,%d–%d,%d -> %d,%d–%d,%d (%dx%d surface)",
+                            from.left, from.top, from.right, from.bottom, to.left, to.top,
+                            to.right, to.bottom, width, height);
+    gles_set_presented_frame(frame);
+    recomp_boot_presented();
+    return S_OK;
+}

@@ -11,6 +11,7 @@
 // does not exist here. Every .ini the game ships lives beside the executable.
 #include "recomp_runtime.h"
 #include "win32_abi.h"
+#include "gles_platform.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -150,11 +151,24 @@ WIN32_IMPORT(kernel32, GetPrivateProfileIntA) {
 
     char path[1024];
     resolve_profile(file_name, path, sizeof(path));
+    const char *section = app ? guest_ptr(app) : NULL;
+    const char *name = key ? guest_ptr(key) : NULL;
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    // The guest builds both the perspective matrix and pick rays from this
+    // mode. Give it the phone's usable aspect ratio at the source.
+    if (section && name && !strcasecmp(base, "Battle_Realms.ini") &&
+        !strcasecmp(section, "VideoState")) {
+        uint32_t width, height;
+        if ((!strcasecmp(name, "Width") || !strcasecmp(name, "Height")) &&
+            gles_mobile_display_size(&width, &height)) {
+            return_stdcall(cpu, !strcasecmp(name, "Width") ? width : height, 4);
+            return;
+        }
+    }
 
     char value[LINE_MAX_LEN];
-    if (!app || !key ||
-        !scan_profile(path, (const char *)recomp_ptr(app), (const char *)recomp_ptr(key),
-                      value, sizeof(value), 0, 0, NULL)) {
+    if (!section || !name || !scan_profile(path, section, name, value, sizeof(value), 0, 0, NULL)) {
         return_stdcall(cpu, fallback, 4);
         return;
     }

@@ -23,6 +23,11 @@
 #define ACM_BLOCKALIGN          4u
 #define ACM_START          0x0010u
 #define ACM_END            0x0020u
+enum {
+    ACM_SRC = 12, ACM_SRC_LENGTH = 16, ACM_SRC_USED = 20,
+    ACM_DST = 28, ACM_DST_LENGTH = 32, ACM_DST_USED = 36,
+    ACM_DRIVER_HANDLE = 44, // dwReservedDriver[0], after dwDstUser
+};
 
 typedef struct AcmStream {
     struct AcmStream *next;
@@ -134,13 +139,13 @@ static void prepare_header(Cpu *cpu, bool prepare) {
         if (header && recomp_read32(header) == ACM_HEADER_SIZE) {
             uint32_t status = recomp_read32(header + 4);
             bool prepared = (status & ACM_PREPARED) != 0;
-            if (prepared && recomp_read32(header + 40) != stream->handle) {
+            if (prepared && recomp_read32(header + ACM_DRIVER_HANDLE) != stream->handle) {
                 result = ACMERR_UNPREPARED;
-            } else if (!prepare || (recomp_read32(header + 12) && recomp_read32(header + 24))) {
+            } else if (!prepare || (recomp_read32(header + ACM_SRC) && recomp_read32(header + ACM_DST))) {
                 if (prepare && !prepared) ++stream->prepared;
                 if (!prepare && prepared) --stream->prepared;
                 recomp_write32(header + 4, prepare ? status | ACM_PREPARED : status & ~ACM_PREPARED);
-                recomp_write32(header + 40, prepare ? stream->handle : 0);
+                recomp_write32(header + ACM_DRIVER_HANDLE, prepare ? stream->handle : 0);
                 result = 0;
             }
         }
@@ -233,8 +238,8 @@ static void pcm_frames(const uint8_t *src, unsigned bits, uint8_t *dst,
 }
 
 static uint32_t convert(AcmStream *s, uint32_t header, uint32_t flags) {
-    uint32_t src_addr = recomp_read32(header + 12), src_size = recomp_read32(header + 16);
-    uint32_t dst_addr = recomp_read32(header + 24), dst_size = recomp_read32(header + 28);
+    uint32_t src_addr = recomp_read32(header + ACM_SRC), src_size = recomp_read32(header + ACM_SRC_LENGTH);
+    uint32_t dst_addr = recomp_read32(header + ACM_DST), dst_size = recomp_read32(header + ACM_DST_LENGTH);
     uint32_t used_src = 0, used_dst = 0, error = 0;
     uint32_t step = s->src.rate / s->dst.rate;
     if ((!src_addr && src_size) || (!dst_addr && dst_size)) return MMSYSERR_INVALPARAM;
@@ -262,8 +267,8 @@ static uint32_t convert(AcmStream *s, uint32_t header, uint32_t flags) {
             used_dst += output * s->dst.alignment;
         }
     }
-    recomp_write32(header + 20, used_src);
-    recomp_write32(header + 32, used_dst);
+    recomp_write32(header + ACM_SRC_USED, used_src);
+    recomp_write32(header + ACM_DST_USED, used_dst);
     recomp_write32(header + 4, ACM_PREPARED | (error ? 0 : ACM_DONE));
     return error;
 }
@@ -277,7 +282,7 @@ WIN32_IMPORT(msacm32, acmStreamConvert) {
     else if (stream) {
         if (!header || recomp_read32(header) != ACM_HEADER_SIZE) result = MMSYSERR_INVALPARAM;
         else if (!(recomp_read32(header + 4) & ACM_PREPARED) ||
-                 recomp_read32(header + 40) != stream->handle) result = ACMERR_UNPREPARED;
+                  recomp_read32(header + ACM_DRIVER_HANDLE) != stream->handle) result = ACMERR_UNPREPARED;
         else result = convert(stream, header, flags);
     }
     pthread_mutex_unlock(&acm_lock);

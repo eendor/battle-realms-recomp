@@ -40,6 +40,13 @@ class Unsupported(Exception):
     """An opcode the lifter does not model. Never emit a guess."""
 
 
+def has_fallthrough(mnemonic: str) -> bool:
+    return mnemonic not in {
+        "jmp", "ljmp", "ret", "retn", "retf", "iret", "iretd", "iretq",
+        "int3", "ud2", "hlt",
+    }
+
+
 # ---------------------------------------------------------------------------
 # Register model
 # ---------------------------------------------------------------------------

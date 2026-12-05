@@ -217,6 +217,7 @@ class Case:
     memory: bytes = b""            # placed at GUEST, where esi points
     flags: int = 0                 # eager flags (DF, ZF, ...)
     st0: float | None = None
+    st1: float | None = None
     expect: dict = field(default_factory=dict)
 
 
@@ -249,7 +250,7 @@ static void report(int n, Cpu *cpu) {
     printf(" %08x %08x %08x %08x %08x %08x %08x %08x %u ", cpu->eax, cpu->ecx, cpu->edx,
            cpu->ebx, cpu->esp, cpu->esi, cpu->edi, recomp_flags_read(cpu), cpu->st_top);
     for (int i = 0; i < 64; ++i) printf("%02x", memory[i]);
-    printf("\n");
+    printf(" %.17g %.17g\n", cpu->st[cpu->st_top], cpu->st[(cpu->st_top + 1) & 7]);
 }
 """
 
@@ -292,6 +293,8 @@ class LiftedInstructionSemantics(unittest.TestCase):
             if case.st0 is not None:
                 main.append(f"  cpu.st_top = 7; cpu.st[7] = {case.st0.hex()};"
                             " cpu.fpu_control = 0x037f;")
+            if case.st1 is not None:
+                main.append(f"  cpu.st[(cpu.st_top + 1) & 7] = {case.st1.hex()};")
             main.append(f"  case_{n}(&cpu); report({n}, &cpu);")
         main += ["  return 0;", "}"]
         source = "\n".join(lines + main) + "\n"
@@ -324,6 +327,7 @@ class LiftedInstructionSemantics(unittest.TestCase):
                 "xmm0": bytes.fromhex(parts[1]), "xmm1": bytes.fromhex(parts[2]),
                 **dict(zip(REGISTERS, regs[:7])), "eflags": regs[7],
                 "st_top": int(parts[11]), "memory": bytes.fromhex(parts[12]),
+                "st0": float(parts[13]), "st1": float(parts[14]),
             }
         return results
 
@@ -341,6 +345,8 @@ class LiftedInstructionSemantics(unittest.TestCase):
                         self.assertEqual(got["memory"][:len(want)].hex(), want.hex(), key)
                     elif isinstance(want, bytes):
                         self.assertEqual(got[key].hex(), want.hex(), key)
+                    elif isinstance(want, float):
+                        self.assertEqual(got[key], want, key)
                     else:
                         self.assertEqual(got[key], want & 0xFFFFFFFF, key)
 
@@ -394,6 +400,79 @@ class LiftedInstructionSemantics(unittest.TestCase):
                           expect={"xmm0": interleave(2, True)(a, b)}))
         cases.append(Case("pmaddwd mem", bytes.fromhex("660ff506"), xmm0=a, memory=b,
                           expect={"xmm0": pmaddwd(a, b)}))
+        self.check(cases)
+
+    def test_x87_arithmetic_operand_order(self):
+        # Start with ST(0)=8 and ST(1)=2. The explicit destination and the
+        # direction of subtraction/division vary independently.
+        cases = []
+        for encoding, top, other in (
+                ("d8e1", 6.0, 2.0), ("d8e9", -6.0, 2.0),
+                ("d8f1", 4.0, 2.0), ("d8f9", 0.25, 2.0),
+                ("dce1", 8.0, 6.0), ("dce9", 8.0, -6.0),
+                ("dcf1", 8.0, 4.0), ("dcf9", 8.0, 0.25),
+                ("dcc1", 8.0, 10.0), ("dcc9", 8.0, 16.0)):
+            cases.append(Case(encoding, bytes.fromhex(encoding), st0=8.0, st1=2.0,
+                              expect={"st_top": 7, "st0": top, "st1": other}))
+        for encoding, top in (("dee1", 6.0), ("dee9", -6.0),
+                              ("def1", 4.0), ("def9", 0.25),
+                              ("dec1", 10.0), ("dec9", 16.0)):
+            cases.append(Case(encoding, bytes.fromhex(encoding), st0=8.0, st1=2.0,
+                              expect={"st_top": 0, "st0": top}))
+        # The perspective setup uses FDIVRP after FLD1 to compute cot(fov/2).
+        cases.append(Case("projection reciprocal", bytes.fromhex("def1"),
+                          st0=1.0, st1=0.16875, expect={"st_top": 0, "st0": 1 / 0.16875}))
+        for opcode, value in ((0x26, 6.0), (0x2e, -6.0), (0x36, 4.0), (0x3e, 0.25)):
+            for prefix, fmt in ((0xd8, "<f"), (0xdc, "<d")):
+                code = bytes((prefix, opcode))
+                cases.append(Case(code.hex(), code, memory=struct.pack(fmt, 2.0),
+                                  st0=8.0, st1=3.0,
+                                  expect={"st_top": 7, "st0": value, "st1": 3.0}))
+        self.check(cases)
+
+    def test_x87_exchange(self):
+        # Capstone reports "fxch st(i)" as st(0), st(i). The CRT's fmod
+        # depends on this swap before FPREM; a no-op made fmod(x, 4) == 4.
+        self.check([
+            Case("fxch st(1)", bytes.fromhex("d9c9"), st0=8.0, st1=2.0,
+                 expect={"st_top": 7, "st0": 2.0, "st1": 8.0}),
+            Case("fxch st(0)", bytes.fromhex("d9c8"), st0=8.0, st1=2.0,
+                 expect={"st_top": 7, "st0": 8.0, "st1": 2.0}),
+        ])
+
+    def test_scalar_carry_and_borrow(self):
+        # Include equal operands with a carry/borrow in, narrow operands with
+        # unrelated high bits, and producers that preserve or clear carry.
+        cases = []
+        for size, prefix, wide in ((8, b"", 0), (16, b"\x66", 1), (32, b"", 1)):
+            mask = (1 << size) - 1
+            for a, b in ((0, 0), (mask, mask), (mask, 1), (1, mask),
+                         (mask, 0), (0, mask)):
+                regs = {"eax": a | (0xa1b2c3d4 & ~mask), "ecx": b | (0x17293b4d & ~mask)}
+                for carry in (0, 1):
+                    for name, opcode, want in (
+                            ("add", 0x00, a + b > mask),
+                            ("adc", 0x10, a + b + carry > mask),
+                            ("sub", 0x28, a < b),
+                            ("sbb", 0x18, a < b + carry),
+                            ("cmp", 0x38, a < b),
+                            ("xor", 0x30, False)):
+                        code = prefix + bytes((opcode + wide, 0xc8))
+                        cases.append(Case(f"{name}{size} {a} {b} {carry}", code, regs=regs,
+                                          flags=carry, expect={"cf": want}))
+                    for name, opcode, modrm, want in (
+                            ("inc", 0xfe, 0xc0, bool(carry)),
+                            ("dec", 0xfe, 0xc8, bool(carry)),
+                            ("neg", 0xf6, 0xd8, a != 0),
+                            ("mul", 0xf6, 0xe1, a * b > mask),
+                            ("shl", 0xd0, 0xe0, bool(a & (1 << (size - 1)))),
+                            ("shr", 0xd0, 0xe8, bool(a & 1)),
+                            ("sar", 0xd0, 0xf8, bool(a & 1))):
+                        if name == "mul" and size != 32:
+                            continue  # Only the 32-bit one-operand form is lifted.
+                        code = prefix + bytes((opcode + wide, modrm))
+                        cases.append(Case(f"{name}{size} {a} {b} {carry}", code, regs=regs,
+                                          flags=carry, expect={"cf": want}))
         self.check(cases)
 
     def test_shifts(self):

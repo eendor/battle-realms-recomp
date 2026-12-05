@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "recomp_profile.h"
 
 #include <android/log.h>
 #include <math.h>
@@ -133,6 +134,7 @@ static void default_state(D3dDevice *dev) {
 static void destroy_gl_device(void *arg) {
     D3dDevice *dev = arg;
     d3d_ffp_destroy(dev);
+    d3d_present_destroy(dev);
     glDeleteVertexArrays(1, &dev->vao);
     GLuint fb[] = {dev->framebuffer, dev->read_fb, dev->draw_fb};
     glDeleteFramebuffers(ARRAY_COUNT(fb), fb);
@@ -220,8 +222,6 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
     dev->parent = parent;
     com_add_ref(parent);
     dev->creation = *creation;
-    for (unsigned c = 0; c < 3; ++c)
-        for (unsigned i = 0; i < 256; ++i) dev->gamma[c][i] = i * 257;
     glGenVertexArrays(1, &dev->vao);
     glGenFramebuffers(1, &dev->framebuffer);
     glGenFramebuffers(1, &dev->read_fb);
@@ -233,45 +233,10 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
     if (hr) com_release(dev->self);
     else {
         recomp_write32(out, dev->self);
-        __android_log_print(ANDROID_LOG_INFO, "recomp", "D3D9Ex device: %ux%u, %u backbuffers",
+        recomp_android_log(ANDROID_LOG_INFO, "recomp", "D3D9Ex device: %ux%u, %u backbuffers",
                             dev->params.width, dev->params.height, dev->params.count);
     }
     return hr;
-}
-
-uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst) {
-    const D3dPresent *p = d3d_swapchain_params(chain);
-    D3dSurface *surface = d3d_surface(d3d_backbuffer(chain, 0));
-    if (!p || !surface || !dev || dev->scene) return D3D_INVALIDCALL;
-    D3dRect from, to;
-    if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
-    int width, height;
-    if (!gles_begin_present(p->interval == 0x80000000u ? 0 : 1, &width, &height))
-        return D3D_OCCLUDED;
-    if (width <= 0 || height <= 0) return D3D_OCCLUDED;
-    int shown_w = width, shown_h = height;
-    if ((int64_t)width * p->height > (int64_t)height * p->width)
-        shown_w = (int)((int64_t)height * p->width / p->height);
-    else shown_h = (int)((int64_t)width * p->height / p->width);
-    to.left = (width - shown_w) / 2;
-    to.top = (height - shown_h) / 2;
-    to.right = to.left + shown_w;
-    to.bottom = to.top + shown_h;
-    if (dst) memcpy(&to, guest_ptr(dst), sizeof(to));
-    if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL)) return D3D_INVALIDCALL;
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glDisable(GL_SCISSOR_TEST);
-    if (to.left || to.top || to.right != width || to.bottom != height) {
-        const float black[] = {0, 0, 0, 1};
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClearBufferfv(GL_COLOR, 0, black);
-    }
-    // Guest row zero is GL row zero for all resources and render targets. Only
-    // the final blit reverses the Y axis for the Android display.
-    glBlitFramebuffer(from.left, from.top, from.right, from.bottom, to.left,
-                      height - to.top, to.right, height - to.bottom, GL_COLOR_BUFFER_BIT, GL_LINEAR);
-    if (glGetError() != GL_NO_ERROR) return D3D_INVALIDCALL;
-    return gles_end_present(++dev->frame, width, height) ? S_OK : D3D_OCCLUDED;
 }
 
 D3D_METHOD(Device, TestCooperativeLevel) { RETURN(S_OK, 1); }
@@ -328,13 +293,17 @@ D3D_METHOD(Device, GetRasterStatus) {
 }
 D3D_METHOD(Device, SetDialogBoxMode) { RETURN(S_OK, 2); }
 D3D_METHOD(Device, SetGammaRamp) {
-    DEV;
-    if (!ARG32(1) && ARG32(3)) memcpy(dev->gamma, guest_ptr(ARG32(3)), sizeof(dev->gamma));
+    if (!ARG32(1) && ARG32(3)) gles_set_gamma(guest_ptr(ARG32(3)));
     return_stdcall_void(cpu, 4);
 }
 D3D_METHOD(Device, GetGammaRamp) {
-    DEV;
-    if (!ARG32(1) && ARG32(2)) memcpy(guest_ptr(ARG32(2)), dev->gamma, sizeof(dev->gamma));
+    if (!ARG32(1) && ARG32(2)) {
+        uint16_t ramp[3][256];
+        if (!gles_get_gamma(ramp))
+            for (unsigned c = 0; c < 3; ++c)
+                for (unsigned i = 0; i < 256; ++i) ramp[c][i] = i * 257u;
+        memcpy(guest_ptr(ARG32(2)), ramp, sizeof(ramp));
+    }
     return_stdcall_void(cpu, 3);
 }
 D3D_METHOD(Device, CreateTexture) {

@@ -69,9 +69,9 @@ void com_Release(Cpu *cpu);
 #define COM_METHOD(iface, method)                                             \
     static void impl_##iface##_##method(Cpu *cpu);                            \
     static void iface##_##method(Cpu *cpu) {                                  \
-        uint32_t seq_ = recomp_import_enter(#iface "::" #method, cpu);        \
+        uint32_t seq_ = RECOMP_TRACE_ENTER(#iface "::" #method, cpu);         \
         impl_##iface##_##method(cpu);                                         \
-        recomp_import_leave(seq_, cpu->eax);                                  \
+        RECOMP_TRACE_LEAVE(seq_, cpu);                                       \
     }                                                                         \
     static void impl_##iface##_##method(Cpu *cpu)
 

@@ -58,7 +58,8 @@ static void normalize(const char *path, char *out, size_t out_size) {
     out[i] = '\0';
 
     size_t length = strlen(out);
-    if (length < 4 || strcmp(out + length - 4, ".dll") != 0) {
+    if (length < 4 || (strcmp(out + length - 4, ".dll") != 0 &&
+                       strcmp(out + length - 4, ".exe") != 0)) {
         snprintf(out + length, out_size - length, ".dll");
     }
 }
@@ -88,9 +89,8 @@ static uint32_t module_handle(const char *normalized) {
 }
 
 static const char *module_name(uint32_t handle) {
-    if (handle == recomp_image_base) return "";       // the executable itself
-    const char *guest = recomp_guest_module_name(handle);
-    if (guest) return guest;
+    const GuestModuleInfo *guest = recomp_loaded_module(handle);
+    if (guest) return guest->name;
     if ((handle & 0xFFFF0000u) != MODULE_HANDLE_BASE) return NULL;
     uint32_t index = handle & 0xFFFFu;
     return index < g_module_count ? g_modules[index].name : NULL;
@@ -106,9 +106,9 @@ bool win32_module_path(uint32_t handle, char *out, size_t out_size) {
         snprintf(out, out_size, "%s", win32_exe_guest_path());
         return true;
     }
-    const char *guest = recomp_guest_module_name(handle);
+    const GuestModuleInfo *guest = recomp_loaded_module(handle);
     if (guest) {
-        snprintf(out, out_size, "%s\\%s", win32_guest_root(), guest);
+        snprintf(out, out_size, "%s\\%s", win32_guest_root(), guest->path);
         return true;
     }
     const char *name = module_name(handle);
@@ -141,13 +141,18 @@ static void read_wide(uint32_t addr, char *out, size_t out_size) {
 static void load_module(Cpu *cpu, const char *path, unsigned argc) {
     char normalized[64];
     normalize(path, normalized, sizeof(normalized));
+    uint32_t handle;
+    if (recomp_load_guest_module(cpu, normalized, &handle)) {
+        return_stdcall(cpu, handle, argc);
+        return;
+    }
 
     if (!module_known(normalized)) {
         win32_set_last_error(ERROR_FILE_NOT_FOUND);
         return_stdcall(cpu, 0, argc);
         return;
     }
-    uint32_t handle = module_handle(normalized);
+    handle = module_handle(normalized);
     if (!handle) {
         win32_set_last_error(ERROR_NOT_ENOUGH_MEMORY);
         return_stdcall(cpu, 0, argc);
@@ -162,6 +167,17 @@ WIN32_IMPORT(kernel32, LoadLibraryA) {
     load_module(cpu, name ? (const char *)recomp_ptr(name) : "", 1);
 }
 
+WIN32_IMPORT(kernel32, LoadLibraryW) {
+    uint32_t name = ARG32(0);
+    char path[512] = "";
+    if (name) read_wide(name, path, sizeof(path));
+    load_module(cpu, path, 1);
+}
+
+WIN32_IMPORT(kernel32, LoadLibraryExA) {
+    load_module(cpu, ARG32(0) ? guest_ptr(ARG32(0)) : "", 3);
+}
+
 WIN32_IMPORT(kernel32, LoadLibraryExW) {
     uint32_t name = ARG32(0);
     char path[512] = "";
@@ -170,9 +186,10 @@ WIN32_IMPORT(kernel32, LoadLibraryExW) {
 }
 
 WIN32_IMPORT(kernel32, FreeLibrary) {
-    // Modules stay resolvable for the life of the process: there is nothing to
-    // unmap, and forgetting one would break a later GetProcAddress.
-    return_stdcall(cpu, 1, 1);
+    uint32_t handle = ARG32(0);
+    bool ok = recomp_free_guest_module(cpu, handle) || module_name(handle);
+    if (!ok) win32_set_last_error(ERROR_INVALID_HANDLE);
+    return_stdcall(cpu, ok, 1);
 }
 
 WIN32_IMPORT(kernel32, FreeLibraryAndExitThread) {
@@ -183,8 +200,7 @@ WIN32_IMPORT(kernel32, FreeLibraryAndExitThread) {
 
 // (dwFlags, lpModuleName, phModule). GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
 // (4) makes lpModuleName an address inside the module: that is how gbe_fork
-// finds its own file, and from it the steam_settings folder beside it. PIN (1)
-// and UNCHANGED_REFCOUNT (2) need nothing, since modules are never unloaded.
+// finds its own file, and from it the steam_settings folder beside it.
 static void module_handle_ex(Cpu *cpu, bool wide) {
     uint32_t flags = ARG32(0), name = ARG32(1), out = ARG32(2);
     if (!out || (flags & ~7u) || (flags & 3u) == 3u) {
@@ -204,6 +220,7 @@ static void module_handle_ex(Cpu *cpu, bool wide) {
         else snprintf(path, sizeof(path), "%s", (const char *)recomp_ptr(name));
         handle = win32_lookup_module(path);
     }
+    if (handle && !(flags & 2u)) recomp_retain_guest_module(handle, (flags & 1u) != 0);
     recomp_write32(out, handle);
     win32_set_last_error(handle ? ERROR_SUCCESS : ERROR_MOD_NOT_FOUND);
     return_stdcall(cpu, handle != 0, 3);
@@ -227,7 +244,7 @@ WIN32_IMPORT(kernel32, GetProcAddress) {
 
     // A recompiled DLL exports guest code: the answer is the export's own
     // guest address, by name or by ordinal, exactly as on Windows.
-    if (recomp_guest_module_name(handle)) {
+    if (recomp_loaded_module(handle)) {
         uint32_t address = name_ptr < 0x10000u
             ? recomp_guest_export_ordinal(handle, name_ptr)
             : recomp_guest_export(handle, (const char *)recomp_ptr(name_ptr));
@@ -247,8 +264,7 @@ WIN32_IMPORT(kernel32, GetProcAddress) {
 
     const char *name = (const char *)recomp_ptr(name_ptr);
 
-    // An empty module name means the executable, which exports nothing.
-    RecompFn fn = module[0] ? win32_find_export(module, name) : NULL;
+    RecompFn fn = win32_find_export(module, name);
     if (!fn) {
         // Not implemented here. Failing is the honest answer and sends the
         // caller to its fallback, which is why this is not an error.

@@ -76,18 +76,23 @@ static inline void return_stdcall_void(Cpu *cpu, unsigned argc) {
 
 // -- declaring an import ----------------------------------------------------
 // Defines a non-weak implementation that overrides the generated stub. The
-// exported symbol is a thin wrapper that records the call (name, guest call
-// site, result) in a ring buffer printed when the guest stops, so a failed
-// initialisation shows the system calls that led up to it.
+// exported symbol can record calls for diagnostics. Normal execution skips
+// both ring-buffer operations, including their global lock.
+extern bool recomp_trace_imports;
 uint32_t recomp_import_enter(const char *name, const Cpu *cpu);
 void     recomp_import_leave(uint32_t seq, uint32_t result);
+
+#define RECOMP_TRACE_ENTER(name, cpu) \
+    (recomp_trace_imports ? recomp_import_enter((name), (cpu)) : 0u)
+#define RECOMP_TRACE_LEAVE(seq, cpu) \
+    do { if (recomp_trace_imports) recomp_import_leave((seq), (cpu)->eax); } while (0)
 
 #define WIN32_IMPORT(module, name)                                            \
     static void impl_##module##__##name(Cpu *cpu);                            \
     void imp_##module##__##name(Cpu *cpu) {                                   \
-        uint32_t seq_ = recomp_import_enter(#module "!" #name, cpu);          \
+        uint32_t seq_ = RECOMP_TRACE_ENTER(#module "!" #name, cpu);           \
         impl_##module##__##name(cpu);                                         \
-        recomp_import_leave(seq_, cpu->eax);                                  \
+        RECOMP_TRACE_LEAVE(seq_, cpu);                                       \
     }                                                                         \
     static void impl_##module##__##name(Cpu *cpu)
 

@@ -5,12 +5,15 @@
 // so those return with return_cdecl and leave their arguments for the caller.
 #include "recomp_runtime.h"
 #include "win32_abi.h"
+#include "gles_platform.h"
 
 #include <fcntl.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -30,10 +33,11 @@ WIN32_IMPORT(gdi32, DeleteObject) {
     return_stdcall(cpu, 1, 1);
 }
 
-// Applications cannot change display gamma on Android. Reporting success
-// matches what the guest would see on a display that accepted the ramp.
+// The final GLES pass applies the requested ramp to the game's pixels.
 WIN32_IMPORT(gdi32, SetDeviceGammaRamp) {
-    return_stdcall(cpu, 1, 2);
+    uint32_t ramp = ARG32(1);
+    if (ramp) gles_set_gamma(guest_ptr(ramp));
+    return_stdcall(cpu, ramp != 0, 2);
 }
 
 // ---------------------------------------------------------------------------
@@ -144,9 +148,20 @@ WIN32_IMPORT(advapi32, RegCloseKey) {
 }
 
 // (hKey, lpValueName, Reserved, lpType, lpData, lpcbData)
-WIN32_IMPORT(advapi32, RegQueryValueExA) {
+static void query_registry(Cpu *cpu, bool wide) {
     const char *key = reg_key_path(ARG32(0));
-    const char *name = ARG32(1) ? (const char *)recomp_ptr(ARG32(1)) : "";
+    uint32_t input = ARG32(1);
+    const char *name = input ? guest_ptr(input) : "";
+    char narrow[sizeof(g_reg[0].name)] = "";
+    if (wide && input) {
+        unsigned i = 0;
+        while (i + 1 < sizeof(narrow)) {
+            uint16_t unit = recomp_read16(input + 2 * i);
+            if (!unit) break;
+            narrow[i++] = unit < 256 ? (char)unit : '?';
+        }
+        name = narrow;
+    }
     uint32_t type_out = ARG32(3), data_out = ARG32(4), size_ptr = ARG32(5);
     RegValue *value = key ? reg_find(key, name) : NULL;
     if (!value) { return_stdcall(cpu, ERROR_FILE_NOT_FOUND, 6); return; }
@@ -154,15 +169,23 @@ WIN32_IMPORT(advapi32, RegQueryValueExA) {
     if (type_out) recomp_write32(type_out, value->type);
     if (size_ptr) {
         uint32_t capacity = recomp_read32(size_ptr);
-        recomp_write32(size_ptr, value->size);
+        bool text = wide && (value->type == 1 || value->type == 2 || value->type == 7);
+        uint32_t size = value->size * (text ? 2 : 1);
+        recomp_write32(size_ptr, size);
         if (data_out) {
             // ERROR_MORE_DATA (234) when the buffer is too small.
-            if (capacity < value->size) { return_stdcall(cpu, 234u, 6); return; }
-            memcpy(recomp_ptr(data_out), value->data, value->size);
+            if (capacity < size) { return_stdcall(cpu, 234u, 6); return; }
+            if (text) {
+                for (unsigned i = 0; i < value->size; ++i)
+                    recomp_write16(data_out + 2 * i, value->data[i]);
+            } else memcpy(recomp_ptr(data_out), value->data, size);
         }
     }
     return_stdcall(cpu, ERROR_SUCCESS, 6);
 }
+
+WIN32_IMPORT(advapi32, RegQueryValueExA) { query_registry(cpu, false); }
+WIN32_IMPORT(advapi32, RegQueryValueExW) { query_registry(cpu, true); }
 
 // (hKey, lpValueName, Reserved, dwType, lpData, cbData)
 WIN32_IMPORT(advapi32, RegSetValueExA) {
@@ -216,6 +239,87 @@ WIN32_IMPORT(imm32, ImmGetCompositionStringA) { return_stdcall(cpu, 0, 4); }
 // 2 is "file not found", which callers already handle.
 WIN32_IMPORT(shell32, ShellExecuteA) {
     return_stdcall(cpu, 2u, 6);
+}
+
+static const char *shell_folder(uint32_t id) {
+    switch (id) {
+    case 0x05: return "Documents";
+    case 0x1a: return "AppData\\Roaming";
+    case 0x1c: return "AppData\\Local";
+    case 0x23: return "ProgramData";
+    case 0x28: return "";
+    default: return NULL;
+    }
+}
+
+static uint32_t shell_folder_path(uint32_t id, bool create, char text[260]) {
+    const char *folder = shell_folder(id);
+    if (!folder) return 0x80070057u; // E_INVALIDARG
+    const char *win32_guest_root(void);
+    int win32_translate_path(const char *, char *, size_t);
+    snprintf(text, 260, "%s%s%s", win32_guest_root(), *folder ? "\\" : "", folder);
+    if (create && *folder) {
+        char host[1024];
+        size_t start = strlen(win32_guest_root()) + 1;
+        for (char *p = text + start; ; ++p) {
+            if (*p && *p != '\\') continue;
+            char saved = *p;
+            *p = 0;
+            int exists = win32_translate_path(text, host, sizeof(host));
+            *p = saved;
+            if (!exists && mkdir(host, 0755) && errno != EEXIST) return 0x80070005u;
+            if (!saved) break;
+        }
+    }
+    return 0;
+}
+
+static void write_folder(uint32_t out, const char *text) {
+    unsigned i = 0;
+    for (; text[i]; ++i) recomp_write16(out + 2 * i, (uint8_t)text[i]);
+    recomp_write16(out + 2 * i, 0);
+}
+
+WIN32_IMPORT(shell32, SHGetFolderPathW) {
+    char text[260];
+    uint32_t arg = ARG32(1), out = ARG32(4);
+    uint32_t error = out ? shell_folder_path(arg & 0xffu, (arg & 0x8000u) != 0, text) : 0x80070057u;
+    if (!error) write_folder(out, text);
+    else if (out) recomp_write16(out, 0);
+    return_stdcall(cpu, error, 5);
+}
+
+WIN32_IMPORT(shell32, SHGetKnownFolderPath) {
+    static const struct {
+        uint32_t id, guid[4];
+    } folders[] = {
+        {0x05, {0xfdd39ad0, 0x46af238f, 0x6c8584ad, 0xc7693880}}, // Documents
+        {0x1a, {0x3eb685db, 0x4cf965f9, 0xe33aceaa, 0xf4e548a6}}, // RoamingAppData
+        {0x1c, {0xf1b32785, 0x4fcf6fba, 0x7b89399d, 0x6a90ee71}}, // LocalAppData
+        {0x23, {0x62ab5d82, 0x4dc3fdc1, 0x0d0779a9, 0xe9d75d1d}}, // ProgramData
+        {0x28, {0x5e6c858f, 0x476022be, 0x133f95ba, 0x26eaa9ae}}, // Profile
+    };
+    uint32_t id = UINT32_MAX, guid = ARG32(0), out = ARG32(3);
+    char text[260];
+    if (out) recomp_write32(out, 0);
+    if (guid && out) {
+        for (unsigned i = 0; i < sizeof(folders) / sizeof(folders[0]); ++i)
+            if (!memcmp(recomp_ptr(guid), folders[i].guid, sizeof(folders[i].guid))) id = folders[i].id;
+    }
+    uint32_t error = shell_folder_path(id, (ARG32(1) & 0x8000u) != 0, text);
+    if (!error) {
+        uint32_t data = guest_alloc(2 * (strlen(text) + 1));
+        if (data) {
+            write_folder(data, text);
+            recomp_write32(out, data);
+        } else error = 0x8007000eu;
+    }
+    return_stdcall(cpu, error, 4);
+}
+
+WIN32_IMPORT(ole32, CoTaskMemFree) {
+    guest_free(ARG32(0));
+    return_stdcall_void(cpu, 1);
 }
 
 // A random (version 4) UUID.

@@ -11,10 +11,10 @@ relocated dwords gives the complete set of stored pointers with no guessing:
 any value landing inside an executable section is a code pointer, and any such
 pointer that is not a known function entry needs a mid-function entry.
 
-Direct branches need the same treatment. MSVC shares identical code tails
-between functions, so one function can end in `jmp` (or `call`) to an address
-in the middle of another, with no relocation recorded for it. The lifter turns
-any such branch into a dispatcher lookup, so every direct branch target that
+Direct branches and fallthroughs need the same treatment. MSVC shares code
+between functions, and an IDA chunk can end in a jump, call or fallthrough to
+the middle of another function, with no relocation. The lifter turns
+such transfers into dispatcher lookups, so every target that
 is neither decoded in the branching function nor a function entry gets an
 entry in the function that contains it. The decode here must match the
 lifter's (a linear decode of each chunk), or the two would disagree about which
@@ -29,11 +29,16 @@ from __future__ import annotations
 import argparse
 import json
 import struct
+import sys
 from collections import defaultdict
 from pathlib import Path
 
 import pefile
 from capstone import CS_ARCH_X86, CS_MODE_32, Cs
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from eh_frames import collect_eh
+from lift import has_fallthrough
 
 # Mnemonics whose immediate operand is a branch target. Conditional jumps all
 # start with "j", as do jmp and jcxz/jecxz.
@@ -50,7 +55,7 @@ def immediate_target(mnemonic: str, op_str: str):
 
 
 def direct_branches(image: dict, pe: pefile.PE):
-    """Yields (function ea, decoded addresses, [(source, target)]) per function,
+    """Yield (function ea, decoded addresses, branches, fallthroughs) per function,
     decoding each chunk linearly exactly as recompile.py does."""
     base = pe.OPTIONAL_HEADER.ImageBase
     sections = [(base + s.VirtualAddress, base + s.VirtualAddress + s.Misc_VirtualSize,
@@ -68,14 +73,19 @@ def direct_branches(image: dict, pe: pefile.PE):
             continue
         decoded = set()
         branches = []
+        fallthroughs = []
         for c in f["chunks"]:
             data = code_at(c["start"], c["end"] - c["start"])
-            for address, _size, mnemonic, op_str in md.disasm_lite(data, c["start"]):
+            last = None
+            for address, size, mnemonic, op_str in md.disasm_lite(data, c["start"]):
+                last = address, size, mnemonic
                 decoded.add(address)
                 target = immediate_target(mnemonic, op_str)
                 if target is not None:
                     branches.append((address, target))
-        yield f["ea"], decoded, branches
+            if last is not None and has_fallthrough(last[2]):
+                fallthroughs.append((last[0], last[0] + last[1]))
+        yield f["ea"], decoded, branches, fallthroughs
 
 
 def main():
@@ -165,13 +175,18 @@ def main():
                 needed[f["ea"]].append(start)
                 chunk_entries += 1
 
-    # Direct branches into the middle of another function.
+    # Direct transfers into the middle of another function. Unclaimed padding
+    # after e.g. a call that never returns is common; only consider fallthrough
+    # targets that could have an entry.
     decoded_by_function = {}
     foreign_branches = []
-    for owner, decoded, branches in direct_branches(image, pe):
+    for owner, decoded, branches, fallthroughs in direct_branches(image, pe):
         decoded_by_function[owner] = decoded
         foreign_branches.extend((owner, source, target) for source, target in branches
                                 if target not in decoded and target not in entries)
+        foreign_branches.extend((owner, source, target) for source, target in fallthroughs
+                                if target not in decoded and target not in entries
+                                and containing_function(target) is not None)
     branch_entries = 0
     branch_orphans = []
     off_boundary = []
@@ -191,6 +206,7 @@ def main():
     for addresses in needed.values():
         addresses.sort()
 
+    eh_frames, eh_resume_sites = collect_eh(image, pe)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({
         "stored_code_pointers": len(stored),
@@ -201,6 +217,8 @@ def main():
                            for t, v in sorted(branch_sites.items())},
         "branch_orphans": [[hex(s), hex(t)] for s, t in sorted(branch_orphans)],
         "branch_off_boundary": [[hex(s), hex(t), hex(o)] for s, t, o in sorted(off_boundary)],
+        "eh_frames": {hex(ea): align for ea, align in sorted(eh_frames.items())},
+        "eh_resume_sites": [hex(ea) for ea in sorted(eh_resume_sites)],
     }, indent=2), encoding="utf-8")
 
     total_mid = sum(len(v) for v in needed.values())
@@ -221,6 +239,7 @@ def main():
     print(f"direct branches off an instruction boundary    : {len(off_boundary):,}")
     for source, target, owner in off_boundary[:10]:
         print(f"    {source:#x} -> {target:#x} (in {owner:#x})")
+    print(f"exception frames: {len(eh_frames):,}, transfer sites: {len(eh_resume_sites):,}")
     print(f"wrote {args.output}")
 
 

@@ -5,11 +5,14 @@ param(
     [string]$Obj = 'build/recomp/obj',
     [string]$Lib = 'build/recomp/librecomp.a',
     [int]$Jobs = [Environment]::ProcessorCount,
-    [string]$Opt = '-O1',
+    [ValidateSet('-O0', '-O1', '-O2', '-O3', '-Os', '-Oz')]
+    [string]$Opt = '-O2',
+    [string]$GameExe = '../Battle_Realms_F.exe',
     # DLLs recompiled as guest code: NAME=ORIGINAL_FILE. Each is lifted into
     # build/recomp/modules/<name without .dll>/ (image.json and src/), and the
     # original file is what the device loads, identified by its CRC.
     [string[]]$Modules = @('steam_api.dll=../steam_api.dll'),
+    [switch]$WithoutCampaign,
     [switch]$Force
 )
 
@@ -44,10 +47,19 @@ if (-not (Test-Path $nlsTable) -or
 $imageJson = Join-Path (Split-Path $Src -Parent) 'game.json'
 $emittedEntries = Join-Path $Src 'emitted_entries.json'
 $moduleRoot = Join-Path (Split-Path $Src -Parent) 'modules'
+if (-not $WithoutCampaign) {
+    $manifest = Join-Path $moduleRoot 'scripts.modules'
+    if (-not (Test-Path $manifest)) {
+        throw 'Campaign DLLs are not lifted. Run python -I tools/prepare_recomp_scripts.py first.'
+    }
+    $Modules += Get-Content -LiteralPath $manifest | ForEach-Object { "Scripts/$_" }
+}
 $dispatchArgs = @()
 $importArgs = @()
 $moduleArgs = @()
 $moduleSources = @()
+$exeName = [IO.Path]::GetFileNameWithoutExtension($GameExe)
+$importArgs += @('--guest-module', $exeName, '--guest-module', [IO.Path]::GetFileName($GameExe))
 foreach ($spec in $Modules) {
     $name, $file = $spec -split '=', 2
     if (-not $file -or -not (Test-Path $file)) { throw "guest module $name`: original file '$file' not found" }
@@ -59,22 +71,30 @@ foreach ($spec in $Modules) {
         if (-not (Test-Path $required)) { throw "guest module $name is not lifted: missing $required" }
     }
     $dispatchArgs += @('--module', $moduleImage, $moduleEntries)
-    $importArgs += @('--module', $moduleImage, '--guest-module', $name)
+    $importArgs += @('--module', $moduleImage, '--guest-module', [IO.Path]::GetFileName($name))
     $moduleArgs += @('--module', $name, $moduleImage, $file)
     $moduleSources += Get-ChildItem -Path $moduleSrc -Filter '*.c' | ForEach-Object { $_.FullName }
 }
-& python -I (Join-Path $PSScriptRoot 'gen_dispatch.py') $imageJson $Src --entries $emittedEntries @dispatchArgs
+
+# One argument per line keeps paths with spaces intact and avoids the Windows
+# command-line length limit when the campaign is included.
+function Write-ResponseFile([string]$name, [string[]]$arguments) {
+    $path = Join-Path $Obj "$name.rsp"
+    Set-Content -LiteralPath $path -Value $arguments -Encoding utf8NoBOM
+    return "@$path"
+}
+$dispatchRsp = Write-ResponseFile 'dispatch' $dispatchArgs
+$importsRsp = Write-ResponseFile 'imports' $importArgs
+$modulesRsp = Write-ResponseFile 'modules' $moduleArgs
+& python -I (Join-Path $PSScriptRoot 'gen_dispatch.py') $imageJson $Src --entries $emittedEntries $dispatchRsp
 if ($LASTEXITCODE -ne 0) { throw 'could not generate the dispatch table' }
-$importReport = & python -I (Join-Path $PSScriptRoot 'gen_imports.py') $imageJson $Src @importArgs
+$importReport = & python -I (Join-Path $PSScriptRoot 'gen_imports.py') $imageJson $Src $importsRsp
 if ($LASTEXITCODE -ne 0) { $importReport; throw 'could not generate the import tables' }
 $importReport | Select-Object -First 2
-& python -I (Join-Path $PSScriptRoot 'gen_modules.py') $Src --exe $imageJson @moduleArgs
+& python -I (Join-Path $PSScriptRoot 'gen_modules.py') $Src --exe $imageJson --exe-file $GameExe $modulesRsp
 if ($LASTEXITCODE -ne 0) { throw 'could not generate the guest module table' }
 
-# -O1 is deliberate. The generated bodies are enormous straight-line functions
-# with a label per guest instruction; -O2 and above spend disproportionate time
-# on them for little gain, and -O0 leaves every Cpu field access as a memory
-# round trip.
+# Use -O2 for shipped lifted code; -O1 remains available for iteration.
 $flags = @(
     '--target=aarch64-linux-android24'
     $Opt
@@ -110,16 +130,47 @@ $runtimeDir = (Resolve-Path 'recomp/runtime').Path
 $runtimeHeaders = Get-ChildItem -Path $runtimeDir -Filter '*.h'
 $runtimeHeaderStamp = Get-NewestStamp $runtimeHeaders
 $shardHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object { $_.Name -in @('recomp_runtime.h', 'x86_state.h') })
+$flagsPath = Join-Path $Obj 'compile-flags.txt'
+$flagsKey = (@((Resolve-Path $clang).Path, (Get-Item $clang).LastWriteTimeUtc.Ticks) + $flags) -join "`n"
+$sameFlags = (Test-Path -LiteralPath $flagsPath) -and
+    ([IO.File]::ReadAllText((Resolve-Path $flagsPath).Path) -ceq $flagsKey)
+if (-not $sameFlags) {
+    Write-Host "compiler/flags changed; rebuilding with $Opt"
+    if (Test-Path -LiteralPath $flagsPath) { Remove-Item -LiteralPath $flagsPath }
+}
+$profileHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'recomp_profile.h')
+$videoHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'game_video.h')
+$touchHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'game_touch.h')
 
 $pending = @()
+$objects = @()
 $skipped = 0
 foreach ($source in $sources) {
     $object = Join-Path $Obj ([IO.Path]::GetFileNameWithoutExtension($source) + '.o')
+    $objects += '"' + $object.Replace('\', '/') + '"'
     $sourceItem = Get-Item $source
     $stamp = $sourceItem.LastWriteTimeUtc
     $headerStamp = if ($sourceItem.DirectoryName -eq $runtimeDir) { $runtimeHeaderStamp } else { $shardHeaderStamp }
+    # Game/dispatch shards with platform hooks include these headers directly.
+    if ($sourceItem.Name -eq 'recomp_dispatch.c' -and $profileHeaderStamp -gt $headerStamp) {
+        $headerStamp = $profileHeaderStamp
+    } elseif ($sourceItem.DirectoryName -eq (Resolve-Path $Src).Path -and $sourceItem.Name -like 'game_*.c') {
+        if ($profileHeaderStamp -gt $headerStamp -or $videoHeaderStamp -gt $headerStamp -or
+            $touchHeaderStamp -gt $headerStamp) {
+            $includes = Get-Content -LiteralPath $source -TotalCount 7
+            if ($includes -contains '#include "recomp_profile.h"' -and $profileHeaderStamp -gt $headerStamp) {
+                $headerStamp = $profileHeaderStamp
+            }
+            if ($includes -contains '#include "game_video.h"' -and $videoHeaderStamp -gt $headerStamp) {
+                $headerStamp = $videoHeaderStamp
+            }
+            if ($includes -contains '#include "game_touch.h"' -and $touchHeaderStamp -gt $headerStamp) {
+                $headerStamp = $touchHeaderStamp
+            }
+        }
+    }
     if ($headerStamp -gt $stamp) { $stamp = $headerStamp }
-    if (-not $Force -and (Test-Path $object) -and
+    if (-not $Force -and $sameFlags -and (Test-Path $object) -and
         (Get-Item $object).LastWriteTimeUtc -gt $stamp) {
         $skipped++
         continue
@@ -152,7 +203,12 @@ foreach ($failure in $failed) {
 }
 Write-Host ("compiled {0}/{1} in {2:N1} s" -f (@($results).Count - @($failed).Count), @($results).Count, $sw.Elapsed.TotalSeconds)
 if ($failed) { throw "$(@($failed).Count) translation units failed" }
+[IO.File]::WriteAllText([IO.Path]::GetFullPath($flagsPath), $flagsKey)
 
-if (Test-Path $Lib) { Remove-Item $Lib }
-& $ar rcs $Lib (Get-ChildItem -Path $Obj -Filter '*.o' | ForEach-Object { $_.FullName })
+$archiveRsp = Write-ResponseFile 'archive' $objects
+$pendingArchive = "$Lib.pending"
+if (Test-Path $pendingArchive) { Remove-Item -LiteralPath $pendingArchive }
+& $ar rcs $pendingArchive $archiveRsp
+if ($LASTEXITCODE -ne 0) { throw 'could not create the ARM64 archive' }
+Move-Item -Force -LiteralPath $pendingArchive -Destination $Lib
 Write-Host ("archive: {0}  ({1:N1} MB)" -f $Lib, ((Get-Item $Lib).Length / 1MB))

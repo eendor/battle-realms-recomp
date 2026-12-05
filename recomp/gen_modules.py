@@ -21,30 +21,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 import zlib
 from pathlib import Path
 
 import pefile
 
-
-def import_name(name: str) -> str:
-    # IDA's name for some ordinal imports is `__imp_X`; the import is X.
-    return name[len("__imp_"):] if name.startswith("__imp_") else name
-
-
-def symbol(module: str, name: str) -> str:
-    # Must match gen_imports.symbol and Recompiler.import_symbol.
-    module = module.lower()
-    if module.endswith(".dll"):
-        module = module[:-4]
-    module = module.replace(".", "_")
-    clean = "".join(c if c.isalnum() or c == "_" else "_" for c in import_name(name))
-    return f"imp_{module}__{clean}"
-
-
-def dll_name(module: str) -> str:
-    module = module.lower()
-    return module if module.endswith(".dll") else module + ".dll"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gen_imports import dll_name, import_name, symbol
 
 
 def c_string(text: str) -> str:
@@ -52,10 +36,12 @@ def c_string(text: str) -> str:
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, fromfile_prefix_chars="@")
     parser.add_argument("out", type=Path)
     parser.add_argument("--exe", type=Path, required=True,
                         help="image JSON of the executable")
+    parser.add_argument("--exe-file", type=Path, required=True,
+                        help="original executable matching --exe")
     parser.add_argument("--module", nargs=3, action="append", default=[],
                         metavar=("NAME", "IMAGE", "FILE"),
                         help="a recompiled DLL: its file name, its image JSON "
@@ -64,26 +50,21 @@ def main():
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
 
+    exe_image = json.loads(args.exe.read_text(encoding="utf-8"))
     modules = []
     for name, image_path, file_path in args.module:
         image = json.loads(Path(image_path).read_text(encoding="utf-8"))
-        data = Path(file_path).read_bytes()
-        pe = pefile.PE(data=data, fast_load=True)
-        base = image["pe_image_base"]
-        size = pe.OPTIONAL_HEADER.SizeOfImage
-        entries = {f["ea"] for f in image["functions"] if f["size"] > 0}
-        modules.append({
-            "name": dll_name(name),
-            "image": image,
-            "base": base,
-            "size": size,
-            "crc": zlib.crc32(data) & 0xFFFFFFFF,
-            "file_size": len(data),
-            "file_base": pe.OPTIONAL_HEADER.ImageBase,
-            "entries": entries,
-            "exports": image.get("exports", []),
-        })
+        script = name.startswith("Scripts/")
+        if script:
+            name = name.removeprefix("Scripts/")
+        modules.append(module_info(dll_name(name), image, Path(file_path), script))
+    exe = module_info(args.exe_file.name.lower(), exe_image, args.exe_file)
     by_name = {m["name"]: m for m in modules}
+    if len(by_name) != len(modules):
+        raise SystemExit("duplicate guest module name")
+    by_name[exe["name"]] = exe
+    # IDA records the importing module without its .exe extension.
+    by_name[Path(exe["name"]).stem + ".dll"] = exe
 
     # Modules must not overlap each other; the executable sits far below.
     spans = sorted((m["base"], m["base"] + m["size"], m["name"]) for m in modules)
@@ -95,8 +76,9 @@ def main():
            '#include "recomp_runtime.h"',
            '#include "recomp_modules.h"', ""]
 
-    for m in modules:
-        ident = m["name"].replace(".", "_")
+    for index, m in enumerate([exe, *modules]):
+        ident = f"image_{index}"
+        m["export_table"] = f"kExports_{ident}"
         named = sorted((e for e in m["exports"] if e["name"]), key=lambda e: e["name"].encode())
         unnamed = sorted((e for e in m["exports"] if not e["name"]), key=lambda e: e["ordinal"])
         out.append(f"// {m['name']}: {len(named)} named exports, {len(unnamed)} by ordinal only.")
@@ -107,14 +89,18 @@ def main():
             out.append(f"    {{ {name}, {e['ordinal']}u, {address:#010x}u }},")
         out.append("};")
         out.append("")
+    def initializer(m):
+        table = m["export_table"]
+        named = sum(1 for e in m["exports"] if e["name"])
+        return (f"{{ {c_string(m['name'])}, {m['base']:#010x}u, {m['size']:#x}u, "
+                f"{m['file_base']:#010x}u, {m['crc']:#010x}u, {m['file_size']}u, "
+                f"{table}, {named}u, sizeof({table}) / sizeof({table}[0]), "
+                f"{c_string(m['path'])}, {'true' if m['script'] else 'false'} }}")
+
+    out.append(f"const GuestModuleInfo kGuestExecutable = {initializer(exe)};")
     out.append("const GuestModuleInfo kGuestModules[] = {")
     for m in modules:
-        ident = m["name"].replace(".", "_")
-        named = sum(1 for e in m["exports"] if e["name"])
-        out.append(f"    {{ {c_string(m['name'])}, {m['base']:#010x}u, {m['size']:#x}u, "
-                   f"{m['file_base']:#010x}u, {m['crc']:#010x}u, {m['file_size']}u, "
-                   f"kExports_{ident}, {named}u, "
-                   f"sizeof(kExports_{ident}) / sizeof(kExports_{ident}[0]) }},")
+        out.append(f"    {initializer(m)},")
     if not modules:
         out.append("    { 0 },")
     out.append("};")
@@ -123,7 +109,7 @@ def main():
 
     # Static imports of guest-module exports, from the executable and from
     # the modules themselves.
-    images = [("the executable", json.loads(args.exe.read_text(encoding="utf-8")))]
+    images = [(exe["name"], exe_image)]
     images += [(m["name"], m["image"]) for m in modules]
     bound = {}
     for importer, image in images:
@@ -165,6 +151,36 @@ def main():
               f"{len(m['exports'])} exports")
     print(f"bound static imports: {len(bound)}")
     print(f"wrote {path}")
+
+
+def module_info(name: str, image: dict, original: Path, script: bool = False) -> dict:
+    data = original.read_bytes()
+    pe = pefile.PE(data=data, fast_load=True)
+    original_base = pe.OPTIONAL_HEADER.ImageBase
+    base = image.get("pe_image_base", original_base)
+    exports = image.get("exports")
+    if exports is None:
+        # Existing exports of the executable predate the exports field in IDA's
+        # JSON. Read the original PE directory so cached executable lifts work.
+        pe.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_EXPORT"]])
+        exports = [
+            {"name": e.name.decode("ascii") if e.name else None, "ordinal": e.ordinal,
+             "ea": base + e.address, "forwarder": bool(e.forwarder)}
+            for e in pe.DIRECTORY_ENTRY_EXPORT.symbols
+        ]
+    return {
+        "name": name,
+        "image": image,
+        "base": base,
+        "size": pe.OPTIONAL_HEADER.SizeOfImage,
+        "crc": zlib.crc32(data) & 0xFFFFFFFF,
+        "file_size": len(data),
+        "file_base": original_base,
+        "entries": {f["ea"] for f in image["functions"] if f["size"] > 0},
+        "exports": exports,
+        "path": ("Scripts\\" if script else "") + original.name,
+        "script": script,
+    }
 
 
 if __name__ == "__main__":

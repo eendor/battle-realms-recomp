@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -24,10 +25,124 @@ import pefile
 from capstone import CS_GRP_JUMP, CS_OP_IMM, CS_OP_MEM, CS_OP_REG
 
 from emit import Emitter
-from lift import Unsupported
+from lift import Unsupported, has_fallthrough
+
+
+# The desktop game represents supported display modes as integer IDs. These
+# four platform-specific entry points agree on one virtual mobile mode.
+MOBILE_VIDEO_HOOKS = {
+    0x678173: "recomp_mobile_mode_encode(cpu)",
+    0x6783D5: "recomp_mobile_mode_decode(cpu, false)",
+    0x67E7D9: "recomp_mobile_mode_apply(cpu)",
+    0x67EAC5: "recomp_mobile_mode_decode(cpu, true)",
+}
+
+# Pure library routines replaced by exact native bodies (see game_native.c),
+# chosen from on-device profiles of the boot path.
+NATIVE_HOOKS = {
+    0x60693A: "recomp_native_fnv1a(cpu)",
+}
+
+# Observational marks only; the original calls and instructions still execute.
+BOOT_PROFILE_HOOKS = {
+    0x543793: 'recomp_boot_mark("winmain")',
+    0x5436B4: 'recomp_boot_mark("engine-init-start")',
+    0x5436B9: 'recomp_boot_mark("engine-init-return")',
+    0x4C134C: 'recomp_boot_mark("workbook-start")',
+    0x4C1351: 'recomp_boot_mark("workbook-return")',
+    0x543731: 'recomp_boot_main_loop()',
+    0x516E73: 'recomp_boot_level_begin()',
+}
+
+
+LAZY_FLAG_FIELDS = ("a", "b", "res", "op", "size", "aux")
+_LAZY_FLAG_STORE = re.compile(r"cpu->flags_(a|b|res|op|size|aux) = ([^;]*);")
+# Anything that can leave the straight-line run or observe the flags.
+_FLAG_BARRIERS = ("goto ", "return", "fn_", "imp_", "recomp_dispatch", "recomp_call",
+                  "recomp_lookup", "recomp_not_lifted", "recomp_unresolved",
+                  "recomp_breakpoint", "longjmp", "switch")
+# Helpers that take the Cpu but cannot read or write flag state. Any other
+# `helper(cpu...)` may materialize flags internally, so it ends the run.
+_CPU_CALL = re.compile(r"\b(\w+)\(cpu\b")
+_FLAG_FREE_HELPERS = {"recomp_read8", "recomp_read16", "recomp_read32",
+                      "recomp_write8", "recomp_write16", "recomp_write32"}
+
+
+def _lazy_flag_stores(stmts: list[str]) -> dict[str, int]:
+    """Field -> statement index for pure stores to the lazily evaluated flags."""
+    stores = {}
+    for i, s in enumerate(stmts):
+        m = _LAZY_FLAG_STORE.fullmatch(s.strip())
+        if m and "flag" not in m.group(2) and "(cpu" not in m.group(2):
+            stores[m.group(1)] = i
+    return stores
+
+
+def _flag_effect(stmts: list[str] | None) -> str:
+    """Classify one lifted instruction: 'kill' overwrites every lazy flag field
+    without reading any flag state; 'none' neither reads nor writes flags and
+    cannot leave the run; anything else is a 'barrier'."""
+    if stmts is None:
+        return "barrier"
+    if any(b in s for s in stmts for b in _FLAG_BARRIERS):
+        return "barrier"
+    if any(m.group(1) not in _FLAG_FREE_HELPERS for s in stmts for m in _CPU_CALL.finditer(s)):
+        return "barrier"
+    stores = _lazy_flag_stores(stmts)
+    other = [s for i, s in enumerate(stmts) if i not in stores.values()]
+    # "flag" also catches readers: recomp_flag_cf(), recomp_flags_read(), ...
+    if any("flag" in s for s in other):
+        return "barrier"
+    if not stores:
+        return "none"
+    op = stmts[stores["op"]] if "op" in stores else ""
+    if set(stores) == set(LAZY_FLAG_FIELDS) and "FLAGS_NONE" not in op:
+        return "kill"
+    return "barrier"
+
+
+def drop_dead_flag_stores(decoded: list, window: int = 48) -> int:
+    """Remove lazy-flag stores that a later instruction in the same fallthrough
+    run overwrites before anything can read them.
+
+    The flag fields live in the Cpu struct, and guest memory is accessed through
+    a byte pointer under -fno-strict-aliasing, so the C compiler must keep every
+    such store. Only the lifter knows which instructions observe flags.
+    """
+    removed = 0
+    for i, (addr, insn, stmts, _) in enumerate(decoded):
+        if stmts is None or not has_fallthrough(insn.mnemonic):
+            continue
+        stores = _lazy_flag_stores(stmts)
+        if not stores or _flag_effect(stmts) != "kill":
+            continue  # also skips producers that read flags (adc, sbb, inc, ...)
+        prev_end, prev_mnemonic = addr + insn.size, insn.mnemonic
+        for j in range(i + 1, min(len(decoded), i + 1 + window)):
+            next_addr, next_insn, next_stmts, _ = decoded[j]
+            if next_addr != prev_end or not has_fallthrough(prev_mnemonic):
+                break
+            effect = _flag_effect(next_stmts)
+            if effect == "kill":
+                drop = set(stores.values())
+                decoded[i] = (addr, insn, [s for k, s in enumerate(stmts) if k not in drop],
+                              decoded[i][3])
+                removed += 1
+                break
+            if effect == "barrier":
+                break
+            prev_end, prev_mnemonic = next_addr + next_insn.size, next_insn.mnemonic
+    return removed
 
 
 class Recompiler(Emitter):
+    def __init__(self, image, pe):
+        super().__init__(image, pe)
+        self.dead_flag_stores = 0
+        self.eh_frames: dict[int, int] = {}
+        self.eh_resume_sites: set[int] = set()
+        self.mobile_game = (pe.OPTIONAL_HEADER.ImageBase == 0x400000 and
+                            getattr(pe.OPTIONAL_HEADER, "AddressOfEntryPoint", None) == 0x33050E)
+
     # -- control flow -------------------------------------------------------
     def _target_in_function(self, ea: int) -> bool:
         # A label exists only where an instruction was actually decoded. Being
@@ -51,11 +166,18 @@ class Recompiler(Emitter):
         if ops[0].type != CS_OP_IMM:
             raise Unsupported(f"indirect {insn.mnemonic}")
         target = ops[0].imm
+        # These two branches skip only the software cursor compositor.
+        # Leave script-visible cursor state and its other uses intact.
+        if self.mobile_game and (insn.address, target) in (
+                (0x544542, 0x544553), (0x54490E, 0x54491F)):
+            cond = f"recomp_touch_enabled() || ({cond})"
         body = self._branch_to(target, "  ")
         return [f"if ({cond}) {{"] + body + ["}"]
 
     def _op_jmp(self, insn, ops):
         op = ops[0]
+        if insn.address in self.eh_resume_sites:
+            return [f"recomp_resume(cpu, {self.operand(insn, op).read});"]
         if op.type == CS_OP_IMM:
             return self._branch_to(op.imm)
         # Computed jump. Prefer the switch targets IDA resolved for this site.
@@ -90,10 +212,22 @@ class Recompiler(Emitter):
         op = ops[0]
         ret_addr = insn.address + insn.size
         prologue = self.push32(f"{ret_addr:#x}u")
+        if insn.address in self.eh_resume_sites:
+            target = self.tmp()
+            return ([f"uint32_t {target} = {self.operand(insn, op).read};"] + prologue +
+                    [f"recomp_resume(cpu, {target});"])
         if op.type == CS_OP_IMM:
             target = op.imm
             if target in self.functions:
-                return prologue + [f"fn_{target:08x}(cpu);"]
+                call = prologue + [f"fn_{target:08x}(cpu);"]
+                if self.mobile_game:
+                    if (insn.address, target) == (0x543731, 0x543F0C):
+                        return ["recomp_touch_frame(cpu);"] + call
+                    if (insn.address, target) == (0x535387, 0x515A86):
+                        # The touch layer owns the world point on mobile.
+                        return ["if (!recomp_touch_enabled()) {"] + [
+                            f"  {line}" for line in call] + ["}"]
+                return call
             if self._target_in_function(target):
                 # A relative call to a local subroutine (e.g. an MSVC cleanup
                 # funclet) need not have a relocation or a stored code pointer.
@@ -171,13 +305,29 @@ class Recompiler(Emitter):
             decoded.append((insn.address, insn, stmts,
                             f"{insn.mnemonic} {insn.op_str}".strip()))
 
+        self.dead_flag_stores += drop_dead_flag_stores(decoded)
+
         body: list[str] = []
-        for addr, insn, stmts, text in decoded:
+        for index, (addr, insn, stmts, text) in enumerate(decoded):
             body.append(f"L_{addr:08x}: /* {text} */ ;")
+            if self.mobile_game and addr == ea and addr in MOBILE_VIDEO_HOOKS:
+                body.append(f"  if ({MOBILE_VIDEO_HOOKS[addr]}) return;")
+            if self.mobile_game and addr == ea and addr in NATIVE_HOOKS:
+                body.append(f"  if ({NATIVE_HOOKS[addr]}) return;")
+            if self.mobile_game and addr in BOOT_PROFILE_HOOKS:
+                body.append(f"  {BOOT_PROFILE_HOOKS[addr]};")
             if stmts is None:
                 body.append(f"  recomp_not_lifted(cpu, {addr:#x}u, \"{text}\");")
             else:
                 body.extend(f"  {s}" for s in stmts)
+                if has_fallthrough(insn.mnemonic):
+                    next_address = addr + insn.size
+                    if index + 1 == len(decoded) or next_address != decoded[index + 1][0]:
+                        # IDA chunk order is unrelated to x86 fallthrough. For
+                        # example, a shared tail may belong to another function
+                        # while this function's cold exception block is next
+                        # in the exported chunk list.
+                        body.extend(f"  {s}" for s in self._branch_to(next_address))
 
         name = fn["name"]
         header = [f"/* {name}  {ea:#x}..{fn['end']:#x}  {fn['size']} bytes */"]
@@ -199,11 +349,13 @@ class Recompiler(Emitter):
         # Direct local calls also need cases in the body, but unlike a
         # stored pointer they need no public wrapper or dispatch-table slot.
         body_entries = sorted(self._local_calls.union(entries))
-        if not body_entries:
+        has_frame = ea in self.eh_frames
+        if not body_entries and not has_frame:
             source = header + [f"void fn_{ea:08x}(Cpu *cpu) {{"] + body + ["}"]
             return "\n".join(source) + "\n", lifted, failed
 
-        dispatch = [f"static void fn_{ea:08x}_body(Cpu *cpu, uint32_t entry) {{",
+        attribute = " __attribute__((noinline))" if has_frame else ""
+        dispatch = [f"static{attribute} void fn_{ea:08x}_body(Cpu *cpu, uint32_t entry) {{",
                     "  switch (entry) {",
                     "  case 0u: break;"]
         for address in body_entries:
@@ -213,7 +365,18 @@ class Recompiler(Emitter):
                      "  }"]
 
         source = header + dispatch + body + ["}", ""]
-        source += [f"void fn_{ea:08x}(Cpu *cpu) {{ fn_{ea:08x}_body(cpu, 0u); }}"]
+        if has_frame:
+            source += [
+                f"void fn_{ea:08x}(Cpu *cpu) {{",
+                "  RecompFrame frame;",
+                f"  recomp_frame_push(cpu, &frame, {ea:#x}u, {self.eh_frames[ea]}u);",
+                f"  if (_setjmp(frame.jb) == 0) fn_{ea:08x}_body(cpu, 0u);",
+                "  else recomp_lookup(cpu->eh_resume)(cpu);",
+                "  recomp_frame_pop(cpu, &frame);",
+                "}",
+            ]
+        else:
+            source += [f"void fn_{ea:08x}(Cpu *cpu) {{ fn_{ea:08x}_body(cpu, 0u); }}"]
         for address in entries:
             source.append(
                 f"void fn_{ea:08x}__at_{address:08x}(Cpu *cpu) "
@@ -251,6 +414,8 @@ def main():
         payload = json.loads(args.entries.read_text(encoding="utf-8"))
         rc.mid_entries = {int(owner, 16): [int(a, 16) for a in addresses]
                           for owner, addresses in payload["mid_function"].items()}
+        rc.eh_frames = {int(ea, 16): align for ea, align in payload.get("eh_frames", {}).items()}
+        rc.eh_resume_sites = {int(ea, 16) for ea in payload.get("eh_resume_sites", ())}
         print(f"mid-function entries: "
               f"{sum(len(v) for v in rc.mid_entries.values()):,} in "
               f"{len(rc.mid_entries):,} functions")
@@ -284,7 +449,17 @@ def main():
         for index in range(0, len(sources), shard_size):
             shard = sources[index:index + shard_size]
             path = args.out / f"{args.prefix}_{index // shard_size:04d}.c"
-            text = '#include "recomp_runtime.h"\n\n' + "\n".join(shard)
+            body = "\n".join(shard)
+            headers = '#include "recomp_runtime.h"\n'
+            if rc.mobile_game and "recomp_touch_" in body:
+                headers += '#include "game_touch.h"\n'
+            if rc.mobile_game and "recomp_mobile_mode_" in body:
+                headers += '#include "game_video.h"\n'
+            if rc.mobile_game and "recomp_native_" in body:
+                headers += '#include "game_native.h"\n'
+            if rc.mobile_game and "recomp_boot_" in body:
+                headers += '#include "recomp_profile.h"\n'
+            text = headers + "\n" + body
             # Leave identical shards alone so the ARM build only recompiles
             # functions affected by a change to the lifter.
             if not path.is_file() or path.read_text(encoding="utf-8") != text:
@@ -307,6 +482,7 @@ def main():
     print(f"instructions        : {total:,}")
     print(f"lifted              : {total_lifted:,} ({pct:.2f}%)")
     print(f"not lifted          : {total_failed:,}")
+    print(f"dead flag stores    : {rc.dead_flag_stores:,} removed")
     print(f"imports referenced  : {len(rc.import_uses):,}")
     print("\ntop unsupported opcodes:")
     for key, count in sorted(rc.unsupported.items(), key=lambda kv: -kv[1])[:30]:

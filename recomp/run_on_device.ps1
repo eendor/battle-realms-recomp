@@ -23,20 +23,12 @@ foreach ($path in @($clang, $Lib, $GameExe)) {
 
 $exe = 'build/recomp/brrecomp'
 Write-Host 'linking arm64 executable'
-# The host implementations must be linked as explicit objects, ahead of the
-# archive. Inside an archive they would never be extracted: the generated
-# stubs are weak definitions of the same symbols, and once the stub object is
-# pulled in to satisfy a shard's reference, the linker considers the symbol
-# defined and never looks for the strong definition.
-$runtime = Get-ChildItem -Path 'build/recomp/obj' -Filter '*.o' |
-    Where-Object { $_.Name -notlike 'game_*' -and $_.Name -ne 'recomp_imports_stub.o' } |
-    ForEach-Object { $_.FullName }
-Write-Host "  runtime objects: $($runtime.Count)"
-
 # -rdynamic exports the fn_<address> symbols so the fault handler can name the
-# recompiled function a crash happened in.
+# recompiled function a crash happened in. Pull the host implementations in
+# even when their generated weak stubs satisfy all direct references.
 & $clang --target=aarch64-linux-android24 -O1 -rdynamic `
-    -o $exe @runtime $Lib -lm -llog -landroid -lEGL -lGLESv3 -lOpenSLES
+    -o $exe '-Wl,--whole-archive' $Lib '-Wl,--no-whole-archive' `
+    -lm -llog -landroid -lEGL -lGLESv3 -lOpenSLES
 if ($LASTEXITCODE -ne 0) { throw 'link failed' }
 Write-Host ("executable: {0:N1} MB" -f ((Get-Item $exe).Length / 1MB))
 
@@ -53,13 +45,20 @@ if ($LASTEXITCODE -ne 0) { throw 'could not set the harness executable bit' }
 if ($WithData) {
     $game = Split-Path -Parent (Resolve-Path $GameExe)
     $items = 'Terrain','Textures','Interface','AIProfiles','Effects','Levels',
-             'Manuals','Models','Scripts','Sound','Battle Realms.xlsx','Battle_Realms.ini'
+             'Manuals','Models','Scripts','Sound','Battle Realms.xlsx','Battle_Realms.ini','steam_api.dll'
     foreach ($item in $items) {
         $source = Join-Path $game $item
         if (-not (Test-Path -LiteralPath $source)) { continue }
         Write-Host "  syncing $item"
         & $adb @adbArgs push --sync $source "$Remote/" | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "failed to push $item" }
+    }
+    & $adb @adbArgs shell "mkdir -p $Remote/steam_settings"
+    if ($LASTEXITCODE -ne 0) { throw 'could not create steam_settings on the device' }
+    $settings = Join-Path $game 'steam_settings'
+    Get-ChildItem -LiteralPath $settings | Where-Object Name -ne 'configs.user.ini' | ForEach-Object {
+        & $adb @adbArgs push --sync $_.FullName "$Remote/steam_settings/" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "failed to push steam_settings/$($_.Name)" }
     }
 }
 

@@ -3,11 +3,16 @@ package org.battlerealms.recomp;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.util.Log;
+import android.view.MotionEvent;
+import android.view.RoundedCorner;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -38,6 +43,7 @@ import java.util.zip.ZipFile;
 public final class BootActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "recomp";
     private static final String GUEST_EXE = "Battle_Realms_F.exe";
+    private static final String STEAM_DLL = "steam_api.dll";
     private static final String GAME_ASSETS = "assets/game/";
     private static volatile String sessionReport;
     private static volatile boolean filesReady;
@@ -49,12 +55,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private static native void nativeSetSurface(Surface surface);
     private static native void nativeSetActive(boolean active);
-    private static native String nativeBoot(String exePath, String installDir);
+    private static native void nativeSetTouchLayout(int left, int top, int right, int bottom,
+                                                    float density);
+    private static native void nativeTouch(int action, int count, float x, float y,
+                                           float x2, float y2, long timeMs);
+    private static native String nativeBoot(String exePath, String installDir,
+                                             boolean profileBoot, boolean auditDraws);
 
     private TextView output;
     private ScrollView status;
     private boolean surfaceReady;
     private boolean resumed;
+    private WifiManager.MulticastLock lanLock;
 
     private final Runnable refreshStatus = new Runnable() {
         @Override
@@ -84,12 +96,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
         }
-        hideSystemBars();
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
         SurfaceView surface = new SurfaceView(this);
         surface.getHolder().addCallback(this);
+        surface.setOnTouchListener(this::onSurfaceTouch);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
 
         output = new TextView(this);
@@ -102,14 +114,20 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         status.setBackgroundColor(Color.BLACK);
         status.addView(output);
         root.addView(status, new FrameLayout.LayoutParams(-1, -1));
-        applySafeInsets(status);
+        applySafeInsets(root);
         setContentView(root);
+        hideSystemBars();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         resumed = true;
+        WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
+        if (wifi != null) {
+            lanLock = wifi.createMulticastLock("Battle Realms LAN");
+            lanLock.acquire();
+        }
         nativeSetActive(surfaceReady);
         refreshStatus.run();
     }
@@ -117,6 +135,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onPause() {
         resumed = false;
+        if (lanLock != null) {
+            lanLock.release();
+            lanLock = null;
+        }
         nativeSetActive(false);
         status.removeCallbacks(refreshStatus);
         super.onPause();
@@ -130,7 +152,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private void hideSystemBars() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            WindowInsetsController controller = getWindow().getInsetsController();
+            WindowInsetsController controller = getWindow().getDecorView().getWindowInsetsController();
             if (controller != null) {
                 controller.setSystemBarsBehavior(
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
@@ -158,7 +180,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (!guestStarted) {
             guestStarted = true;
             Context context = getApplicationContext();
-            new Thread(() -> boot(context), "guest-boot").start();
+            boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            boolean profileBoot = debug && getIntent().getBooleanExtra("profile_boot", false);
+            boolean auditDraws = debug && getIntent().getBooleanExtra("audit_draws", false);
+            new Thread(() -> boot(context, profileBoot, auditDraws), "guest-boot").start();
         }
     }
 
@@ -169,48 +194,62 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetSurface(null);
     }
 
+    private boolean onSurfaceTouch(View view, MotionEvent event) {
+        if (!resumed || !surfaceReady) return false;
+        int count = event.getPointerCount();
+        nativeTouch(event.getActionMasked(), count, event.getX(), event.getY(),
+                count > 1 ? event.getX(1) : 0, count > 1 ? event.getY(1) : 0,
+                event.getEventTime());
+        return true;
+    }
+
     /**
-     * Keeps content clear of the camera cutout, rounded corners and the
-     * gesture navigation strip, recomputing on every layout so folds and
-     * rotations are handled rather than letterboxed.
+     * An immersive SurfaceView can use the whole window except for physical
+     * obstructions. Do not turn the hidden system gesture bands or transient
+     * bars into permanent letterboxing.
      */
     private void applySafeInsets(View root) {
         root.setOnApplyWindowInsetsListener((view, insets) -> {
             int left = 0, top = 0, right = 0, bottom = 0;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Insets safe = insets.getInsets(
-                    WindowInsets.Type.displayCutout() | WindowInsets.Type.systemBars()
-                    | WindowInsets.Type.systemGestures());
+                Insets safe = insets.getInsets(WindowInsets.Type.displayCutout());
                 left = safe.left; top = safe.top; right = safe.right; bottom = safe.bottom;
-            } else {
-                left = insets.getSystemWindowInsetLeft();
-                top = insets.getSystemWindowInsetTop();
-                right = insets.getSystemWindowInsetRight();
-                bottom = insets.getSystemWindowInsetBottom();
-                if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
-                    left = Math.max(left, insets.getDisplayCutout().getSafeInsetLeft());
-                    top = Math.max(top, insets.getDisplayCutout().getSafeInsetTop());
-                    right = Math.max(right, insets.getDisplayCutout().getSafeInsetRight());
-                    bottom = Math.max(bottom, insets.getDisplayCutout().getSafeInsetBottom());
-                }
-                if (Build.VERSION.SDK_INT >= 29) {
-                    Insets gestures = insets.getSystemGestureInsets();
-                    left = Math.max(left, gestures.left);
-                    top = Math.max(top, gestures.top);
-                    right = Math.max(right, gestures.right);
-                    bottom = Math.max(bottom, gestures.bottom);
-                }
+            } else if (Build.VERSION.SDK_INT >= 28 && insets.getDisplayCutout() != null) {
+                left = insets.getDisplayCutout().getSafeInsetLeft();
+                top = insets.getDisplayCutout().getSafeInsetTop();
+                right = insets.getDisplayCutout().getSafeInsetRight();
+                bottom = insets.getDisplayCutout().getSafeInsetBottom();
             }
-            view.setPadding(left + 16, top + 16, right + 16, bottom + 16);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                int tl = cornerMargin(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_LEFT));
+                int tr = cornerMargin(insets.getRoundedCorner(RoundedCorner.POSITION_TOP_RIGHT));
+                int bl = cornerMargin(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_LEFT));
+                int br = cornerMargin(insets.getRoundedCorner(RoundedCorner.POSITION_BOTTOM_RIGHT));
+                left = Math.max(left, Math.max(tl, bl));
+                top = Math.max(top, Math.max(tl, tr));
+                right = Math.max(right, Math.max(tr, br));
+                bottom = Math.max(bottom, Math.max(bl, br));
+            }
+            status.setPadding(left + 16, top + 16, right + 16, bottom + 16);
+            nativeSetTouchLayout(left, top, right, bottom,
+                    getResources().getDisplayMetrics().density);
             return insets;
         });
     }
 
-    private static void boot(Context context) {
+    private static int cornerMargin(RoundedCorner corner) {
+        // Offset each edge by r - r/sqrt(2) to put the corner inside the arc.
+        return corner == null ? 0 : (int)Math.ceil(corner.getRadius() * 0.2928932188);
+    }
+
+    private static void boot(Context context, boolean profileBoot, boolean auditDraws) {
         try {
+            long stageStart = SystemClock.elapsedRealtime();
             File installDir = stageAssets(context);
+            Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart) + "ms");
             filesReady = true;
-            sessionReport = nativeBoot(new File(installDir, GUEST_EXE).getPath(), installDir.getPath());
+            sessionReport = nativeBoot(new File(installDir, GUEST_EXE).getPath(), installDir.getPath(),
+                                       profileBoot, auditDraws);
             Log.i(TAG, sessionReport);
         } catch (IOException e) {
             Log.e(TAG, "staging failed", e);
@@ -229,8 +268,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         int count = 0;
         long total = 0;
         try (ZipFile apk = new ZipFile(context.getApplicationInfo().sourceDir)) {
-            if (apk.getEntry(GAME_ASSETS + GUEST_EXE) == null) {
-                throw new IOException("The APK is missing " + GUEST_EXE);
+            for (String required : new String[]{GUEST_EXE, STEAM_DLL,
+                    "steam_settings/configs.main.ini"}) {
+                if (apk.getEntry(GAME_ASSETS + required) == null) {
+                    throw new IOException("The APK is missing " + required);
+                }
             }
             Enumeration<? extends ZipEntry> entries = apk.entries();
             byte[] buffer = new byte[256 * 1024];

@@ -1,4 +1,5 @@
 #include "gles_platform.h"
+#include "recomp_profile.h"
 
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
@@ -7,16 +8,49 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <time.h>
 
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "recomp", __VA_ARGS__)
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
+#define LOGE(...) recomp_android_log(ANDROID_LOG_ERROR, "recomp", __VA_ARGS__)
+#define LOGI(...) recomp_android_log(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
 
 static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
 static pthread_cond_t work_done = PTHREAD_COND_INITIALIZER;
+// Handoff to the GL thread. Every draw, clear and present is a synchronous
+// call, hundreds per frame, so a condition-variable sleep/wake per call
+// dominated frame time. Both sides now spin briefly on sequence numbers and
+// only fall back to the condition variables when the other side is slow
+// (vsync, long draws) or idle (between frames). The waiting flags pair with
+// the sequence numbers in a Dekker pattern; all accesses are seq_cst.
 static void (*work)(void *);
 static void *work_arg;
+static _Atomic uint32_t submit_seq, done_seq;
+static _Atomic bool worker_waiting, submitter_waiting;
+#define SPIN_NS 200000ull  // ~0.2 ms: covers the gap between draw calls in a frame
+
+static uint64_t monotonic_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+// Spins until *seq == want or about SPIN_NS passes. Returns true on success.
+static bool spin_until(_Atomic uint32_t *seq, uint32_t want) {
+    uint64_t deadline = 0;
+    for (unsigned i = 0;; ++i) {
+        if (atomic_load(seq) == want) return true;
+        if ((i & 63) == 63) {
+            uint64_t now = monotonic_ns();
+            if (!deadline) deadline = now + SPIN_NS;
+            else if (now >= deadline) return false;
+        }
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+    }
+}
 static pthread_t worker;
 static int worker_started;
 static _Thread_local int on_worker;
@@ -31,17 +65,36 @@ static int window_requested;
 static int swap_interval = -1;
 static int offscreen_width, offscreen_height;
 static _Atomic uint64_t screen_size = (UINT64_C(1920) << 32) | 1080u;
+static _Atomic uint64_t mobile_mode;
+static _Atomic bool window_attached;
+static pthread_mutex_t layout_lock = PTHREAD_MUTEX_INITIALIZER;
+static GlesRect display_insets;
+static GlesFrame presented_frame;
+static uint16_t gamma_ramp[3][256];
+static bool gamma_adjusted;
 
 static void *render_thread(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "br-gles");
     on_worker = 1;
-    pthread_mutex_lock(&work_lock);
+    uint32_t seen = 0;
     for (;;) {
-        while (!work) pthread_cond_wait(&work_ready, &work_lock);
+        if (!spin_until(&submit_seq, seen + 1)) {
+            pthread_mutex_lock(&work_lock);
+            atomic_store(&worker_waiting, true);
+            while (atomic_load(&submit_seq) != seen + 1)
+                pthread_cond_wait(&work_ready, &work_lock);
+            atomic_store(&worker_waiting, false);
+            pthread_mutex_unlock(&work_lock);
+        }
+        seen++;
         work(work_arg);
-        work = NULL;
-        pthread_cond_signal(&work_done);
+        atomic_store(&done_seq, seen);
+        if (atomic_load(&submitter_waiting)) {
+            pthread_mutex_lock(&work_lock);
+            pthread_cond_signal(&work_done);
+            pthread_mutex_unlock(&work_lock);
+        }
     }
     return NULL;
 }
@@ -59,20 +112,115 @@ int gles_run(void (*task)(void *), void *arg) {
         }
         worker_started = 1;
     }
-    pthread_mutex_lock(&work_lock);
+    // submit_lock serializes submitters, so only this thread advances submit_seq.
+    const uint32_t seq = atomic_load(&submit_seq) + 1;
     work = task;
     work_arg = arg;
-    pthread_cond_signal(&work_ready);
-    while (work) pthread_cond_wait(&work_done, &work_lock);
-    pthread_mutex_unlock(&work_lock);
+    atomic_store(&submit_seq, seq);  // seq_cst: publishes work/work_arg
+    if (atomic_load(&worker_waiting)) {
+        pthread_mutex_lock(&work_lock);
+        pthread_cond_signal(&work_ready);
+        pthread_mutex_unlock(&work_lock);
+    }
+    if (!spin_until(&done_seq, seq)) {
+        pthread_mutex_lock(&work_lock);
+        atomic_store(&submitter_waiting, true);
+        while (atomic_load(&done_seq) != seq) pthread_cond_wait(&work_done, &work_lock);
+        atomic_store(&submitter_waiting, false);
+        pthread_mutex_unlock(&work_lock);
+    }
     pthread_mutex_unlock(&submit_lock);
     return 1;
 }
 
+void gles_set_insets(GlesRect insets) {
+    pthread_mutex_lock(&layout_lock);
+    display_insets = insets;
+    pthread_mutex_unlock(&layout_lock);
+}
+
+GlesRect gles_safe_rect(int width, int height) {
+    pthread_mutex_lock(&layout_lock);
+    GlesRect r = display_insets;
+    pthread_mutex_unlock(&layout_lock);
+    if (r.left < 0 || r.right < 0 || r.left + r.right >= width)
+        r.left = r.right = 0;
+    if (r.top < 0 || r.bottom < 0 || r.top + r.bottom >= height)
+        r.top = r.bottom = 0;
+    r.right = width - r.right;
+    r.bottom = height - r.bottom;
+    return r;
+}
+
+void gles_set_presented_frame(GlesFrame frame) {
+    pthread_mutex_lock(&layout_lock);
+    presented_frame = frame;
+    pthread_mutex_unlock(&layout_lock);
+}
+
+GlesFrame gles_presented_frame(void) {
+    pthread_mutex_lock(&layout_lock);
+    GlesFrame frame = presented_frame;
+    pthread_mutex_unlock(&layout_lock);
+    return frame;
+}
+
+void gles_set_gamma(const uint16_t ramp[3][256]) {
+    bool identity = true;
+    for (unsigned c = 0; c < 3; ++c)
+        for (unsigned i = 0; i < 256; ++i) identity &= ramp[c][i] == i * 257u;
+    pthread_mutex_lock(&layout_lock);
+    memcpy(gamma_ramp, ramp, sizeof(gamma_ramp));
+    gamma_adjusted = !identity;
+    pthread_mutex_unlock(&layout_lock);
+}
+
+bool gles_get_gamma(uint16_t ramp[3][256]) {
+    pthread_mutex_lock(&layout_lock);
+    bool adjusted = gamma_adjusted;
+    if (adjusted) memcpy(ramp, gamma_ramp, sizeof(gamma_ramp));
+    pthread_mutex_unlock(&layout_lock);
+    return adjusted;
+}
+
+bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
+    uint64_t size = atomic_load(&mobile_mode);
+    if (size) {
+        *width = size >> 32;
+        *height = (uint32_t)size;
+        return true;
+    }
+    if (!atomic_load(&window_attached)) return false;
+    size = atomic_load_explicit(&screen_size, memory_order_relaxed);
+    GlesRect r = gles_safe_rect((int)(size >> 32), (int)(uint32_t)size);
+    *width = (uint32_t)(r.right - r.left);
+    *height = (uint32_t)(r.bottom - r.top);
+    return true;
+}
+
+void gles_latch_mobile_mode(void) {
+    uint32_t width, height;
+    if (!gles_mobile_display_size(&width, &height)) return;
+    // Stay within the advertised D3D9 texture limit on very large displays,
+    // or scale a small window up to the game's minimum mode, preserving aspect.
+    uint32_t max = width > height ? width : height;
+    if (max > 4096) {
+        width = (uint64_t)width * 4096u / max;
+        height = (uint64_t)height * 4096u / max;
+    }
+    if (height < 600 && width * 600u <= 4096u * height) {
+        width = (width * 600u + height / 2u) / height;
+        height = 600;
+    }
+    atomic_store(&mobile_mode, ((uint64_t)width << 32) | height);
+}
+
 void gles_display_size(uint32_t *width, uint32_t *height) {
-    uint64_t size = atomic_load_explicit(&screen_size, memory_order_relaxed);
-    *width = size >> 32;
-    *height = (uint32_t)size;
+    if (!gles_mobile_display_size(width, height)) {
+        uint64_t size = atomic_load_explicit(&screen_size, memory_order_relaxed);
+        *width = size >> 32;
+        *height = (uint32_t)size;
+    }
 }
 
 int gles_initialize(void) {
@@ -143,6 +291,8 @@ static void replace_window(void *arg) {
     detach_surface();
     if (window) ANativeWindow_release(window);
     window = next;
+    atomic_store(&window_attached, next != NULL);
+    gles_set_presented_frame((GlesFrame){0});
 }
 
 void gles_set_window(ANativeWindow *next) {
@@ -227,6 +377,12 @@ static void release_egl(void *unused) {
     }
     if (window) ANativeWindow_release(window);
     window = NULL;
+    atomic_store(&window_attached, false);
+    atomic_store(&mobile_mode, 0);
+    gles_set_presented_frame((GlesFrame){0});
+    pthread_mutex_lock(&layout_lock);
+    gamma_adjusted = false;
+    pthread_mutex_unlock(&layout_lock);
 }
 
 void gles_shutdown(void) {

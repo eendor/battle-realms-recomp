@@ -42,6 +42,9 @@ static uint32_t g_committed_end = HEAP_BASE;  // first uncommitted guest address
 static uint32_t g_heap_end = HEAP_BASE;
 static uint32_t g_last_block;
 static uint32_t g_free[BIN_COUNT];
+// Protected by g_heap_lock along with the free-list heads. Most bins are
+// empty during the workbook's many small allocations.
+static uint64_t g_nonempty_bins;
 static pthread_mutex_t g_heap_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t align_up(uint32_t value, uint32_t alignment) {
@@ -81,7 +84,11 @@ static unsigned size_bin(uint32_t size) {
 static void remove_free(uint32_t block) {
     FreeLinks links = *free_links(block);
     if (links.previous) free_links(links.previous)->next = links.next;
-    else g_free[size_bin(header(block)->size)] = links.next;
+    else {
+        unsigned bin = size_bin(header(block)->size);
+        g_free[bin] = links.next;
+        if (!links.next) g_nonempty_bins &= ~(UINT64_C(1) << bin);
+    }
     if (links.next) free_links(links.next)->previous = links.previous;
 }
 
@@ -91,6 +98,7 @@ static void insert_free(uint32_t block) {
     *free_links(block) = (FreeLinks){ .next = next };
     if (next) free_links(next)->previous = block;
     g_free[bin] = block;
+    g_nonempty_bins |= UINT64_C(1) << bin;
 }
 
 static void update_successor(uint32_t block) {
@@ -102,7 +110,9 @@ static void update_successor(uint32_t block) {
 static uint32_t alloc_locked(uint32_t size) {
     if (size > HEAP_LIMIT - HEAP_BASE - HEADER_SIZE) return 0;
     size = size ? align_up(size, ALIGNMENT) : ALIGNMENT;
-    for (unsigned bin = size_bin(size); bin < BIN_COUNT; ++bin) {
+    uint64_t bins = g_nonempty_bins & (UINT64_MAX << size_bin(size));
+    for (; bins; bins &= bins - 1) {
+        unsigned bin = (unsigned)__builtin_ctzll(bins);
         for (uint32_t block = g_free[bin]; block; block = free_links(block)->next) {
             BlockHeader *h = header(block);
             if (h->size < size) continue;

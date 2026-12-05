@@ -25,6 +25,8 @@ GAME = PORT.parent
 ASSETS = PORT / "build" / "recomp" / "assets"
 
 GUEST_EXE = "Battle_Realms_F.exe"
+STEAM_DLL = "steam_api.dll"
+STEAM_SETTINGS = "steam_settings"
 WORKBOOK = "Battle Realms.xlsx"
 
 def human(size: int) -> str:
@@ -62,9 +64,11 @@ def main():
     game = args.game_dir.resolve()
     output = args.output_dir.resolve()
     if output == game or game.is_relative_to(output) or any(
-            output.is_relative_to(game / name) for name in GAME_DATA_DIRS):
+            output.is_relative_to(game / name) for name in (*GAME_DATA_DIRS, STEAM_SETTINGS)):
         parser.error("the staging directory must be separate from the source files")
-    sources = [game / GUEST_EXE]
+    sources = [game / GUEST_EXE, game / STEAM_DLL, game / STEAM_SETTINGS / "configs.main.ini"]
+    sources.extend(p for p in (game / STEAM_SETTINGS).rglob("*")
+                   if p.is_file() and p.name.casefold() not in {"configs.user.ini", "configs.main.ini"})
     if args.data == []:
         sources.extend(game_files(game))
         for folder in GAME_DATA_DIRS:
@@ -91,7 +95,7 @@ def main():
                       for rel in sorted(expected))
     # Reconcile only the staging directory's known game files. In particular
     # a removed campaign DLL must not survive in the next full APK.
-    managed = {*GAME_DATA_DIRS, GUEST_EXE, WORKBOOK, "Battle_Realms.ini"}
+    managed = {*GAME_DATA_DIRS, GUEST_EXE, STEAM_DLL, STEAM_SETTINGS, WORKBOOK, "Battle_Realms.ini"}
     for path in output.rglob("*"):
         rel = path.relative_to(output)
         if rel.parts[0] in managed and rel not in expected and path.is_file():

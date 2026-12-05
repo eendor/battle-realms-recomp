@@ -15,11 +15,12 @@ except ModuleNotFoundError as exc:
 
 @unittest.skipIf(Recompiler is None, "the recompiler needs capstone and pefile")
 class LocalSubroutineCalls(unittest.TestCase):
-    def emit(self, code, stored=()):
+    def emit(self, code, stored=(), chunks=None):
         start = 0x401000
         end = start + len(code)
         fn = {"ea": start, "end": end, "name": "fixture", "size": len(code),
-              "chunks": [{"start": start, "end": end}]}
+              "chunks": [{"start": start + low, "end": start + high}
+                         for low, high in (chunks or [(0, len(code))])]}
         section = SimpleNamespace(VirtualAddress=0x1000, Misc_VirtualSize=len(code),
                                   get_data=lambda: code)
         pe = SimpleNamespace(OPTIONAL_HEADER=SimpleNamespace(ImageBase=0x400000),
@@ -53,6 +54,21 @@ class LocalSubroutineCalls(unittest.TestCase):
         self.assertIn("recomp_lookup(0x401002u)(cpu);", source)
         self.assertNotIn("goto L_00401002;", source)
         self.assertEqual(public, {})
+
+    def test_gap_before_cold_chunk_preserves_fallthrough_address(self):
+        # test eax,eax; jz cold; inc eax; [shared tail]; cold: inc ebx; ret.
+        source, _ = self.emit(bytes.fromhex("85 c0 74 02 40 c3 43 c3"),
+                              chunks=[(0, 5), (6, 8)])
+        self.assertIn("goto L_00401006;", source)
+        self.assertIn("recomp_lookup(0x401005u)(cpu);\n  return;\nL_00401006:", source)
+
+    def test_nonadjacent_chunk_order_can_fall_through_locally(self):
+        # Same instructions, with the shared tail exported as another chunk
+        # of this function after the cold chunk.
+        source, _ = self.emit(bytes.fromhex("85 c0 74 02 40 c3 43 c3"),
+                              chunks=[(0, 5), (6, 8), (5, 6)])
+        self.assertIn("  goto L_00401005;\nL_00401006:", source)
+        self.assertNotIn("recomp_lookup", source)
 
 
 @unittest.skipIf(Recompiler is None, "the recompiler needs capstone and pefile")

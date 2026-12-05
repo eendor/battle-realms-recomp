@@ -3,11 +3,9 @@ plugins {
 }
 
 def cachedNdk = file('../.cache/android-ndk-r28c')
-// The recompiled image is 135 MB of generated C and is built ahead of time by
-// recomp/build_recomp.ps1 into a static library. Compiling it through Gradle
-// on every build would add about nine minutes to each cycle, so CMake links
-// the prebuilt archive instead.
-def recompLib = file('../build/recomp/librecomp.a')
+// The 69 guest images are compiled ahead of time by build_recomp.ps1. Gradle
+// only builds the JNI bridge and runtime and links the resulting archive.
+def recompLib = file(providers.gradleProperty('recompLib').getOrElse('../build/recomp/librecomp.a'))
 
 // Keep one installation root in the APK: assets/game, for both the PE and
 // its data. The default is the full local bundle; a CRT-only developer build
@@ -44,10 +42,11 @@ android {
         }
     }
 
-    androidResources {
-        // The guest image is mapped and read directly, so it must not be
-        // compressed inside the APK.
-        noCompress += ['exe', 'h2o', 'H2O', 'xlsx', 'tts', 'ini', 'wbr']
+    packaging {
+        // BootActivity extracts the game assets to a real install directory,
+        // so neither the assets nor the native library need to be stored
+        // uncompressed. AGP's incremental APK writer overflows at 2 GiB.
+        jniLibs { useLegacyPackaging = true }
     }
 
     externalNativeBuild {

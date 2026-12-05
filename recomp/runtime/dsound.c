@@ -7,6 +7,7 @@
 #include <SLES/OpenSLES.h>
 #include <SLES/OpenSLES_Android.h>
 #include <android/log.h>
+#include "recomp_profile.h"
 #include <math.h>
 #include <pthread.h>
 #include <stdlib.h>
@@ -190,7 +191,7 @@ static void mix_output(int16_t *out) {
     }
     if (nonzero && !reported_samples) {
         reported_samples = true;
-        __android_log_print(ANDROID_LOG_INFO, "recomp", "DirectSound: first non-silent mix");
+        recomp_android_log(ANDROID_LOG_INFO, "recomp", "DirectSound: first non-silent mix");
     }
 }
 
@@ -254,12 +255,12 @@ static bool start_output(void) {
     next_output = 0;
     reported_samples = false;
     pthread_mutex_unlock(&audio_lock);
-    __android_log_print(ANDROID_LOG_INFO, "recomp", "DirectSound: OpenSL ES at %u Hz stereo", MIX_RATE);
+    recomp_android_log(ANDROID_LOG_INFO, "recomp", "DirectSound: OpenSL ES at %u Hz stereo", MIX_RATE);
     return true;
 failed:
     pthread_mutex_unlock(&audio_lock);
     destroy_output(p, m, e);
-    __android_log_print(ANDROID_LOG_ERROR, "recomp", "DirectSound: OpenSL ES setup failed (%u)", status);
+    recomp_android_log(ANDROID_LOG_ERROR, "recomp", "DirectSound: OpenSL ES setup failed (%u)", status);
     return false;
 }
 

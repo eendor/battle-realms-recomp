@@ -8,6 +8,8 @@
 #include "recomp_runtime.h"
 #include "guest_thread.h"
 #include "win32_abi.h"
+#include "win32_archive.h"
+#include "recomp_profile.h"
 #include "win32_sync.h"
 
 #include <errno.h>
@@ -108,13 +110,23 @@ uint32_t win32_handle_create_file(int fd) {
     return handle_create(HANDLE_FILE, fd, NULL, 0);
 }
 
-int win32_handle_fd(uint32_t handle) {
+uint32_t win32_handle_create_archive(int fd, Win32Archive *archive) {
+    return handle_create(HANDLE_FILE, fd, archive, 0);
+}
+
+int win32_handle_file(uint32_t handle, Win32Archive **archive) {
     pthread_mutex_lock(&g_handles_lock);
     HandleSlot *slot = handle_get(handle, HANDLE_NONE);
     int fd = slot ? slot->fd : -1;
+    if (archive) {
+        *archive = slot && slot->kind == HANDLE_FILE ? slot->native : NULL;
+        if (*archive) win32_archive_retain(*archive);
+    }
     pthread_mutex_unlock(&g_handles_lock);
     return fd;
 }
+
+int win32_handle_fd(uint32_t handle) { return win32_handle_file(handle, NULL); }
 
 uint32_t win32_handle_create_find(void *dir) {
     return handle_create(HANDLE_FIND, -1, dir, 0);
@@ -164,7 +176,10 @@ bool win32_close_handle(uint32_t handle) {
         slot->kind = HANDLE_NONE;
     }
     pthread_mutex_unlock(&g_handles_lock);
-    if (closed.kind == HANDLE_FILE) close(closed.fd);
+    if (closed.kind == HANDLE_FILE) {
+        win32_archive_release(closed.native);
+        close(closed.fd);
+    }
     if (closed.kind == HANDLE_WAITABLE) win32_waitable_release(closed.native);
     return closed.kind != HANDLE_NONE;
 }
@@ -345,10 +360,82 @@ WIN32_IMPORT(kernel32, GetCommandLineW) {
     return_stdcall(cpu, g_command_line_w, 0);
 }
 
-// A double-NUL terminated empty block: the CRT accepts an environment with no
-// variables, which is accurate here since none are inherited.
+// The guest starts with an empty environment. Keep any variables it creates
+// private to the guest process and visible to both CRTs.
+typedef struct EnvironmentVar {
+    struct EnvironmentVar *next;
+    uint16_t *name, *value;
+    uint32_t name_length, value_length;
+} EnvironmentVar;
+
+static EnvironmentVar *g_environment;
+static pthread_mutex_t g_environment_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint16_t environment_char(uint32_t address, unsigned index, bool wide) {
+    return wide ? recomp_read16(address + index * 2) : recomp_read8(address + index);
+}
+
+static uint16_t fold_environment_char(uint16_t unit) {
+    return unit >= 'a' && unit <= 'z' ? unit - 'a' + 'A' : unit;
+}
+
+static EnvironmentVar **find_environment_var(uint32_t name, bool wide) {
+    EnvironmentVar **link = &g_environment;
+    for (; *link; link = &(*link)->next) {
+        const EnvironmentVar *var = *link;
+        unsigned i = 0;
+        while (i < var->name_length &&
+               fold_environment_char(environment_char(name, i, wide)) ==
+               fold_environment_char(var->name[i])) ++i;
+        if (i == var->name_length && !environment_char(name, i, wide)) break;
+    }
+    return link;
+}
+
+static void get_environment_var(Cpu *cpu, bool wide) {
+    uint32_t name = ARG32(0), out = ARG32(1), capacity = ARG32(2), result = 0;
+    uint32_t error = 203; // ERROR_ENVVAR_NOT_FOUND
+    if (!name || !environment_char(name, 0, wide) || (!out && capacity)) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 3);
+        return;
+    }
+    pthread_mutex_lock(&g_environment_lock);
+    const EnvironmentVar *var = *find_environment_var(name, wide);
+    if (var) {
+        result = var->value_length;
+        error = ERROR_SUCCESS;
+        if (capacity <= result) ++result;
+        else if (wide) memcpy(recomp_ptr(out), var->value, (result + 1) * 2);
+        else for (unsigned i = 0; i <= result; ++i)
+            recomp_write8(out + i, var->value[i] <= 255 ? (uint8_t)var->value[i] : '?');
+    }
+    pthread_mutex_unlock(&g_environment_lock);
+    win32_set_last_error(error);
+    return_stdcall(cpu, result, 3);
+}
+
+WIN32_IMPORT(kernel32, GetEnvironmentVariableA) { get_environment_var(cpu, false); }
+WIN32_IMPORT(kernel32, GetEnvironmentVariableW) { get_environment_var(cpu, true); }
+
 WIN32_IMPORT(kernel32, GetEnvironmentStringsW) {
-    uint32_t block = guest_alloc_zeroed(4);
+    pthread_mutex_lock(&g_environment_lock);
+    unsigned units = g_environment ? 1 : 2;
+    for (const EnvironmentVar *v = g_environment; v; v = v->next)
+        units += v->name_length + v->value_length + 2;
+    uint32_t block = guest_alloc_zeroed(2 * units);
+    if (block) {
+        uint32_t out = block;
+        for (const EnvironmentVar *v = g_environment; v; v = v->next) {
+            memcpy(recomp_ptr(out), v->name, v->name_length * 2);
+            out += v->name_length * 2;
+            recomp_write16(out, '=');
+            memcpy(recomp_ptr(out + 2), v->value, (v->value_length + 1) * 2);
+            out += (v->value_length + 2) * 2;
+        }
+    }
+    pthread_mutex_unlock(&g_environment_lock);
+    if (!block) win32_set_last_error(ERROR_NOT_ENOUGH_MEMORY);
     return_stdcall(cpu, block, 0);
 }
 
@@ -358,6 +445,38 @@ WIN32_IMPORT(kernel32, FreeEnvironmentStringsW) {
 }
 
 WIN32_IMPORT(kernel32, SetEnvironmentVariableW) {
+    uint32_t name = ARG32(0), value = ARG32(1);
+    unsigned n = 0, v = 0;
+    while (name && recomp_read16(name + n * 2) && recomp_read16(name + n * 2) != '=') ++n;
+    while (value && recomp_read16(value + v * 2)) ++v;
+    if (!n || recomp_read16(name + n * 2) || n > 32766 || v > 32766) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 2);
+        return;
+    }
+    EnvironmentVar *replacement = NULL;
+    if (value) {
+        replacement = malloc(sizeof(*replacement) + (n + v + 2) * 2);
+        if (!replacement) {
+            win32_set_last_error(ERROR_NOT_ENOUGH_MEMORY);
+            return_stdcall(cpu, 0, 2);
+            return;
+        }
+        uint16_t *key = (uint16_t *)(replacement + 1);
+        *replacement = (EnvironmentVar){ .name = key, .name_length = n,
+                                         .value = key + n + 1, .value_length = v };
+        memcpy(replacement->name, recomp_ptr(name), (n + 1) * 2);
+        memcpy(replacement->value, recomp_ptr(value), (v + 1) * 2);
+    }
+    pthread_mutex_lock(&g_environment_lock);
+    EnvironmentVar **link = find_environment_var(name, true);
+    EnvironmentVar *old = *link;
+    if (replacement) {
+        replacement->next = old ? old->next : NULL;
+        *link = replacement;
+    } else if (old) *link = old->next;
+    pthread_mutex_unlock(&g_environment_lock);
+    free(old);
     return_stdcall(cpu, 1, 2);
 }
 
@@ -381,6 +500,7 @@ WIN32_IMPORT(kernel32, GetProcessHeap) {
 }
 
 WIN32_IMPORT(kernel32, HeapAlloc) {
+    recomp_boot_count(BOOT_HEAP_ALLOC, 1);
     uint32_t flags = ARG32(1), size = ARG32(2);
     uint32_t addr = (flags & HEAP_ZERO_MEMORY) ? guest_alloc_zeroed(size)
                                                : guest_alloc(size);
@@ -389,6 +509,7 @@ WIN32_IMPORT(kernel32, HeapAlloc) {
 }
 
 WIN32_IMPORT(kernel32, HeapFree) {
+    recomp_boot_count(BOOT_HEAP_FREE, 1);
     uint32_t ok = (uint32_t)guest_free(ARG32(2));
     if (!ok) g_last_error = ERROR_INVALID_PARAMETER;
     return_stdcall(cpu, ok, 3);
@@ -578,7 +699,7 @@ WIN32_IMPORT(kernel32, InitializeSListHead) {
 // epoch is 11644473600 seconds.
 #define EPOCH_DIFFERENCE 116444736000000000ull
 
-WIN32_IMPORT(kernel32, GetSystemTimeAsFileTime) {
+static void system_filetime(Cpu *cpu) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
     uint64_t ticks = EPOCH_DIFFERENCE + (uint64_t)ts.tv_sec * 10000000ull +
@@ -588,6 +709,9 @@ WIN32_IMPORT(kernel32, GetSystemTimeAsFileTime) {
     recomp_write32(out + 4, (uint32_t)(ticks >> 32));
     return_stdcall_void(cpu, 1);
 }
+
+WIN32_IMPORT(kernel32, GetSystemTimeAsFileTime) { system_filetime(cpu); }
+WIN32_IMPORT(kernel32, GetSystemTimePreciseAsFileTime) { system_filetime(cpu); }
 
 WIN32_IMPORT(kernel32, GetTickCount) {
     struct timespec ts;
@@ -686,7 +810,14 @@ WIN32_IMPORT(kernel32, WriteConsoleW) {
     return_stdcall(cpu, 1, 5);
 }
 
+WIN32_IMPORT(kernel32, ReadConsoleW) {
+    if (ARG32(3)) recomp_write32(ARG32(3), 0);
+    win32_set_last_error(ERROR_INVALID_HANDLE); // The process has no console.
+    return_stdcall(cpu, 0, 5);
+}
+
 WIN32_IMPORT(kernel32, WriteFile) {
+    recomp_boot_count(BOOT_WRITE, 1);
     uint32_t handle = ARG32(0), buffer = ARG32(1), count = ARG32(2);
     uint32_t written_out = ARG32(3);
     int fd = win32_handle_fd(handle);
@@ -783,33 +914,6 @@ WIN32_IMPORT(kernel32, WideCharToMultiByte) {
     }
     if (written != length) g_last_error = ERROR_INSUFFICIENT_BUFFER;
     return_stdcall(cpu, written == length ? length : 0, 8);
-}
-
-// ---------------------------------------------------------------------------
-// Exception plumbing
-// ---------------------------------------------------------------------------
-// Structured exception handling is not implemented yet. Installing a filter is
-// harmless and must succeed for the CRT to continue, but actually raising or
-// unwinding would silently corrupt control flow, so those report instead.
-WIN32_IMPORT(kernel32, SetUnhandledExceptionFilter) {
-    return_stdcall(cpu, 0, 1);
-}
-
-WIN32_IMPORT(kernel32, AddVectoredExceptionHandler) {
-    return_stdcall(cpu, 0, 2);
-}
-
-WIN32_IMPORT(kernel32, UnhandledExceptionFilter) {
-    // 1: EXCEPTION_EXECUTE_HANDLER
-    return_stdcall(cpu, 1, 1);
-}
-
-WIN32_IMPORT(kernel32, RaiseException) {
-    recomp_missing_import("KERNEL32", "RaiseException (SEH not implemented)");
-}
-
-WIN32_IMPORT(kernel32, RtlUnwind) {
-    recomp_missing_import("KERNEL32", "RtlUnwind (SEH not implemented)");
 }
 
 // ---------------------------------------------------------------------------

@@ -31,6 +31,7 @@
 
 typedef struct D3dDevice D3dDevice;
 typedef struct D3dPrograms D3dPrograms;
+typedef struct D3dCompositor D3dCompositor;
 
 typedef struct {
     uint32_t id;
@@ -140,9 +141,9 @@ struct D3dDevice {
     uint32_t recording;
     int32_t gpu_priority;
     uint32_t frame_latency;
-    uint16_t gamma[3][256];
     GLuint vao, framebuffer, read_fb, draw_fb, up_vb, up_ib, samplers[D3D_STAGES];
     D3dPrograms *programs;
+    D3dCompositor *compositor;
 };
 
 extern pthread_mutex_t d3d_lock;
@@ -156,11 +157,11 @@ extern ComClass d3d_ps_class;
 #define D3D_METHOD(iface, name)                                              \
     static void impl_##iface##_##name(Cpu *cpu);                            \
     static void iface##_##name(Cpu *cpu) {                                  \
-        uint32_t seq = recomp_import_enter(#iface "::" #name, cpu);          \
+        uint32_t seq = RECOMP_TRACE_ENTER(#iface "::" #name, cpu);           \
         pthread_mutex_lock(&d3d_lock);                                      \
         impl_##iface##_##name(cpu);                                         \
         pthread_mutex_unlock(&d3d_lock);                                    \
-        recomp_import_leave(seq, cpu->eax);                                 \
+        RECOMP_TRACE_LEAVE(seq, cpu);                                      \
     }                                                                       \
     static void impl_##iface##_##name(Cpu *cpu)
 
@@ -227,6 +228,8 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
 uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst);
 uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
 uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
+void d3d_present_destroy(D3dDevice *dev);
+GLuint d3d_link_program(const char *vertex, const char *fragment);
 uint32_t d3d_rect(uint32_t address, const D3dLevel *level, D3dRect *rect);
 uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
                       int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,

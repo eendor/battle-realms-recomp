@@ -16,6 +16,7 @@ const char *recomp_stop_detail_text(void);
 extern const size_t kRecompDispatchCount;
 
 int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
     const char *path = argc > 1 ? argv[1] : "Battle_Realms_F.exe";
 
     printf("Battle Realms static recompilation -- first boot\n");

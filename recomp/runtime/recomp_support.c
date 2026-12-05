@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "recomp_runtime.h"
 #include "recomp_modules.h"
+#include "recomp_profile.h"
 #include "guest_thread.h"
 #include "win32_abi.h"
 #include "win32_audio.h"
@@ -20,8 +21,8 @@
 #if defined(__ANDROID__)
 #include <android/log.h>
 #define LOG_TAG "recomp"
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
-#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+#define LOGI(...) recomp_android_log(ANDROID_LOG_INFO,  LOG_TAG, __VA_ARGS__)
+#define LOGE(...) recomp_android_log(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
 #else
 #define LOGI(...) do { printf(__VA_ARGS__); printf("\n"); } while (0)
 #define LOGE(...) do { fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } while (0)
@@ -55,7 +56,7 @@ char            recomp_stop_detail[1536];
 // ---------------------------------------------------------------------------
 // Import call log
 // ---------------------------------------------------------------------------
-// Every Win32 import records itself here (see WIN32_IMPORT). When the guest
+// With BR_TRACE_IMPORTS=1 Win32 imports record here (see WIN32_IMPORT). When the guest
 // stops or exits, two views are printed:
 //   * the most recent *significant* calls (high-frequency calls such as heap
 //     and critical-section traffic are skipped) with their string arguments
@@ -110,6 +111,7 @@ static const NoteSpec kNoteSpecs[] = {
     { "kernel32!GetPrivateProfileIntA",    {{0, NOTE_ANSI}, {1, NOTE_ANSI}, {3, NOTE_ANSI}} },
     { "kernel32!WritePrivateProfileStringA", {{0, NOTE_ANSI}, {1, NOTE_ANSI}, {2, NOTE_ANSI}} },
     { "kernel32!GetEnvironmentVariableA",  {{0, NOTE_ANSI}} },
+    { "kernel32!GetEnvironmentVariableW",  {{0, NOTE_WIDE}} },
     { "kernel32!CreateMutexA",             {{2, NOTE_ANSI}} },
     { "kernel32!CreateEventA",             {{3, NOTE_ANSI}} },
     { "kernel32!OutputDebugStringA",       {{0, NOTE_ANSI}} },
@@ -170,6 +172,7 @@ static ImportCall      g_significant_log[SIGNIFICANT_LOG_SIZE];
 static uint64_t        g_import_count = 0;
 static uint64_t        g_significant_count = 0;
 static pthread_mutex_t g_import_lock = PTHREAD_MUTEX_INITIALIZER;
+bool recomp_trace_imports;
 
 // Guest strings are read defensively: the log must never be the thing that
 // faults. Anything outside the 2 GiB guest window or in the null page is
@@ -370,6 +373,18 @@ uint32_t recomp_call_guest(Cpu *cpu, uint32_t target, unsigned argc, const uint3
     return cpu->eax;
 }
 
+_Noreturn void recomp_resume(Cpu *cpu, uint32_t target) {
+    RecompFrame *frame = cpu->eh_frames;
+    while (frame && frame->entry_esp <= cpu->ebp) frame = frame->prev;
+    if (!frame || frame->guest_ebp != cpu->ebp) {
+        stop(STOP_FAULT, "exception transfer to %08x: ebp=%08x, frame %08x expects ebp=%08x",
+             target, cpu->ebp, frame ? frame->fn : 0, frame ? frame->guest_ebp : 0);
+    }
+    cpu->eh_frames = frame;
+    cpu->eh_resume = target;
+    _longjmp(frame->jb, 1);
+}
+
 // Names the symbol containing pc. When the dynamic symbol table cannot, falls
 // back to the offset within the loaded module, which can be resolved offline
 // with llvm-symbolizer or nm against the unstripped binary.
@@ -470,6 +485,8 @@ bool recomp_run_thread(Cpu *cpu, GuestThreadEntry entry, void *arg, uint32_t *ex
     int state = sigsetjmp(g_thread_unwind, 1);
     if (state == 0) code = entry(cpu, arg);
     else if (state == 2) code = g_thread_exit_code;
+    if (state) recomp_leave_loader();
+    cpu->eh_frames = NULL;
     g_thread_running = false;
     g_active_cpu = NULL;
     if (installed) sigaltstack(&old_stack, NULL);
@@ -486,6 +503,7 @@ static _Thread_local size_t   g_trace_head;
 static _Thread_local uint64_t g_trace_total;
 
 void recomp_trace(uint32_t guest_addr) {
+    if (!recomp_trace_imports) return;
     g_trace[g_trace_head] = guest_addr;
     g_trace_head = (g_trace_head + 1) % TRACE_SIZE;
     ++g_trace_total;
@@ -550,6 +568,12 @@ _Noreturn void recomp_unresolved(uint32_t guest_addr, const char *context) {
          guest_addr, context ? context : "?", where);
 }
 
+_Noreturn void recomp_exception_fault(uint32_t code, uint32_t address, const char *detail) {
+    char where[768];
+    guest_context(where, sizeof(where));
+    stop(STOP_FAULT, "guest exception %08x at %08x: %s%s", code, address, detail, where);
+}
+
 _Noreturn void recomp_divide_error(Cpu *cpu) {
     (void)cpu;
     stop(STOP_DIVIDE_ERROR, "guest divide by zero");
@@ -605,12 +629,14 @@ static uint32_t run_main(Cpu *cpu, void *arg) {
     (void)arg;
     // DLL_PROCESS_ATTACH: recompiled DLLs (DllMain, CRT initialisers), then
     // the executable's TLS callbacks.
+    recomp_boot_mark("guest-attach-start");
     if (!recomp_attach_process(cpu)) {
         recomp_stop_reason = STOP_EXITED;
         snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
                  "a guest DLL failed DLL_PROCESS_ATTACH");
         return 1;
     }
+    recomp_boot_mark("guest-attach-return");
     uint32_t code = recomp_call_guest(cpu, recomp_entry_point, 0, NULL);
     recomp_notify_tls(cpu, 0);  // DLL_PROCESS_DETACH
     return code;
@@ -622,6 +648,9 @@ static uint32_t run_main(Cpu *cpu, void *arg) {
 int recomp_boot(const char *exe_path) {
     recomp_stop_reason = STOP_NONE;
     recomp_stop_detail[0] = '\0';
+    const char *trace = getenv("BR_TRACE_IMPORTS");
+    recomp_trace_imports = trace && strcmp(trace, "1") == 0;
+    recomp_boot_profile_begin();
 
     LOGI("recompiled image: %zu functions", kRecompDispatchCount);
 
@@ -632,11 +661,13 @@ int recomp_boot(const char *exe_path) {
     }
     LOGI("loaded %s at %#010x, entry %#010x",
          exe_path, recomp_image_base, recomp_entry_point);
+    recomp_boot_mark("exe-loaded");
     if (recomp_load_guest_modules(exe_path) != 0) {
         snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
                  "could not load the recompiled DLLs next to %s", exe_path);
         return 1;
     }
+    recomp_boot_mark("dll-images-loaded");
 
     if (recomp_init_thread(&g_cpu, 0, true) != 0) {
         snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
@@ -658,8 +689,10 @@ int recomp_boot(const char *exe_path) {
     g_main_thread = false;
 
     LOGI("stopped: %s -- %s", recomp_stop_reason_name(), recomp_stop_detail);
-    dump_import_log(250);
-    recomp_dump_trace(32);
+    if (recomp_trace_imports) {
+        dump_import_log(250);
+        recomp_dump_trace(32);
+    }
     return finished && code == 0 ? 0 : 1;
 }
 

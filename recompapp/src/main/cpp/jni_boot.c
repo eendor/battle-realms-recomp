@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "recomp_runtime.h"
+#include "recomp_profile.h"
+#include "game_touch.h"
 #include "gles_platform.h"
 #include <android/native_window_jni.h>
 
@@ -29,12 +31,30 @@ JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeSetActive(
         JNIEnv *env, jclass clazz, jboolean active) {
     (void)env; (void)clazz;
+    if (!active) recomp_touch_cancel();
     win32_set_window_active(active == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetTouchLayout(
+        JNIEnv *env, jclass clazz, jint left, jint top, jint right, jint bottom, jfloat density) {
+    (void)env; (void)clazz;
+    gles_set_insets((GlesRect){left, top, right, bottom});
+    recomp_touch_enable(density);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeTouch(
+        JNIEnv *env, jclass clazz, jint action, jint count, jfloat x, jfloat y,
+        jfloat x2, jfloat y2, jlong time_ms) {
+    (void)env; (void)clazz;
+    recomp_touch_event(action, count, x, y, x2, y2, time_ms);
 }
 
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
-        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir) {
+        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir,
+        jboolean profileBoot, jboolean auditDraws) {
     (void)clazz;
 
     const char *exe = (*env)->GetStringUTFChars(env, exePath, NULL);
@@ -49,6 +69,8 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
     // both have to be set before any guest code runs.
     win32_set_install_dir(dir);
     win32_set_module_path(exe);
+    gles_latch_mobile_mode();
+    recomp_boot_profile_options(profileBoot == JNI_TRUE, auditDraws == JNI_TRUE);
 
     int stopped = recomp_boot(exe);
 

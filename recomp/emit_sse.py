@@ -475,17 +475,21 @@ class SseMixin:
 
     def _fpu_arith(self, insn, ops, operator: str, pop: bool, reverse: bool = False):
         if not ops:
-            rhs, lhs, dest = self._st(0), self._st(1), self._st(1)
+            # Implicit pop form: ST(1) op ST(0), then advance TOP.
+            dest, src = self._st(1), self._st(0)
         elif ops[0].type == CS_OP_MEM:
             addr = self.mem_address(insn, ops[0])
             reader = "recomp_read_f32" if ops[0].size == 4 else "recomp_read_f64"
-            rhs, lhs, dest = f"(double){reader}({addr})", self._st(0), self._st(0)
-            pop = False
+            dest, src = self._st(0), f"(double){reader}({addr})"
+        elif len(ops) == 2:
+            dest = self._st(self._st_index(insn, ops[0]))
+            src = self._st(self._st_index(insn, ops[1]))
         else:
-            index = self._st_index(insn, ops[0])
-            rhs, lhs = self._st(index), self._st(0)
-            dest = self._st(index) if len(ops) == 1 and pop else self._st(0)
-        a, b = (rhs, lhs) if reverse else (lhs, rhs)
+            # Capstone omits ST(0) for these encodings. It's the source for
+            # popping forms, and the destination for non-popping forms.
+            other, top = self._st(self._st_index(insn, ops[0])), self._st(0)
+            dest, src = (other, top) if pop else (top, other)
+        a, b = (src, dest) if reverse else (dest, src)
         lines = [f"{dest} = {a} {operator} {b};"]
         if pop:
             lines.append("cpu->st_top = (cpu->st_top + 1) & 7;")
@@ -543,7 +547,8 @@ class SseMixin:
         return ["cpu->st_top = (cpu->st_top - 1) & 7;", f"{self._st(0)} = 0.0;"]
 
     def _op_fxch(self, insn, ops):
-        index = self._st_index(insn, ops[0]) if ops else 1
+        # Capstone reports "fxch st(i)" as two operands, st(0) and st(i).
+        index = self._st_index(insn, ops[-1]) if ops else 1
         t = self.tmp()
         return [f"double {t} = {self._st(0)};",
                 f"{self._st(0)} = {self._st(index)};",

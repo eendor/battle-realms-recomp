@@ -1,0 +1,557 @@
+#include "game_touch.h"
+#include "recomp_runtime.h"
+#include "win32_abi.h"
+
+#include <android/input.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <string.h>
+#include <time.h>
+
+// Battle_Realms_F.exe command entry points and data, documented in
+// docs/RECOMP_INPUT.md. Only the guest frame thread accesses this state.
+enum {
+    WorldInput = 0x844640,
+    WorldX = WorldInput + 4,
+    WorldY = WorldInput + 8,
+    BoxActive = WorldInput + 0x44,
+    BoxX = WorldInput + 0x4c,
+    BoxY = WorldInput + 0x50,
+    Placing = WorldInput + 0x60,
+    PlacementValid = WorldInput + 0x64,
+    WorldInteractive = 0x844514,
+    DesksInteractive = 0x844518,
+    Targeting = 0x844520,
+    ModalDesk = 0x844530,
+    DeskIndex = 0x8445ec,
+    DeskFirst = 0x84453c,
+    DeskStride = 0x38,
+    HudPassThrough = 0x84456c,
+    Player = 0x8426d0,
+    SelectedUnits = 0x842720,
+    SelectedBuilding = 0x8427d8,
+    GroupLocked = 0x841a6c,
+    Terrain = 0x87361c,
+    CameraX = 0x842ffc,
+    CameraY = 0x843000,
+    CameraZoom = 0x843008,
+    CameraRotation = 0x843010,
+    CameraEnabled = 0x842ff0,
+    CameraLocked = 0x84301c,
+    CameraRotatePending = 0x84304c,
+    CameraNextRotation = 0x84305c,
+    CameraZoomNear = 0x843070,
+    CameraZoomFar = 0x843074,
+};
+
+typedef struct { float x, y; } Point;
+typedef struct { int x, y; } Pixel;
+typedef struct {
+    int action, count;
+    Point first, second;
+    int64_t time_ms;
+} TouchEvent;
+
+enum { QUEUE_SIZE = 64 };
+static pthread_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
+static TouchEvent events[QUEUE_SIZE];
+static unsigned event_count;
+static _Atomic bool touch_enabled;
+static _Atomic float dp_scale = 1.0f;
+// Zero means hidden; the low nine bits mark occupied slots.
+static _Atomic unsigned group_snapshot;
+static int64_t next_group_sample;
+
+typedef enum { Idle, Desk, World, Group, Camera, WaitForUp } GestureMode;
+static struct {
+    GestureMode mode;
+    TouchEvent previous;
+    Point start;
+    Pixel start_pixel;
+    uint32_t desk;
+    int slot;
+    int64_t start_ms;
+    bool dragged, box, order_drag;
+    // Desk 0 (modal dialogs): press held back until the finger lifts.
+    bool deferred_press;
+} gesture;
+static int last_group = -1;
+static int64_t last_group_ms;
+
+void recomp_touch_enable(float density) {
+    if (isfinite(density) && density > 0) atomic_store(&dp_scale, density);
+    atomic_store(&touch_enabled, true);
+}
+
+bool recomp_touch_enabled(void) {
+    return atomic_load(&touch_enabled);
+}
+
+void recomp_touch_cancel(void) {
+    pthread_mutex_lock(&event_lock);
+    events[0] = (TouchEvent){ .action = AMOTION_EVENT_ACTION_CANCEL };
+    event_count = 1;
+    pthread_mutex_unlock(&event_lock);
+}
+
+void recomp_touch_event(int action, int pointers, float x, float y,
+                        float second_x, float second_y, int64_t time_ms) {
+    if (!recomp_touch_enabled()) return;
+    TouchEvent event = { action, pointers, {x, y}, {second_x, second_y}, time_ms };
+    pthread_mutex_lock(&event_lock);
+    if (action == AMOTION_EVENT_ACTION_MOVE && event_count &&
+        events[event_count - 1].action == action && events[event_count - 1].count == pointers) {
+        events[event_count - 1] = event;
+    } else {
+        if (event_count == QUEUE_SIZE) {
+            events[0] = (TouchEvent){ .action = AMOTION_EVENT_ACTION_CANCEL };
+            event_count = 1;
+        }
+        events[event_count++] = event;
+    }
+    pthread_mutex_unlock(&event_lock);
+}
+
+static bool contains(GlesRect rect, Point p) {
+    return p.x >= rect.left && p.x < rect.right && p.y >= rect.top && p.y < rect.bottom;
+}
+
+static Pixel map_point(GlesFrame frame, Point p) {
+    const GlesRect src = frame.source, dst = frame.destination;
+    float x = (p.x - dst.left) / (dst.right - dst.left);
+    float y = (p.y - dst.top) / (dst.bottom - dst.top);
+    int w = src.right - src.left, h = src.bottom - src.top;
+    return (Pixel){
+        src.left + (int)fminf(fmaxf(x, 0) * w, w - 1),
+        src.top + (int)fminf(fmaxf(y, 0) * h, h - 1),
+    };
+}
+
+static uint32_t call(Cpu *cpu, uint32_t address, uint32_t self,
+                     unsigned argc, const uint32_t *args) {
+    cpu->ecx = self;
+    return recomp_call_guest(cpu, address, argc, args);
+}
+
+static uint32_t active_desk(void) {
+    uint32_t index = recomp_read32(DeskIndex);
+    return recomp_read32(DesksInteractive) && index < 3 ? DeskFirst + index * DeskStride : 0;
+}
+
+enum { DeskMove = 0x651159 };
+
+static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
+    // The original mouse-move dispatch (0x52EFD3) forwards moves only to
+    // desks 1 and 2. Desk 0 holds the modal dialogs; a move there breaks the
+    // press, so a finger (which always jitters) could never click their OK.
+    if (fn == DeskMove && recomp_read32(DeskIndex) == 0) return;
+    if (gesture.desk == active_desk()) {
+        const uint32_t args[] = { (uint32_t)p.x, (uint32_t)p.y, 0 };
+        call(cpu, fn, gesture.desk, 3, args);
+    }
+}
+
+static bool world_ready(void) {
+    return recomp_read32(WorldInteractive) && recomp_read32(WorldInput) &&
+           recomp_read32(Terrain) && !recomp_read32(ModalDesk);
+}
+
+static bool hud_hit(Cpu *cpu, Pixel p) {
+    const uint32_t args[] = { (uint32_t)p.x, (uint32_t)p.y };
+    return !recomp_read32(HudPassThrough) && call(cpu, 0x52f6d1, 0, 2, args);
+}
+
+static void world_point(Pixel p) {
+    recomp_write32(WorldX, (uint32_t)p.x);
+    recomp_write32(WorldY, (uint32_t)p.y);
+}
+
+static bool has_selection(void) {
+    return recomp_read32(SelectedUnits) || recomp_read32(SelectedBuilding);
+}
+
+static uint32_t pick_unit(Cpu *cpu) {
+    const uint32_t args[] = { 0, 0 };
+    return call(cpu, 0x536100, WorldInput, 2, args);
+}
+
+// A friendly building under the touch, or 0.
+static uint32_t friendly_building(Cpu *cpu) {
+    uint32_t building = call(cpu, 0x536137, WorldInput, 0, NULL);
+    return building && recomp_read32(building + 0x84) == recomp_read32(Player) ? building : 0;
+}
+
+static bool friendly_hit(Cpu *cpu) {
+    uint32_t unit = pick_unit(cpu);
+    if (unit) return recomp_read32(unit + 0x240) == recomp_read32(Player);
+    return friendly_building(cpu) != 0;
+}
+
+// With units selected, a tap on one of the player's buildings is the
+// original right-click on it (enter a training building, repair, deliver,
+// garrison). A second tap on the same building within DOUBLE_TAP_MS selects
+// it instead, the touch stand-in for the original's left-click.
+enum { DOUBLE_TAP_MS = 400 };
+static uint32_t last_building_tap;
+static int64_t last_building_tap_ms;
+
+static bool order_onto_building(Cpu *cpu, int64_t now_ms) {
+    if (!recomp_read32(SelectedUnits) || pick_unit(cpu)) return false;
+    uint32_t building = friendly_building(cpu);
+    if (!building) return false;
+    bool second = building == last_building_tap && now_ms - last_building_tap_ms <= DOUBLE_TAP_MS;
+    last_building_tap = second ? 0 : building;
+    last_building_tap_ms = now_ms;
+    return !second;
+}
+
+static bool selection_hit(Cpu *cpu) {
+    uint32_t building = recomp_read32(SelectedBuilding);
+    if (building) return call(cpu, 0x536137, WorldInput, 0, NULL) == building;
+    if (!recomp_read32(SelectedUnits)) return false;
+    uint32_t unit = pick_unit(cpu);
+    return unit && recomp_read32(unit + 0x240) == recomp_read32(Player) &&
+           recomp_read32(unit + 0x3a8);
+}
+
+static void box_select(void) {
+    recomp_write32(BoxX, (uint32_t)gesture.start_pixel.x);
+    recomp_write32(BoxY, (uint32_t)gesture.start_pixel.y);
+    recomp_write32(BoxActive, 1);
+    gesture.box = true;
+}
+
+static void clear_box(void) {
+    if (gesture.box) {
+        recomp_write32(BoxActive, 0);
+        recomp_write32(BoxX, 0);
+        recomp_write32(BoxY, 0);
+        gesture.box = false;
+    }
+}
+
+static void smart_order(Cpu *cpu) {
+    const uint32_t hover[] = { 0, 0 };
+    call(cpu, 0x533509, WorldInput, 2, hover);
+    cpu->edx = 0;
+    const uint32_t modifiers = call(cpu, 0x530ef1, 0, 0, NULL);
+    call(cpu, 0x533571, WorldInput, 1, &modifiers);
+}
+
+static void finish_world(Cpu *cpu, int64_t now_ms) {
+    if (recomp_read32(Placing)) {
+        call(cpu, 0x533feb, 0, 0, NULL);
+        call(cpu, 0x53433a, 0, 0, NULL);
+        const uint32_t modifiers = 0;
+        if (recomp_read32(PlacementValid))
+            call(cpu, 0x5347a4, WorldInput, 1, &modifiers);
+    } else if (gesture.box) {
+        call(cpu, 0x533f0d, WorldInput, 0, NULL);
+    } else if ((gesture.dragged && gesture.order_drag) || recomp_read32(Targeting) ||
+               (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
+               (has_selection() && !friendly_hit(cpu))) {
+        smart_order(cpu);
+    } else {
+        call(cpu, 0x533ec9, WorldInput, 0, NULL);
+    }
+}
+
+static int64_t monotonic_ms(void) {
+    struct timespec time;
+    clock_gettime(CLOCK_MONOTONIC, &time);
+    return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
+}
+
+static void sample_groups(Cpu *cpu) {
+    if (!world_ready() || recomp_read32(GroupLocked)) {
+        atomic_store(&group_snapshot, 0);
+        next_group_sample = 0;
+        return;
+    }
+    int64_t now = monotonic_ms();
+    if (now < next_group_sample) return;
+    next_group_sample = now + 200;
+
+    unsigned occupied = 0;
+    const uint32_t args[] = { recomp_read32(Player), cpu->esp - 4 };
+    cpu->esp -= 4;
+    recomp_write32(cpu->esp, 0);
+    for (uint32_t unit = call(cpu, 0x5d5ae6, 0, 2, args); unit;
+         unit = call(cpu, 0x5d5aff, 0, 2, args)) {
+        uint32_t slot = recomp_read32(unit + 0x36c);
+        if (slot < TOUCH_GROUP_COUNT && !recomp_read32(unit + 0x3bc))
+            occupied |= 1u << slot;
+    }
+    for (uint32_t building = call(cpu, 0x4db3b7, 0, 2, args); building;
+         building = call(cpu, 0x4db3d0, 0, 2, args)) {
+        uint32_t slot = recomp_read32(building + 0x25c);
+        if (slot < TOUCH_GROUP_COUNT) occupied |= 1u << slot;
+    }
+    cpu->esp += 4;
+    uint32_t selected = call(cpu, 0x5a7bfd, 0, 0, NULL);
+    if (selected < TOUCH_GROUP_COUNT) occupied |= (selected + 1u) << 10;
+    atomic_store(&group_snapshot, (1u << 31) | occupied);
+}
+
+TouchGroupBar recomp_touch_group_bar(GlesRect safe) {
+    unsigned snapshot = atomic_load(&group_snapshot);
+    if (!snapshot) return (TouchGroupBar){0};
+    float density = atomic_load(&dp_scale);
+    int space = safe.right - safe.left;
+    int cell = (int)ceilf(32 * density);
+    int height = (int)ceilf(44 * density); // forgiving vertical hit area
+    int margin = (int)ceilf(2 * density);
+    // Keep all nine compact slots in one row without clipping.
+    if (cell * TOUCH_GROUP_COUNT > space) cell = space / TOUCH_GROUP_COUNT;
+    if (cell <= 0 || safe.bottom - safe.top < height + margin) return (TouchGroupBar){0};
+    int left = safe.left + (space - cell * TOUCH_GROUP_COUNT) / 2;
+    int top = safe.top + margin;
+    return (TouchGroupBar){
+        .rect = {left, top, left + cell * TOUCH_GROUP_COUNT, top + height},
+        .occupied = snapshot & ((1u << TOUCH_GROUP_COUNT) - 1u),
+        .selected = (int)((snapshot >> 10) & 15u) - 1,
+        .cell_size = cell,
+    };
+}
+
+static int group_at(TouchGroupBar bar, Point position) {
+    return contains(bar.rect, position) ? (int)(position.x - bar.rect.left) / bar.cell_size : -1;
+}
+
+static void group_command(Cpu *cpu, uint32_t command, int slot) {
+    if (recomp_read32(GroupLocked)) return;
+    uint32_t group = (uint32_t)slot;
+    call(cpu, command, 0, 1, &group);
+    next_group_sample = 0;
+}
+
+static void finish_group(Cpu *cpu, TouchEvent event, int slot,
+                         GlesFrame frame, TouchGroupBar bar) {
+    if (slot == gesture.slot && !gesture.dragged) {
+        if (event.time_ms - gesture.start_ms >= 500) {
+            if (has_selection()) group_command(cpu, 0x5a793e, slot);
+            last_group = -1;
+        } else if (bar.occupied & (1u << slot)) {
+            if (last_group == slot && event.time_ms - last_group_ms <= 300) {
+                uint32_t group = (uint32_t)slot;
+                call(cpu, 0x515208, 0, 1, &group);
+                last_group = -1;
+            } else {
+                last_group = slot;
+                last_group_ms = event.time_ms;
+            }
+            group_command(cpu, 0x5a7ab5, slot);
+        }
+    } else if (slot < 0 && contains(frame.destination, event.first) &&
+               (bar.occupied & (1u << gesture.slot))) {
+        Pixel p = map_point(frame, event.first);
+        if (!hud_hit(cpu, p)) {
+            group_command(cpu, 0x5a7ab5, gesture.slot);
+            world_point(p);
+            if (has_selection()) smart_order(cpu);
+        }
+        last_group = -1;
+    }
+}
+
+static Point midpoint(TouchEvent event) {
+    return (Point){ (event.first.x + event.second.x) * 0.5f,
+                    (event.first.y + event.second.y) * 0.5f };
+}
+
+static float guest_float(uint32_t address) {
+    float value;
+    memcpy(&value, guest_ptr(address), sizeof(value));
+    return value;
+}
+
+static bool terrain_point(Cpu *cpu, Pixel p, Point *out) {
+    cpu->esp -= 12;
+    const uint32_t args[] = { (uint32_t)p.x, (uint32_t)p.y, cpu->esp };
+    bool hit = call(cpu, 0x536072, 0, 3, args) != 0;
+    if (hit) *out = (Point){ guest_float(cpu->esp), guest_float(cpu->esp + 4) };
+    cpu->esp += 12;
+    return hit && isfinite(out->x) && isfinite(out->y);
+}
+
+static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
+    if (!recomp_read32(CameraEnabled) || recomp_read32(CameraLocked)) return;
+    TouchEvent before = gesture.previous;
+    Point a = midpoint(before), b = midpoint(now);
+    if (a.x != b.x || a.y != b.y) {
+        Point from, to;
+        if (terrain_point(cpu, map_point(frame, a), &from) &&
+            terrain_point(cpu, map_point(frame, b), &to)) {
+            cpu->xmm[1].f32[0] = guest_float(CameraX) + from.x - to.x;
+            cpu->xmm[2].f32[0] = guest_float(CameraY) + from.y - to.y;
+            call(cpu, 0x4c3c6f, 0, 0, NULL);
+        }
+    }
+    Point old_span = { before.second.x - before.first.x, before.second.y - before.first.y };
+    Point new_span = { now.second.x - now.first.x, now.second.y - now.first.y };
+    float old_dist = hypotf(old_span.x, old_span.y), new_dist = hypotf(new_span.x, new_span.y);
+    if (old_dist < 16 || new_dist < 16) return;
+    float angle = remainderf(atan2f(new_span.y, new_span.x) - atan2f(old_span.y, old_span.x),
+                             6.2831853f);
+    if (angle != 0) {
+        float rotation = guest_float(recomp_read32(CameraRotatePending) ?
+                                     CameraNextRotation : CameraRotation);
+        rotation = remainderf(rotation + angle * 57.29578f, 360);
+        memcpy(guest_ptr(CameraNextRotation), &rotation, sizeof(rotation));
+        recomp_write32(CameraRotatePending, 1);
+    }
+    if (old_dist != new_dist) {
+        // Stay within the game's own zoom range (the one the wheel handler at
+        // 0x515599 lerps between). 0x515902 only enforces the much wider
+        // script limits, and zooming past them lets the projection builder
+        // assert "Vertical FOV is too small" and exit.
+        float a = guest_float(CameraZoomNear), b = guest_float(CameraZoomFar);
+        float lo = fminf(a, b), hi = fmaxf(a, b);
+        float zoom = guest_float(CameraZoom) * old_dist / new_dist;
+        if (!(lo > 0 && hi >= lo && isfinite(hi))) return;
+        zoom = fminf(fmaxf(isfinite(zoom) ? zoom : hi, lo), hi);
+        if (zoom != guest_float(CameraZoom)) {
+            cpu->xmm[1].f32[0] = zoom;
+            call(cpu, 0x515902, 0, 0, NULL);
+        }
+    }
+}
+
+static void cancel_gesture(Cpu *cpu) {
+    if (gesture.mode == Desk) desk_event(cpu, 0x650f15, (Pixel){-10000, -10000});
+    clear_box();
+    gesture.mode = Idle;
+}
+
+static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
+    if (event.action == AMOTION_EVENT_ACTION_CANCEL) {
+        cancel_gesture(cpu);
+        return;
+    }
+    if (frame.destination.right <= frame.destination.left ||
+        frame.destination.bottom <= frame.destination.top) {
+        cancel_gesture(cpu);
+        return;
+    }
+
+    bool on_frame = contains(frame.destination, event.first);
+    Pixel p = map_point(frame, event.first);
+    TouchGroupBar bar = recomp_touch_group_bar(frame.safe);
+    int slot = group_at(bar, event.first);
+    bool world = world_ready();
+    switch (event.action) {
+    case AMOTION_EVENT_ACTION_DOWN:
+        cancel_gesture(cpu);
+        if (!contains(frame.safe, event.first)) break;
+        gesture.start = event.first;
+        gesture.start_pixel = p;
+        gesture.start_ms = event.time_ms;
+        gesture.dragged = false;
+        gesture.order_drag = false;
+        if (world && slot >= 0) {
+            gesture.mode = Group;
+            gesture.slot = slot;
+        } else if (on_frame) {
+            gesture.desk = active_desk();
+            if (gesture.desk && (!world || hud_hit(cpu, p))) {
+                gesture.mode = Desk;
+                // Modal dialogs poll their press between frames and drop it
+                // while a finger is held; send press + release together on
+                // lift, as one instantaneous click.
+                gesture.deferred_press = recomp_read32(DeskIndex) == 0;
+                if (!gesture.deferred_press) {
+                    desk_event(cpu, DeskMove, p);
+                    desk_event(cpu, 0x650ead, p);
+                }
+            } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
+                gesture.mode = World;
+                world_point(p);
+                gesture.order_drag = selection_hit(cpu);
+            }
+        }
+        break;
+    case AMOTION_EVENT_ACTION_POINTER_DOWN:
+        if (world && event.count == 2 && gesture.mode == World) {
+            clear_box();
+            gesture.mode = Camera;
+            gesture.previous = event;
+        } else if (gesture.mode == Camera) {
+            gesture.mode = WaitForUp;
+        }
+        break;
+    case AMOTION_EVENT_ACTION_POINTER_UP:
+        if (gesture.mode == Camera) gesture.mode = WaitForUp;
+        break;
+    case AMOTION_EVENT_ACTION_MOVE:
+    case AMOTION_EVENT_ACTION_UP: {
+        bool ended = event.action == AMOTION_EVENT_ACTION_UP;
+        const float slop = 8 * atomic_load(&dp_scale);
+        gesture.dragged |= fabsf(event.first.x - gesture.start.x) > slop ||
+                           fabsf(event.first.y - gesture.start.y) > slop;
+        switch (gesture.mode) {
+        case Desk:
+            if (gesture.deferred_press) {
+                if (ended && on_frame) {
+                    desk_event(cpu, 0x650ead, p);
+                    desk_event(cpu, 0x650f15, p);
+                }
+            } else if (ended) {
+                desk_event(cpu, 0x650f15, on_frame ? p : (Pixel){-10000, -10000});
+            } else {
+                desk_event(cpu, DeskMove, p);
+            }
+            break;
+        case World:
+            if (!world) break;
+            world_point(p);
+            if (ended && slot >= 0 && has_selection()) {
+                group_command(cpu, 0x5a7a3d, slot);
+            } else if (slot < 0 && (gesture.box || (on_frame && !hud_hit(cpu, p))) &&
+                       !call(cpu, 0x4e49bf, 0, 0, NULL)) {
+                if (gesture.dragged && !gesture.order_drag && !recomp_read32(Placing) &&
+                    !recomp_read32(Targeting)) box_select();
+                if (ended) finish_world(cpu, event.time_ms);
+            }
+            break;
+        case Group:
+            if (ended && world) finish_group(cpu, event, slot, frame, bar);
+            break;
+        case Camera:
+            if (!ended && world && event.count == 2) {
+                camera_motion(cpu, frame, event);
+                gesture.previous = event;
+            }
+            break;
+        default: break;
+        }
+        if (ended) {
+            clear_box();
+            gesture.mode = Idle;
+        }
+        break;
+    }
+    default: break;
+    }
+}
+
+void recomp_touch_frame(Cpu *cpu) {
+    if (!recomp_touch_enabled()) return;
+    TouchEvent batch[QUEUE_SIZE];
+    pthread_mutex_lock(&event_lock);
+    unsigned count = event_count;
+    memcpy(batch, events, count * sizeof(*events));
+    event_count = 0;
+    pthread_mutex_unlock(&event_lock);
+
+    // Inserted between guest instructions. Keep the caller's whole register
+    // file, including the lazy flags, just as it was before the touch tick.
+    Cpu saved = *cpu;
+    sample_groups(cpu);
+    if (count) {
+        GlesFrame frame = gles_presented_frame();
+        for (unsigned i = 0; i < count; ++i) process(cpu, frame, batch[i]);
+        sample_groups(cpu);
+    }
+    *cpu = saved;
+}

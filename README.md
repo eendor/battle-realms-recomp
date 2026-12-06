@@ -19,7 +19,10 @@ built or staged locally under `build/` from your own installation.
 
 ## Download
 
-[BattleRealmsRecomp-debug.apk on Google Drive](https://drive.google.com/file/d/1RhpycV4tSScyIiIWs2QVdhGxFrnz3uDE/view?usp=sharing) · [GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases)
+- [BattleRealmsRecomp-debug.apk — Google Drive](https://drive.google.com/file/d/1RhpycV4tSScyIiIWs2QVdhGxFrnz3uDE/view?usp=sharing)
+- [BattleRealmsRecomp-debug.apk — Pixeldrain (mirror)](https://pixeldrain.com/u/HChGhU1Z)
+- [BattleRealmsRecomp-debug.apk — Patrins (mirror)](https://patrins.com/f/20a077efd4d0)
+- [GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases)
 
 The bundled debug APK is about 2 GB and requires Android 7.0 (API 24) or newer
 on a 64-bit ARM device (`arm64-v8a`). Install it with

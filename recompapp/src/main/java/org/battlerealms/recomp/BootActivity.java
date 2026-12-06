@@ -151,6 +151,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean surfaceReady;
     private boolean resumed;
     private boolean bundledApk;
+    private boolean launcherHudEnabled;
     private boolean readyToBoot;
     private volatile boolean downloadActive;
     private volatile boolean updateActive;
@@ -228,14 +229,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
-        hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
-            @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
-            @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
-            @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
-            @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
-        });
+        launcherHudEnabled = isLauncherHudEnabled();
+        if (launcherHudEnabled) {
+            hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
+                @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
+                @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
+                @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
+                @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
+            });
+        }
         addLoadingScreen(root);
-        addLauncherHubScreen(root);
+        if (launcherHudEnabled) {
+            addLauncherHubScreen(root);
+        }
         addDownloaderScreen(root);
 
         output = new TextView(this);
@@ -264,6 +270,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private static final String PREFS_SETTINGS = "recomp-settings";
     private static final String PREF_LOCAL_DIR = "local_game_dir";
+
+    private boolean isLauncherHudEnabled() {
+        int id = getResources().getIdentifier("enable_launcher_hud", "bool", getPackageName());
+        return id != 0 && getResources().getBoolean(id);
+    }
 
     private File getSavedLocalDir() {
         String p = getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getString(PREF_LOCAL_DIR, "");
@@ -327,7 +338,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 @Override
                 public void onFolderSelected(File dir) {
                     setSavedLocalDir(dir);
-                    refreshHubSummary();
+                    if (launcherHudEnabled) {
+                        refreshHubSummary();
+                    } else {
+                        launchFromHub();
+                    }
                 }
 
                 @Override
@@ -341,7 +356,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void startDataDownloadFromHub() {
         readyToBoot = false;
         loading.setVisibility(View.GONE);
-        launcherHub.setVisibility(View.GONE);
+        if (launcherHub != null) launcherHub.setVisibility(View.GONE);
         downloader.setVisibility(View.VISIBLE);
         List<String> mirrors = getConfiguredMirrors();
         if (!mirrors.isEmpty()) {
@@ -353,6 +368,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             dlProgress.setIndeterminate(false);
             dlProgress.setProgress(0);
             retryButton.setVisibility(View.GONE);
+            secondaryButton.setText("📁 Use Local Folder");
+            secondaryButton.setVisibility(View.VISIBLE);
         }
     }
 
@@ -363,19 +380,21 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
         File ready = resolveReadyGameDir();
         if (ready != null) {
-            String err = LocalFolderBrowser.validateFolder(ready);
-            if (err != null && ready.equals(getSavedLocalDir())) {
-                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                    .setTitle("Local Folder Error")
-                    .setMessage(err)
-                    .setPositiveButton("Pick Folder", (d, w) -> launchFolderBrowserNow(ready.getParentFile()))
-                    .setNeutralButton("Auto-Download 1.60.1", (d, w) -> {
-                        setSavedLocalDir(null);
-                        startDataDownloadFromHub();
-                    })
-                    .setNegativeButton("Close", null)
-                    .show();
-                return;
+            if (ready.equals(getSavedLocalDir())) {
+                String err = LocalFolderBrowser.validateFolder(ready);
+                if (err != null) {
+                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Local Folder Error")
+                        .setMessage(err)
+                        .setPositiveButton("Pick Folder", (d, w) -> launchFolderBrowserNow(ready.getParentFile()))
+                        .setNeutralButton("Auto-Download 1.60.1", (d, w) -> {
+                            setSavedLocalDir(null);
+                            startDataDownloadFromHub();
+                        })
+                        .setNegativeButton("Close", null)
+                        .show();
+                    return;
+                }
             }
             launchFromHub();
             return;
@@ -386,13 +405,17 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void launchFromHub() {
         applySavedSettings();
         readyToBoot = true;
-        launcherHub.setVisibility(View.GONE);
+        if (launcherHub != null) launcherHub.setVisibility(View.GONE);
         downloader.setVisibility(View.GONE);
         loading.setVisibility(View.VISIBLE);
         maybeStartGuest();
     }
 
     private void showLauncherHub() {
+        if (!launcherHudEnabled || launcherHub == null) {
+            initStartupMode();
+            return;
+        }
         readyToBoot = false;
         loading.setVisibility(View.GONE);
         downloader.setVisibility(View.GONE);
@@ -518,6 +541,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         boolean forceDownloader = getIntent().getBooleanExtra("downloader", false);
         if (forceDownloader) {
             startDataDownloadFromHub();
+            return;
+        }
+        if (!launcherHudEnabled) {
+            if (bundledApk || resolveReadyGameDir() != null) {
+                launchFromHub();
+            } else {
+                startDataDownloadFromHub();
+            }
             return;
         }
         boolean autoPlay = getIntent().getBooleanExtra("auto_play", false);
@@ -832,8 +863,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         hubDiagSummary.setGravity(Gravity.CENTER);
         card.addView(hubDiagSummary);
 
-        int cardW = Math.min(dp(500), getResources().getDisplayMetrics().widthPixels - dp(64));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(260), cardW), -2);
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int landscapeW = Math.max(dm.widthPixels, dm.heightPixels);
+        int cardW = Math.min(dp(580), landscapeW - dp(64));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(280), cardW), -2);
         cardLp.bottomMargin = dp(14);
         content.addView(card, cardLp);
 
@@ -842,31 +875,47 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         buttons.setGravity(Gravity.CENTER);
 
         hubPlayButton = makeStyledButton("▶ Play Battle Realms", 0xFFB8862D, 0xFF101010);
+        hubPlayButton.setPadding(dp(16), dp(9), dp(16), dp(9));
+        hubPlayButton.setSingleLine(true);
+        hubPlayButton.setMinWidth(0);
+        hubPlayButton.setMinimumWidth(0);
         hubPlayButton.setOnClickListener(v -> onPlayClicked());
         LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
         b1.rightMargin = dp(8);
         buttons.addView(hubPlayButton, b1);
 
         hubFolderButton = makeStyledButton("📁 Local Folder", 0xFF2A2A34, 0xFFFFFFFF);
+        hubFolderButton.setPadding(dp(14), dp(9), dp(14), dp(9));
+        hubFolderButton.setSingleLine(true);
+        hubFolderButton.setMinWidth(0);
+        hubFolderButton.setMinimumWidth(0);
         hubFolderButton.setOnClickListener(v -> openLocalFolderPicker());
         LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
         b2.rightMargin = dp(8);
         buttons.addView(hubFolderButton, b2);
 
         Button diagBtn = makeStyledButton("📊 Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
+        diagBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
+        diagBtn.setSingleLine(true);
+        diagBtn.setMinWidth(0);
+        diagBtn.setMinimumWidth(0);
         diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
         LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(-2, -2);
         b3.rightMargin = dp(8);
         buttons.addView(diagBtn, b3);
 
         Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
+        hudBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
+        hudBtn.setSingleLine(true);
+        hudBtn.setMinWidth(0);
+        hudBtn.setMinimumWidth(0);
         hudBtn.setOnClickListener(v -> {
             if (hudOverlay != null) hudOverlay.showCustomizeDialog();
         });
-        buttons.addView(hudBtn);
+        buttons.addView(hudBtn, new LinearLayout.LayoutParams(-2, -2));
 
-        content.addView(buttons);
-        launcherHub.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        content.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
+        launcherHub.addView(content, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
         root.addView(launcherHub, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -946,7 +995,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         secondaryButton = makeStyledButton("Continue Playing", 0xFF32323A, 0xFFFFFFFF);
         secondaryButton.setVisibility(View.GONE);
-        secondaryButton.setOnClickListener(v -> dismissAppUpdateUi());
+        secondaryButton.setOnClickListener(v -> {
+            if (updateActive) {
+                dismissAppUpdateUi();
+            } else {
+                downloadCancelled = true;
+                openLocalFolderPicker();
+            }
+        });
         buttons.addView(secondaryButton, new LinearLayout.LayoutParams(-2, -2));
 
         content.addView(buttons, btnRowLp);
@@ -987,7 +1043,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             if (!updateActive) {
                 retryButton.setText("Retry Download");
-                secondaryButton.setVisibility(View.GONE);
+                if (!launcherHudEnabled) {
+                    secondaryButton.setText("📁 Use Local Folder");
+                    secondaryButton.setVisibility(View.VISIBLE);
+                } else {
+                    secondaryButton.setVisibility(View.GONE);
+                }
             }
             retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
         });
@@ -1063,18 +1124,32 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             String primaryUrl = null;
             long apkSize = 0;
+            String fallbackUrl = null;
+            long fallbackSize = 0;
             JSONArray assets = json.optJSONArray("assets");
             if (assets != null) {
                 for (int i = 0; i < assets.length(); ++i) {
                     JSONObject asset = assets.optJSONObject(i);
                     if (asset == null) continue;
-                    String name = asset.optString("name", "");
-                    if (name.toLowerCase(Locale.US).endsWith(".apk")) {
-                        primaryUrl = asset.optString("browser_download_url", "");
-                        apkSize = asset.optLong("size", 0);
+                    String name = asset.optString("name", "").toLowerCase(Locale.US);
+                    if (!name.endsWith(".apk")) continue;
+                    String url = asset.optString("browser_download_url", "");
+                    long sz = asset.optLong("size", 0);
+                    if (fallbackUrl == null) {
+                        fallbackUrl = url;
+                        fallbackSize = sz;
+                    }
+                    boolean isHudAsset = name.contains("hud");
+                    if (isHudAsset == launcherHudEnabled) {
+                        primaryUrl = url;
+                        apkSize = sz;
                         break;
                     }
                 }
+            }
+            if (primaryUrl == null) {
+                primaryUrl = fallbackUrl;
+                apkSize = fallbackSize;
             }
             if (primaryUrl == null || primaryUrl.isEmpty()) return false;
             final String finalTag = tag;

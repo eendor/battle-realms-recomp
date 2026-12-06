@@ -16,12 +16,17 @@ def recompLib = file(providers.gradleProperty('recompLib').getOrElse('../build/r
 
 // Bundle modes:
 //   -PbundleGameData=launcher : zero game files (only open-source Goldberg runtime);
-//                               user selects their own Battle Realms folder in-place.
+//                               user downloads data or selects a local folder.
 //   -PbundleGameData=false    : lean dev build (exe + workbook + runtime only).
 //   -PbundleGameData=true     : full local bundled APK (all game data in assets/game).
+// UI editions:
+//   -PuiEdition=clean (default) : direct boot straight into the game, zero HUD overlay.
+//   -PuiEdition=hud             : Launcher Hub on startup + Customizable Shortcut HUD.
 def bundleMode = providers.gradleProperty('bundleGameData').getOrElse('true').toLowerCase()
 def isLauncher = (bundleMode == 'launcher')
 def bundleGameData = (bundleMode == 'true')
+def uiEdition = providers.gradleProperty('uiEdition').getOrElse('clean').toLowerCase()
+def enableLauncherHud = (uiEdition == 'hud' || uiEdition == 'launcher-hud' || uiEdition == 'community')
 def gameDir = file(providers.gradleProperty('gameDir').getOrElse('../..'))
 def modeTag = isLauncher ? 'launcher' : (bundleGameData ? 'full' : 'lean')
 def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${modeTag}")
@@ -64,6 +69,7 @@ android {
         }
         def escapedMirrors = (mirrorsProp ?: '').replace('&', '&amp;').replace('<', '&lt;').replace('"', '\\"')
         resValue 'string', 'data_pack_urls', escapedMirrors
+        resValue 'bool', 'enable_launcher_hud', enableLauncherHud ? 'true' : 'false'
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {

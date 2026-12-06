@@ -67,7 +67,7 @@ static int swap_interval = -1;
 static int offscreen_width, offscreen_height;
 static _Atomic uint64_t screen_size = (UINT64_C(1920) << 32) | 1080u;
 static _Atomic uint64_t mobile_mode;
-static _Atomic int render_scale_pct = 75;
+static _Atomic int render_scale_pct = 100;
 static _Atomic bool window_attached;
 static pthread_mutex_t layout_lock = PTHREAD_MUTEX_INITIALIZER;
 static GlesRect display_insets;
@@ -187,10 +187,8 @@ bool gles_get_gamma(uint16_t ramp[3][256]) {
 }
 
 void gles_set_render_scale(int percent) {
-    if (percent < 50) percent = 50;
-    if (percent > 100) percent = 100;
-    atomic_store_explicit(&render_scale_pct, percent, memory_order_relaxed);
-    LOGI("Render scale set to %d%%", percent);
+    (void)percent;
+    atomic_store_explicit(&render_scale_pct, 100, memory_order_relaxed);
 }
 
 int gles_get_render_scale(void) {

@@ -49,8 +49,7 @@ are also delivered automatically via the built-in in-app updater.
   - Tap an occupied slot to select (double-tap to center camera).
   - **Hold** an unselected occupied slot to remove/clear the control group.
 - **Chained Building Rally Points:** Selecting a training building (e.g., Hut / Dojo) and tapping another friendly building now sets a rally point directly onto it (double-tap the second building to select it), restoring Battle Realms's chained unit production workflow.
-- **Render Scale (`55% / 65% / 75% / 85% / 100%`, default `75%`):** Cuts GPU fragment load by ~2× on 1080p Mali/Adreno phones while preserving full ultrawide aspect ratio — dramatically smoother panning and chaotic battles.
-- **Live FPS & Cache Diagnostics (`Share Diagnostics`):** Tracks avg FPS, worst frame time, stutter counts, draw calls/frame, `workbook.cache` / `scriptcmd.cache` HIT/MISS timings, and stop/crash details with 1-tap Share / Copy and pre-filled GitHub Issue reporting.
+- **100% Native Resolution & Clean Instant Boot:** Runs directly at crisp native display resolution with zero extra boot buttons or overlays.
 
 ## Earlier highlights (v0.6-recomp)
 

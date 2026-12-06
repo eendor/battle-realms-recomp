@@ -263,9 +263,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void applySavedSettings() {
         int fps = getIntent().getIntExtra("fps_limit", 0);
         nativeSetFpsLimit(fps);
-        int scale = getSavedRenderScale();
-        nativeSetRenderScale(scale);
-        if (scaleButton != null) scaleButton.setText("Render Scale: " + scale + "% ▾");
+        nativeSetRenderScale(100);
     }
 
     private void showRenderScalePicker() {
@@ -354,8 +352,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         StringBuilder sb = new StringBuilder();
         sb.append("App Version: ").append(currentVersionName()).append(" (Auto-Download Edition)\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
-          .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("Configured Render Scale: ").append(getSavedRenderScale()).append("%\n\n");
+          .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n\n");
         String runtimeDiag = readDiagnosticsFile();
         if (!runtimeDiag.isEmpty()) {
             sb.append(runtimeDiag);
@@ -664,29 +661,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             : "Preparing game files…\nFirst launch may take a moment");
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
-
-        LinearLayout bootActions = new LinearLayout(this);
-        bootActions.setOrientation(LinearLayout.HORIZONTAL);
-        bootActions.setGravity(Gravity.CENTER);
-
-        scaleButton = makeStyledButton("Render Scale: 75% ▾", 0xFF1F1F26, 0xFFD9B26F);
-        scaleButton.setTextSize(12f);
-        scaleButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-        scaleButton.setOnClickListener(v -> showRenderScalePicker());
-        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(-2, -2);
-        sLp.rightMargin = dp(10);
-        bootActions.addView(scaleButton, sLp);
-
-        Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF);
-        diagBtn.setTextSize(12f);
-        diagBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
-        bootActions.addView(diagBtn);
-
-        FrameLayout.LayoutParams actLp = new FrameLayout.LayoutParams(-2, -2,
-            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        actLp.bottomMargin = dp(18);
-        loading.addView(bootActions, actLp);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 

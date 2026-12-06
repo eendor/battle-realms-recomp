@@ -87,7 +87,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             String report = sessionReport;
             if (report != null) {
                 if (report.contains("detail: ExitProcess(0)")) {
-                    finish();
+                    finishAndRemoveTask();
+                    System.exit(0);
                     return;
                 }
                 loading.setVisibility(View.GONE);

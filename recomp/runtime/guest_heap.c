@@ -227,7 +227,7 @@ static BlockHeader *live_header(uint32_t addr, HeapArena **out_arena) {
     HeapArena *a = arena_for_addr(addr);
     if (!a) return NULL;
     BlockHeader *h = header(addr - HEADER_SIZE);
-    if (h->magic != BLOCK_MAGIC || !h->in_use) return NULL;
+    if (h->magic != BLOCK_MAGIC || h->in_use != 1u) return NULL;
     if (out_arena) *out_arena = a;
     return h;
 }
@@ -242,14 +242,16 @@ uint32_t guest_block_size(uint32_t addr) {
 
 static void free_locked(HeapArena *a, uint32_t addr, BlockHeader *h) {
     if (a->frozen_after_capture) {
-        h->in_use = 0;
+        h->in_use = 2u;
         return;
     }
     // During snapshot capture on the capturing thread, never mutate
     // g_main_arena's free lists so main heap allocator state stays identical.
+    // Mark as 2 (unlisted-freed) instead of 0 so future neighbor coalescing
+    // never calls remove_free() on a block that was never inserted in free_list.
     HeapArena *cur = active_arena_locked();
     if (cur != &g_main_arena && a != cur) {
-        h->in_use = 0;
+        h->in_use = 2u;
         return;
     }
     uint32_t block = addr - HEADER_SIZE;
@@ -333,7 +335,7 @@ static void arena_stats(const HeapArena *a, uint32_t *committed, uint32_t *block
     for (uint32_t block = a->base; block < a->heap_end; ) {
         const BlockHeader *h = header(block);
         if (blocks) ++(*blocks);
-        if (h->in_use && in_use) *in_use += h->size;
+        if (h->in_use == 1u && in_use) *in_use += h->size;
         block += HEADER_SIZE + h->size;
     }
     if (committed) *committed += a->committed_end - a->base;
@@ -406,7 +408,7 @@ void guest_heap_snap_end(unsigned slot, uint32_t *out_base, uint32_t *out_end,
     uint32_t live_blocks = 0, live_bytes = 0;
     for (uint32_t block = a->base; block < a->heap_end; ) {
         const BlockHeader *h = header(block);
-        if (h->in_use) {
+        if (h->in_use == 1u) {
             ++live_blocks;
             live_bytes += h->size;
         }

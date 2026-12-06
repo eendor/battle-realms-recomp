@@ -117,14 +117,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native int nativeTextInputSerial();
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
+    private static native void nativeSetRenderScale(int percent);
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
 
     private TextView output;
     private TextView loadingLabel;
-    private Button fpsButton;
     private FrameLayout loading;
+    private FrameLayout launcherHub;
+    private TextView hubInfo;
+    private TextView hubDiagSummary;
+    private Button scaleButton;
     private FrameLayout downloader;
     private TextView dlTitle;
     private TextView dlStatus;
@@ -160,6 +164,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 }
                 hideSoftKeyboard();
                 loading.setVisibility(View.GONE);
+                if (launcherHub != null) launcherHub.setVisibility(View.GONE);
                 downloader.setVisibility(View.GONE);
                 output.setText(report);
                 status.setVisibility(View.VISIBLE);
@@ -227,55 +232,171 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
 
         bundledApk = hasBundledGameAssets(this);
-        applySavedFpsLimit();
+        applySavedSettings();
         cleanupOldUpdateApk();
         initStartupMode();
         checkForAppUpdateAsync();
     }
 
-    private static final int[] FPS_OPTIONS = {0, 30, 60, 90, 120};
-    private static final String[] FPS_LABELS = {
-        "Auto (VSync)", "30 FPS (Stable / Low Heat)", "60 FPS (Smooth)", "90 FPS", "120 FPS"
+    private static final int[] SCALE_OPTIONS = {55, 65, 75, 85, 100};
+    private static final String[] SCALE_LABELS = {
+        "55% (Fastest / Big Battles)",
+        "65% (Smooth)",
+        "75% (Balanced — Recommended)",
+        "85% (Sharp)",
+        "100% (Native Resolution)"
     };
     private static final String PREFS_SETTINGS = "recomp-settings";
     private static final String PREF_FPS_LIMIT = "fps_limit";
+    private static final String PREF_RENDER_SCALE = "render_scale";
 
-    private int getSavedFpsLimit() {
-        int extra = getIntent().getIntExtra("fps_limit", -1);
-        if (extra >= 0) {
+    private int getSavedRenderScale() {
+        int extra = getIntent().getIntExtra("render_scale", -1);
+        if (extra >= 50 && extra <= 100) {
             getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-                .edit().putInt(PREF_FPS_LIMIT, extra).apply();
+                .edit().putInt(PREF_RENDER_SCALE, extra).apply();
             return extra;
         }
-        return getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getInt(PREF_FPS_LIMIT, 0);
+        return getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getInt(PREF_RENDER_SCALE, 75);
     }
 
-    private void applySavedFpsLimit() {
-        int fps = getSavedFpsLimit();
+    private void applySavedSettings() {
+        int fps = getIntent().getIntExtra("fps_limit", 0);
         nativeSetFpsLimit(fps);
-        updateFpsButtonLabel(fps);
+        int scale = getSavedRenderScale();
+        nativeSetRenderScale(scale);
+        if (scaleButton != null) scaleButton.setText("Render Scale: " + scale + "% ▾");
     }
 
-    private void updateFpsButtonLabel(int fps) {
-        if (fpsButton == null) return;
-        fpsButton.setText(fps <= 0 ? "FPS Limit: Auto ▾" : ("FPS Limit: " + fps + " ▾"));
-    }
-
-    private void showFpsLimitPicker() {
-        int current = getSavedFpsLimit();
-        int checked = 0;
-        for (int i = 0; i < FPS_OPTIONS.length; ++i) {
-            if (FPS_OPTIONS[i] == current) { checked = i; break; }
+    private void showRenderScalePicker() {
+        int current = getSavedRenderScale();
+        int checked = 2;
+        for (int i = 0; i < SCALE_OPTIONS.length; ++i) {
+            if (SCALE_OPTIONS[i] == current) { checked = i; break; }
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("FPS Limit (Frame Pacing)")
-            .setSingleChoiceItems(FPS_LABELS, checked, (d, which) -> {
-                int fps = FPS_OPTIONS[which];
+            .setTitle("Render Scale")
+            .setSingleChoiceItems(SCALE_LABELS, checked, (d, which) -> {
+                int pct = SCALE_OPTIONS[which];
                 getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-                    .edit().putInt(PREF_FPS_LIMIT, fps).apply();
-                nativeSetFpsLimit(fps);
-                updateFpsButtonLabel(fps);
+                    .edit().putInt(PREF_RENDER_SCALE, pct).apply();
+                nativeSetRenderScale(pct);
+                if (scaleButton != null) scaleButton.setText("Render Scale: " + pct + "% ▾");
                 d.dismiss();
+            })
+            .setNegativeButton("Close", null)
+            .show();
+    }
+
+    private void launchFromHub() {
+        applySavedSettings();
+        readyToBoot = true;
+        launcherHub.setVisibility(View.GONE);
+        downloader.setVisibility(View.GONE);
+        loading.setVisibility(View.VISIBLE);
+        maybeStartGuest();
+    }
+
+    private void showLauncherHub() {
+        readyToBoot = false;
+        loading.setVisibility(View.GONE);
+        downloader.setVisibility(View.GONE);
+        launcherHub.setVisibility(View.VISIBLE);
+        refreshHubSummary();
+    }
+
+    private void refreshHubSummary() {
+        if (hubInfo != null) {
+            hubInfo.setText("Battle Realms: Zen Edition 1.60.1 (DX9) · v" + currentVersionName());
+        }
+        if (scaleButton != null) {
+            scaleButton.setText("Render Scale: " + getSavedRenderScale() + "% ▾");
+        }
+        if (hubDiagSummary != null) {
+            String raw = readDiagnosticsFile();
+            if (raw.isEmpty()) {
+                hubDiagSummary.setText("Game data ready. Tap Play to start — FPS & cache metrics will appear here after your first session.");
+            } else {
+                String avgFps = extractDiagLine(raw, "Recent Avg FPS:");
+                String worst = extractDiagLine(raw, "Recent Worst Frame:");
+                String wb = extractDiagLine(raw, "workbook.cache:");
+                String gpu = extractDiagLine(raw, "GPU Renderer:");
+                StringBuilder sb = new StringBuilder();
+                if (!gpu.isEmpty()) sb.append(gpu);
+                if (!avgFps.isEmpty()) sb.append(sb.length() > 0 ? " · " : "").append(avgFps).append(" FPS");
+                if (!worst.isEmpty()) sb.append(" (worst ").append(worst).append(")");
+                if (!wb.isEmpty()) sb.append("\nworkbook.cache: ").append(wb);
+                hubDiagSummary.setText(sb.length() > 0 ? sb.toString() : "Diagnostics ready.");
+            }
+        }
+    }
+
+    private static String extractDiagLine(String text, String prefix) {
+        for (String line : text.split("\n")) {
+            if (line.startsWith(prefix)) return line.substring(prefix.length()).trim();
+        }
+        return "";
+    }
+
+    private String readDiagnosticsFile() {
+        File f = new File(new File(getFilesDir(), "runtime"), "diagnostics.txt");
+        if (!f.isFile()) return "";
+        try (InputStream in = new java.io.FileInputStream(f)) {
+            byte[] buf = new byte[(int) Math.min(f.length(), 16384)];
+            int n = in.read(buf);
+            return n > 0 ? new String(buf, 0, n, "UTF-8") : "";
+        } catch (IOException e) {
+            return "";
+        }
+    }
+
+    private String buildFullDiagnosticsReport() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("App Version: ").append(currentVersionName()).append(" (Auto-Download Edition)\n");
+        sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
+          .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
+        sb.append("Configured Render Scale: ").append(getSavedRenderScale()).append("%\n\n");
+        String runtimeDiag = readDiagnosticsFile();
+        if (!runtimeDiag.isEmpty()) {
+            sb.append(runtimeDiag);
+        } else {
+            sb.append("No runtime metrics recorded yet (launch a session first).\n");
+        }
+        if (sessionReport != null && !sessionReport.isEmpty()) {
+            sb.append("\n--- Last Session Report ---\n").append(sessionReport);
+        }
+        return sb.toString();
+    }
+
+    private void showShareDiagnosticsDialog() {
+        final String report = buildFullDiagnosticsReport();
+        ScrollView scroll = new ScrollView(this);
+        TextView tv = new TextView(this);
+        tv.setText(report);
+        tv.setTextColor(0xFFDDDDDD);
+        tv.setTextSize(11f);
+        tv.setTypeface(Typeface.MONOSPACE);
+        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        scroll.addView(tv);
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Diagnostics Report")
+            .setView(scroll)
+            .setPositiveButton("Share / Copy", (d, w) -> {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_SUBJECT, "Battle Realms Android Recomp Diagnostics");
+                share.putExtra(Intent.EXTRA_TEXT, report);
+                startActivity(Intent.createChooser(share, "Share Diagnostics"));
+            })
+            .setNeutralButton("Report on GitHub", (d, w) -> {
+                try {
+                    String title = Uri.encode("Diagnostics: " + Build.MODEL + " (v" + currentVersionName() + ")");
+                    String body = Uri.encode("```\n" + report + "\n```\n\nDescribe what happened:\n");
+                    Uri uri = Uri.parse("https://github.com/eendor/battle-realms-recomp/issues/new?title="
+                        + title + "&body=" + body);
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
+                } catch (Exception ignored) {}
             })
             .setNegativeButton("Close", null)
             .show();
@@ -288,6 +409,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             readyToBoot = true;
             downloader.setVisibility(View.GONE);
             loading.setVisibility(View.VISIBLE);
+            maybeStartGuest();
             return;
         }
 
@@ -542,15 +664,105 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             : "Preparing game files…\nFirst launch may take a moment");
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
-        fpsButton = makeStyledButton("FPS Limit: Auto ▾", 0xFF1F1F26, 0xFFD9B26F);
-        fpsButton.setTextSize(12f);
-        fpsButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-        fpsButton.setOnClickListener(v -> showFpsLimitPicker());
-        FrameLayout.LayoutParams fpsLp = new FrameLayout.LayoutParams(-2, -2,
+
+        LinearLayout bootActions = new LinearLayout(this);
+        bootActions.setOrientation(LinearLayout.HORIZONTAL);
+        bootActions.setGravity(Gravity.CENTER);
+
+        scaleButton = makeStyledButton("Render Scale: 75% ▾", 0xFF1F1F26, 0xFFD9B26F);
+        scaleButton.setTextSize(12f);
+        scaleButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        scaleButton.setOnClickListener(v -> showRenderScalePicker());
+        LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(-2, -2);
+        sLp.rightMargin = dp(10);
+        bootActions.addView(scaleButton, sLp);
+
+        Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF);
+        diagBtn.setTextSize(12f);
+        diagBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
+        diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
+        bootActions.addView(diagBtn);
+
+        FrameLayout.LayoutParams actLp = new FrameLayout.LayoutParams(-2, -2,
             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
-        fpsLp.bottomMargin = dp(18);
-        loading.addView(fpsButton, fpsLp);
+        actLp.bottomMargin = dp(18);
+        loading.addView(bootActions, actLp);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void addLauncherHubScreen(FrameLayout root) {
+        launcherHub = new FrameLayout(this);
+        launcherHub.setBackgroundColor(Color.BLACK);
+        launcherHub.setVisibility(View.GONE);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(24), dp(16), dp(24), dp(16));
+
+        int logo = getResources().getIdentifier("br_logo", "drawable", getPackageName());
+        if (logo != 0) {
+            ImageView image = new ImageView(this);
+            image.setImageResource(logo);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            int width = Math.min(300, getResources().getConfiguration().screenWidthDp - 48);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(Math.max(120, width)), dp(90));
+            lp.bottomMargin = dp(8);
+            content.addView(image, lp);
+        }
+
+        hubInfo = new TextView(this);
+        hubInfo.setTextColor(0xFFD9B26F);
+        hubInfo.setTextSize(13f);
+        hubInfo.setTypeface(Typeface.DEFAULT_BOLD);
+        hubInfo.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(-2, -2);
+        infoLp.bottomMargin = dp(8);
+        content.addView(hubInfo, infoLp);
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(0xFF17171D);
+        cardBg.setCornerRadius(dp(8));
+        cardBg.setStroke(dp(1), 0xFF33333E);
+        card.setBackground(cardBg);
+
+        hubDiagSummary = new TextView(this);
+        hubDiagSummary.setTextColor(0xFFC8C8D0);
+        hubDiagSummary.setTextSize(12f);
+        hubDiagSummary.setGravity(Gravity.CENTER);
+        card.addView(hubDiagSummary);
+
+        int cardW = Math.min(dp(500), getResources().getDisplayMetrics().widthPixels - dp(64));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(260), cardW), -2);
+        cardLp.bottomMargin = dp(14);
+        content.addView(card, cardLp);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.CENTER);
+
+        Button playBtn = makeStyledButton("Play Battle Realms", 0xFFB8862D, 0xFF101010);
+        playBtn.setOnClickListener(v -> launchFromHub());
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
+        b1.rightMargin = dp(10);
+        buttons.addView(playBtn, b1);
+
+        scaleButton = makeStyledButton("Render Scale: 75% ▾", 0xFF2A2A34, 0xFFFFFFFF);
+        scaleButton.setOnClickListener(v -> showRenderScalePicker());
+        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
+        b2.rightMargin = dp(10);
+        buttons.addView(scaleButton, b2);
+
+        Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
+        diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
+        buttons.addView(diagBtn);
+
+        content.addView(buttons);
+        launcherHub.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        root.addView(launcherHub, new FrameLayout.LayoutParams(-1, -1));
     }
 
     private void addDownloaderScreen(FrameLayout root) {
@@ -819,6 +1031,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         runOnUiThread(() -> {
             hideSoftKeyboard();
             loading.setVisibility(View.GONE);
+            if (launcherHub != null) launcherHub.setVisibility(View.GONE);
             downloader.setVisibility(View.VISIBLE);
             downloader.bringToFront();
             dlTitle.setText("Updating to " + tag);

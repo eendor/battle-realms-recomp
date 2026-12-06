@@ -288,9 +288,11 @@ static bool double_tap_deselect(Cpu *cpu, int64_t now_ms) {
 }
 
 static bool order_onto_building(Cpu *cpu, int64_t now_ms) {
-    if (!recomp_read32(SelectedUnits) || pick_unit(cpu)) return false;
+    uint32_t sel_units = recomp_read32(SelectedUnits);
+    uint32_t sel_bldg = recomp_read32(SelectedBuilding);
+    if ((!sel_units && !sel_bldg) || pick_unit(cpu)) return false;
     uint32_t building = friendly_building(cpu);
-    if (!building) return false;
+    if (!building || (sel_bldg && !sel_units && building == sel_bldg)) return false;
     bool second = building == last_building_tap && now_ms - last_building_tap_ms <= DOUBLE_TAP_MS;
     last_building_tap = second ? 0 : building;
     last_building_tap_ms = now_ms;
@@ -352,14 +354,75 @@ static int64_t monotonic_ms(void) {
     return (int64_t)time.tv_sec * 1000 + time.tv_nsec / 1000000;
 }
 
+static void clear_control_group(Cpu *cpu, int slot) {
+    if (recomp_read32(GroupLocked) || slot < 0 || slot >= TOUCH_GROUP_COUNT) return;
+    const uint32_t args[] = { recomp_read32(Player), cpu->esp - 4 };
+    cpu->esp -= 4;
+    recomp_write32(cpu->esp, 0);
+    for (uint32_t unit = call(cpu, 0x5d5ae6, 0, 2, args); unit;
+         unit = call(cpu, 0x5d5aff, 0, 2, args)) {
+        if (recomp_read32(unit + 0x36c) == (uint32_t)slot)
+            recomp_write32(unit + 0x36c, 0xFFFFFFFFu);
+    }
+    for (uint32_t building = call(cpu, 0x4db3b7, 0, 2, args); building;
+         building = call(cpu, 0x4db3d0, 0, 2, args)) {
+        if (recomp_read32(building + 0x25c) == (uint32_t)slot)
+            recomp_write32(building + 0x25c, 0xFFFFFFFFu);
+    }
+    cpu->esp += 4;
+    next_group_sample = 0;
+}
+
 static void sample_groups(Cpu *cpu) {
-    (void)cpu;
-    atomic_store(&group_snapshot, 0);
+    if (!world_ready(top_panel(active_desk())) || recomp_read32(GroupLocked)) {
+        atomic_store(&group_snapshot, 0);
+        next_group_sample = 0;
+        return;
+    }
+    int64_t now = monotonic_ms();
+    if (now < next_group_sample) return;
+    next_group_sample = now + 200;
+
+    unsigned occupied = 0;
+    const uint32_t args[] = { recomp_read32(Player), cpu->esp - 4 };
+    cpu->esp -= 4;
+    recomp_write32(cpu->esp, 0);
+    for (uint32_t unit = call(cpu, 0x5d5ae6, 0, 2, args); unit;
+         unit = call(cpu, 0x5d5aff, 0, 2, args)) {
+        uint32_t slot = recomp_read32(unit + 0x36c);
+        if (slot < TOUCH_GROUP_COUNT && !recomp_read32(unit + 0x3bc))
+            occupied |= 1u << slot;
+    }
+    for (uint32_t building = call(cpu, 0x4db3b7, 0, 2, args); building;
+         building = call(cpu, 0x4db3d0, 0, 2, args)) {
+        uint32_t slot = recomp_read32(building + 0x25c);
+        if (slot < TOUCH_GROUP_COUNT) occupied |= 1u << slot;
+    }
+    cpu->esp += 4;
+    uint32_t selected = call(cpu, 0x5a7bfd, 0, 0, NULL);
+    if (selected < TOUCH_GROUP_COUNT) occupied |= (selected + 1u) << 12;
+    atomic_store(&group_snapshot, (1u << 31) | occupied);
 }
 
 TouchGroupBar recomp_touch_group_bar(GlesRect safe) {
-    (void)safe;
-    return (TouchGroupBar){0};
+    unsigned snapshot = atomic_load(&group_snapshot);
+    if (!snapshot) return (TouchGroupBar){0};
+    float density = atomic_load(&dp_scale);
+    int cell = (int)ceilf(30 * density);
+    int height = (int)ceilf(38 * density); // forgiving vertical hit area
+    int margin = (int)ceilf(4 * density);
+    int space = safe.right - safe.left - margin;
+    // Keep all ten compact slots (1-9, 0) in one row without clipping.
+    if (cell * TOUCH_GROUP_COUNT > space) cell = space / TOUCH_GROUP_COUNT;
+    if (cell <= 0 || safe.bottom - safe.top < height + margin) return (TouchGroupBar){0};
+    int left = safe.left + margin; // top-left corner
+    int top = safe.top + margin;
+    return (TouchGroupBar){
+        .rect = {left, top, left + cell * TOUCH_GROUP_COUNT, top + height},
+        .occupied = snapshot & ((1u << TOUCH_GROUP_COUNT) - 1u),
+        .selected = (int)((snapshot >> 12) & 15u) - 1,
+        .cell_size = cell,
+    };
 }
 
 static int group_at(TouchGroupBar bar, Point position) {
@@ -375,12 +438,33 @@ static void group_command(Cpu *cpu, uint32_t command, int slot) {
 
 static void finish_group(Cpu *cpu, TouchEvent event, int slot,
                          GlesFrame frame, TouchGroupBar bar) {
-    if (slot == gesture.slot && !gesture.dragged) {
-        if (event.time_ms - gesture.start_ms >= 500) {
-            if (has_selection()) group_command(cpu, 0x5a793e, slot);
+    if (slot == gesture.slot) {
+        bool occupied = (bar.occupied & (1u << slot)) != 0;
+        if (event.time_ms - gesture.start_ms >= 450) {
+            // Hold: when control group is unselected, holding removes/clears the group;
+            // if empty and units are selected, assigns them.
+            if (occupied && bar.selected != slot) {
+                clear_control_group(cpu, slot);
+            } else if (has_selection()) {
+                group_command(cpu, 0x5a793e, slot);
+            }
             last_group = -1;
-        } else if (bar.occupied & (1u << slot)) {
-            if (last_group == slot && event.time_ms - last_group_ms <= 300) {
+            sample_groups(cpu);
+        } else if (!occupied) {
+            // Empty control group: tap assigns currently selected units to this group.
+            if (has_selection()) {
+                group_command(cpu, 0x5a793e, slot);
+                sample_groups(cpu);
+            }
+            last_group = -1;
+        } else if (has_selection() && bar.selected != slot) {
+            // Occupied group + other units selected: tap adds them to this control group.
+            group_command(cpu, 0x5a7a3d, slot);
+            sample_groups(cpu);
+            last_group = -1;
+        } else {
+            // Occupied group + no selection (or already selected): select / double-tap center.
+            if (last_group == slot && event.time_ms - last_group_ms <= 350) {
                 uint32_t group = (uint32_t)slot;
                 call(cpu, 0x515208, 0, 1, &group);
                 last_group = -1;
@@ -389,6 +473,7 @@ static void finish_group(Cpu *cpu, TouchEvent event, int slot,
                 last_group_ms = event.time_ms;
             }
             group_command(cpu, 0x5a7ab5, slot);
+            sample_groups(cpu);
         }
     } else if (slot < 0 && contains(frame.destination, event.first) &&
                (bar.occupied & (1u << gesture.slot))) {

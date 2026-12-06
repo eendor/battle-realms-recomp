@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "recomp_runtime.h"
+#include "recomp_diag.h"
 #include "recomp_profile.h"
 #include "game_touch.h"
 #include "gles_platform.h"
@@ -84,6 +85,12 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetFpsLimit(JNIEnv *env, jclass 
     d3d_set_fps_limit((int)fps);
 }
 
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetRenderScale(JNIEnv *env, jclass clazz, jint percent) {
+    (void)env; (void)clazz;
+    gles_set_render_scale((int)percent);
+}
+
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
         JNIEnv *env, jclass clazz, jstring exePath, jstring installDir, jstring runtimeDir,
@@ -109,6 +116,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
     recomp_touch_trace(traceTouch == JNI_TRUE);
 
     int stopped = recomp_boot(exe);
+    recomp_diag_record_stop(recomp_stop_reason_name(), recomp_stop_detail_text());
 
     uint32_t committed = 0, blocks = 0, in_use = 0;
     guest_heap_stats(&committed, &blocks, &in_use);

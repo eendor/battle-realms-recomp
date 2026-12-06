@@ -165,6 +165,8 @@ struct D3dDevice {
     D3dCompositor *compositor;
     int64_t last_present_ns;
     int64_t pace_deadline_ns;
+    uint32_t frame_draws;
+    bool gpu_info_recorded;
     uint32_t ep_world, ep_view, ep_proj, ep_texmat;
     uint32_t ep_viewport, ep_material, ep_lights, ep_fog;
     uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;

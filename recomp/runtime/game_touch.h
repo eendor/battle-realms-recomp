@@ -5,8 +5,8 @@
 
 struct Cpu;
 
-// The original group shortcuts dispatch IDs 0 through 8 (keys 1–9).
-enum { TOUCH_GROUP_COUNT = 9 };
+// Control groups 1..9 and 0 (IDs 0 through 9).
+enum { TOUCH_GROUP_COUNT = 10 };
 
 typedef struct {
     GlesRect rect;

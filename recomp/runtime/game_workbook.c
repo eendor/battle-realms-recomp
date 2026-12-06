@@ -6,6 +6,7 @@
 // pre-built caches can be bundled directly in the APK for fast FIRST boot on
 // any device, while still invalidating automatically if a user mods the game.
 #include "recomp_runtime.h"
+#include "recomp_diag.h"
 #include "recomp_profile.h"
 
 #include <errno.h>
@@ -15,7 +16,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+
+static uint64_t wb_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -321,10 +329,18 @@ static bool snapshot_load_or_run(unsigned slot, const char *cache_name, RecompFn
     const char *cache_dir = (rdir && rdir[0]) ? rdir : dir;
     bool have_fp = ensure_fingerprints(dir);
 
+    uint64_t t0 = wb_now_ms();
     if (have_fp) {
-        if (try_restore_cache(slot, cache_name, pop_bytes, cpu, cache_dir)) return true;
-        if (cache_dir != dir && try_restore_cache(slot, cache_name, pop_bytes, cpu, dir)) return true;
+        if (try_restore_cache(slot, cache_name, pop_bytes, cpu, cache_dir)) {
+            recomp_diag_record_cache(slot, true, wb_now_ms() - t0, "restored from runtimeDir");
+            return true;
+        }
+        if (cache_dir != dir && try_restore_cache(slot, cache_name, pop_bytes, cpu, dir)) {
+            recomp_diag_record_cache(slot, true, wb_now_ms() - t0, "restored from installDir");
+            return true;
+        }
     }
+    uint64_t miss_t0 = wb_now_ms();
 
     uint32_t main_base = 0, pre_main_end = 0;
     guest_heap_main_range(&main_base, &pre_main_end);
@@ -421,10 +437,14 @@ static bool snapshot_load_or_run(unsigned slot, const char *cache_name, RecompFn
                     (double)live_bytes / (1024.0 * 1024.0), live_blocks,
                     patches.count, data_patch_count, main_patch_count,
                     patches.bytes_len, foreign_ops);
+            recomp_diag_record_cache(slot, false, wb_now_ms() - miss_t0, "rebuilt & saved");
         } else {
             WB_LOGE("%s save failed: %s", cache_name, strerror(errno));
+            recomp_diag_record_cache(slot, false, wb_now_ms() - miss_t0, "rebuilt (save failed)");
             unlink(tmp_path);
         }
+    } else {
+        recomp_diag_record_cache(slot, false, wb_now_ms() - miss_t0, "rebuilt (open failed)");
     }
     patch_list_free(&patches);
     return true;

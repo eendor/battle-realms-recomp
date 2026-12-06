@@ -16,6 +16,8 @@ void gles_shutdown(void);
 void gles_set_window(ANativeWindow *window);
 void gles_display_size(uint32_t *width, uint32_t *height);
 bool gles_mobile_display_size(uint32_t *width, uint32_t *height);
+void gles_set_render_scale(int percent);
+int  gles_get_render_scale(void);
 void gles_latch_mobile_mode(void);
 void gles_set_insets(GlesRect insets);
 GlesRect gles_safe_rect(int width, int height);

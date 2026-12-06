@@ -1,6 +1,7 @@
 #include "d3d9_internal.h"
 #include "android_perfhint.h"
 #include "game_touch.h"
+#include "recomp_diag.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
@@ -113,7 +114,7 @@ static const char fragment_shader[] =
     "        vec3 fill = used ? vec3(.18, .11, .055) : vec3(.06, .047, .04);\n"
     "        bool border = edge.x > .403 || edge.y > .323;\n"
     "        rgb = mix(rgb, border ? trim : fill, used || border ? .93 : .78);\n"
-    "        if (digit(digits[slot + 1], local))\n"
+    "        if (digit(digits[(slot + 1) % 10], local))\n"
     "          rgb = used ? vec3(1.0, .86, .60) : vec3(.68, .60, .51);\n"
     "      }\n"
     "    }\n"
@@ -228,6 +229,11 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 
+    if (!dev->gpu_info_recorded) {
+        dev->gpu_info_recorded = true;
+        recomp_diag_set_gpu((const char *)glGetString(GL_RENDERER),
+                            (const char *)glGetString(GL_VERSION));
+    }
     GlesRect safe = gles_safe_rect(width, height);
     GlesRect to = fit_to_safe_area(safe, from.right - from.left, from.bottom - from.top);
     if (dst) {
@@ -262,8 +268,14 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     d3d_invalidate_gl_cache(dev);
     int64_t now_ns = present_now_ns();
     if (dev->last_present_ns > 0) {
-        recomp_perfhint_frame_done(now_ns - dev->last_present_ns);
+        int64_t dt_ns = now_ns - dev->last_present_ns;
+        recomp_perfhint_frame_done(dt_ns);
+        recomp_diag_record_frame(dt_ns, dev->frame_draws,
+                                 (int)surface->image->sub[0].width,
+                                 (int)surface->image->sub[0].height,
+                                 width, height, fps_limit, gles_get_render_scale());
     }
+    dev->frame_draws = 0;
     if (!gles_end_present(++dev->frame, width, height)) return D3D_OCCLUDED;
     pace_frame(dev, fps_limit);
     dev->last_present_ns = present_now_ns();

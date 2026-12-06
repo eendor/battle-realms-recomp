@@ -67,6 +67,7 @@ static int swap_interval = -1;
 static int offscreen_width, offscreen_height;
 static _Atomic uint64_t screen_size = (UINT64_C(1920) << 32) | 1080u;
 static _Atomic uint64_t mobile_mode;
+static _Atomic int render_scale_pct = 75;
 static _Atomic bool window_attached;
 static pthread_mutex_t layout_lock = PTHREAD_MUTEX_INITIALIZER;
 static GlesRect display_insets;
@@ -185,6 +186,37 @@ bool gles_get_gamma(uint16_t ramp[3][256]) {
     return adjusted;
 }
 
+void gles_set_render_scale(int percent) {
+    if (percent < 50) percent = 50;
+    if (percent > 100) percent = 100;
+    atomic_store_explicit(&render_scale_pct, percent, memory_order_relaxed);
+    LOGI("Render scale set to %d%%", percent);
+}
+
+int gles_get_render_scale(void) {
+    return atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
+}
+
+static void apply_render_scale(uint32_t *width, uint32_t *height) {
+    int pct = atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
+    uint32_t w = *width, h = *height;
+    if (pct < 100 && w > 0 && h > 0) {
+        w = (uint32_t)(((uint64_t)w * (uint64_t)pct + 50u) / 100u);
+        h = (uint32_t)(((uint64_t)h * (uint64_t)pct + 50u) / 100u);
+    }
+    uint32_t max = w > h ? w : h;
+    if (max > 4096) {
+        w = (uint32_t)((uint64_t)w * 4096u / max);
+        h = (uint32_t)((uint64_t)h * 4096u / max);
+    }
+    if (h < 600 && w * 600u <= 4096u * h) {
+        w = (w * 600u + h / 2u) / h;
+        h = 600;
+    }
+    *width = w & ~1u;
+    *height = h & ~1u;
+}
+
 bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
     uint64_t size = atomic_load(&mobile_mode);
     if (size) {
@@ -195,26 +227,19 @@ bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
     if (!atomic_load(&window_attached)) return false;
     size = atomic_load_explicit(&screen_size, memory_order_relaxed);
     GlesRect r = gles_safe_rect((int)(size >> 32), (int)(uint32_t)size);
-    *width = (uint32_t)(r.right - r.left);
-    *height = (uint32_t)(r.bottom - r.top);
+    uint32_t w = (uint32_t)(r.right - r.left);
+    uint32_t h = (uint32_t)(r.bottom - r.top);
+    apply_render_scale(&w, &h);
+    *width = w;
+    *height = h;
     return true;
 }
 
 void gles_latch_mobile_mode(void) {
     uint32_t width, height;
     if (!gles_mobile_display_size(&width, &height)) return;
-    // Stay within the advertised D3D9 texture limit on very large displays,
-    // or scale a small window up to the game's minimum mode, preserving aspect.
-    uint32_t max = width > height ? width : height;
-    if (max > 4096) {
-        width = (uint64_t)width * 4096u / max;
-        height = (uint64_t)height * 4096u / max;
-    }
-    if (height < 600 && width * 600u <= 4096u * height) {
-        width = (width * 600u + height / 2u) / height;
-        height = 600;
-    }
     atomic_store(&mobile_mode, ((uint64_t)width << 32) | height);
+    LOGI("Mobile render mode latched: %ux%u (scale=%d%%)", width, height, gles_get_render_scale());
 }
 
 void gles_display_size(uint32_t *width, uint32_t *height) {

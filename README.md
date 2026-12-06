@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v06-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v07-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -24,12 +24,12 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[Direct Download: BattleRealmsRecomp-v0.6-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.6-recomp/BattleRealmsRecomp-v0.6-launcher.apk)**
+- **[Direct Download: BattleRealmsRecomp-v0.7-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.7-recomp/BattleRealmsRecomp-v0.7-launcher.apk)**
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.6-launcher.apk` or open the APK on your phone). Updating
+BattleRealmsRecomp-v0.7-launcher.apk` or open the APK on your phone). Updating
 in-place—or choosing **"Keep app data"** on Android 10+ when uninstalling—keeps
 all your downloaded game data and saves with zero re-downloading. Future updates
 are also delivered automatically via the built-in in-app updater.
@@ -41,7 +41,18 @@ are also delivered automatically via the built-in in-app updater.
 > archive automatically so your phone never wastes double storage. Subsequent
 > launches boot straight into *Battle Realms* in seconds.
 
-## What's new in v0.6-recomp
+## What's new in v0.7-recomp
+
+- **Smart Control Groups (`1`–`9`, `0`) restored & upgraded (native GLES bar, zero Android View overlay):**
+  - Tap an empty slot with units selected to assign (`C1`–`C0`).
+  - Tap an occupied slot while other units are selected to **add** them to the group.
+  - Tap an occupied slot to select (double-tap to center camera).
+  - **Hold** an unselected occupied slot to remove/clear the control group.
+- **Chained Building Rally Points:** Selecting a training building (e.g., Hut / Dojo) and tapping another friendly building now sets a rally point directly onto it (double-tap the second building to select it), restoring Battle Realms's chained unit production workflow.
+- **Render Scale (`55% / 65% / 75% / 85% / 100%`, default `75%`):** Cuts GPU fragment load by ~2× on 1080p Mali/Adreno phones while preserving full ultrawide aspect ratio — dramatically smoother panning and chaotic battles.
+- **Live FPS & Cache Diagnostics (`Share Diagnostics`):** Tracks avg FPS, worst frame time, stutter counts, draw calls/frame, `workbook.cache` / `scriptcmd.cache` HIT/MISS timings, and stop/crash details with 1-tap Share / Copy and pre-filled GitHub Issue reporting.
+
+## Earlier highlights (v0.6-recomp)
 
 - **Chaotic-battle anti-stutter pass:**
   - **Mali-safe dynamic buffer uploads:** Uses exact-size `glBufferData(..., GL_STREAM_DRAW)` for `DrawPrimitiveUP` and `glBufferSubData` + `D3DLOCK_DISCARD` orphaning for dynamic VBs/IBs (avoids Mali per-unmap `glMapBufferRange` DMA-BUF stalls), plus a reusable texture decode scratch buffer.

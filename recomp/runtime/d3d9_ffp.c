@@ -1112,6 +1112,7 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
     }
 #undef AUDIT
     d3d_surface_changed(target);
+    ++dev->frame_draws;
     return S_OK;
 }
 

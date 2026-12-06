@@ -759,10 +759,7 @@ bool d3d_bind_buffer(D3dBuffer *buffer) {
     bool dynamic = (buffer->usage & D3D_USAGE_DYNAMIC) != 0;
     if (initial) glGenBuffers(1, &buffer->name);
     glBindBuffer(target, buffer->name);
-    bool full_dynamic = dynamic && !buffer->nooverwrite &&
-                        buffer->dirty_begin == 0 && buffer->dirty_end >= buffer->length;
-    bool orphaned = false;
-    if (initial || buffer->discard || full_dynamic) {
+    if (initial || buffer->discard) {
         glBufferData(target, buffer->length, NULL, dynamic ? GL_STREAM_DRAW : GL_STATIC_DRAW);
         if (initial && glGetError() != GL_NO_ERROR) {
             glDeleteBuffers(1, &buffer->name);
@@ -770,24 +767,10 @@ bool d3d_bind_buffer(D3dBuffer *buffer) {
             return false;
         }
         buffer->discard = false;
-        orphaned = true;
     }
     if (buffer->dirty_end > buffer->dirty_begin) {
-        uint32_t dirty_len = buffer->dirty_end - buffer->dirty_begin;
-        const void *src = guest_ptr(buffer->data + buffer->dirty_begin);
-        if (orphaned || buffer->nooverwrite) {
-            void *mapped = glMapBufferRange(target, (GLintptr)buffer->dirty_begin,
-                                            (GLsizeiptr)dirty_len,
-                                            GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-            if (mapped) {
-                memcpy(mapped, src, dirty_len);
-                glUnmapBuffer(target);
-            } else {
-                glBufferSubData(target, buffer->dirty_begin, dirty_len, src);
-            }
-        } else {
-            glBufferSubData(target, buffer->dirty_begin, dirty_len, src);
-        }
+        glBufferSubData(target, buffer->dirty_begin, buffer->dirty_end - buffer->dirty_begin,
+                        guest_ptr(buffer->data + buffer->dirty_begin));
         buffer->dirty_begin = buffer->dirty_end = 0;
         buffer->nooverwrite = false;
     }

@@ -38,15 +38,12 @@ static void pace_frame(D3dDevice *dev, int fps) {
     }
     int64_t target = dev->pace_deadline_ns;
     int64_t remaining = target - now;
-    if (remaining > 1500000LL) {
-        int64_t wake = target - 1200000LL;
+    if (remaining > 1000000LL) {
+        // Sleep without busy-spinning to save CPU/thermal budget on mobile SoCs.
+        int64_t wake = target - 500000LL;
         struct timespec ts = { .tv_sec = wake / 1000000000LL, .tv_nsec = wake % 1000000000LL };
         clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
-    }
-    while ((now = present_now_ns()) < target) {
-#if defined(__aarch64__)
-        __asm__ volatile("yield");
-#endif
+        now = present_now_ns();
     }
     dev->pace_deadline_ns = (now - target < period_ns) ? (target + period_ns) : (now + period_ns);
 }
@@ -227,7 +224,7 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
     int width, height;
     int fps_limit = atomic_load_explicit(&g_fps_limit, memory_order_relaxed);
-    int swap_iv = (fps_limit > 0 || p->interval == 0x80000000u) ? 0 : 1;
+    int swap_iv = (p->interval == 0x80000000u) ? 0 : 1;
     if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 

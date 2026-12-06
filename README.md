@@ -13,6 +13,10 @@ DLLs from x86 to C, then builds them for ARM64 Android. It runs the original
 game logic. The host runtime provides Win32, COM, Direct3D 9, DirectSound and
 ACM. Direct3D 9 is translated to OpenGL ES 3.
 
+**Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
+(`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
+> **Note on Steam updates:** Newer Steam builds updated to **DirectX 11** are **not** compatible with this DirectX 9 static recompilation.
+
 **No copyrighted game files are included in this source repository or in the
 Launcher APK.** IDA databases, generated C, compiled game binaries, pre-built
 workbook caches and game data archives are built or staged locally under
@@ -40,8 +44,8 @@ are also delivered automatically via the built-in in-app updater.
 ## What's new in v0.6-recomp
 
 - **Chaotic-battle anti-stutter pass:**
-  - **Zero-stall dynamic vertex/index buffer uploads** (`D3DLOCK_NOOVERWRITE` + `glMapBufferRange` unsynchronized streaming + proper buffer orphaning) and reusable texture decode scratch buffer (eliminates Mali/Adreno pipeline stalls during heavy particles, fire, arrows, and minimap updates).
-  - **Persistent GLES 3.0 program binary shader cache (`shader.cache`):** Saves compiled FFP GLSL binaries via `glGetProgramBinary` and preloads them via `glProgramBinary`, eliminating repeat mid-battle shader compilation hitches.
+  - **Mali-safe dynamic buffer uploads:** Uses exact-size `glBufferData(..., GL_STREAM_DRAW)` for `DrawPrimitiveUP` and `glBufferSubData` + `D3DLOCK_DISCARD` orphaning for dynamic VBs/IBs (avoids Mali per-unmap `glMapBufferRange` DMA-BUF stalls), plus a reusable texture decode scratch buffer.
+  - **Native OS shader caching:** Relies on Android's asynchronous `EGL_ANDROID_blob_cache` with zero synchronous render-thread disk I/O.
   - **Per-program uniform dirty tracking:** Epoch-tracked uniform uploads + cached CPU `normal_mat3`, `eye`, and compacted light arrays cut ~18 redundant `glUniform*` calls per unit draw down to 2.
   - **Faster lock-light DirectSound mixer:** O(1) silent/out-of-range 3D voice skip, specialized 16-bit PCM inner loop (~5× faster mix, much shorter `audio_lock` hold time), and triple-buffered OpenSL ES output.
 - **Smooth frame pacer & selectable FPS limit (`Auto / 30 / 60 / 90 / 120`):** Hybrid `clock_nanosleep` + yield-spin pacer with dynamic ADPF target updates and a subtle loading-screen **"FPS Limit"** picker (eliminates VSync 60↔30 judder and reduces thermal throttling).

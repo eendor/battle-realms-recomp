@@ -61,25 +61,27 @@ hard. These exact fixes made big chaotic RTS battles dramatically smoother:
   `cached_eye`, `cached_lights`), and store last-uploaded epochs per `Program`.
   Per-unit draws then upload only `u_world` + `u_normal_mat`.
 
-### 5. Zero-Stall Streaming Buffers (`glMapBufferRange`)
-- **Problem:** `glBufferData` / `glBufferSubData` on a buffer still referenced
-  by an in-flight draw stalls Mali/Adreno or forces full buffer ghost copies.
+### 5. Mali-Safe Dynamic Buffer Uploads (Avoid `glMapBufferRange` Per Draw!)
+- **Trap we hit on Mali-G76:** Calling `glMapBufferRange()` + `glUnmapBuffer()`
+  repeatedly for small/medium per-draw uploads causes kernel DMA-BUF cache
+  maintenance + page-table unmaps on every call, tanking FPS on Arm Mali GPUs.
 - **Fix:**
-  - `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`: stream into persistent 4 MiB
-    VB / 1 MiB IB ring buffers via `glMapBufferRange(..., GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT)`, orphaning with `glBufferData(NULL)` only on wrap.
-  - Dynamic `IDirect3DVertexBuffer9` / `IndexBuffer9`: honor `D3DLOCK_NOOVERWRITE`
-    with unsynchronized `glMapBufferRange`, and orphan on `D3DLOCK_DISCARD` or
-    full-buffer dynamic writes.
+  - `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`: use exact-size
+    `glBufferData(target, bytes, data, GL_STREAM_DRAW)` so Mali allocates a
+    fresh slice from its internal transient arena in O(1) with zero `mmap` /
+    cache-flush syscalls and zero ghost copies.
+  - Dynamic `IDirect3DVertexBuffer9` / `IndexBuffer9`: orphan with
+    `glBufferData(NULL)` on `D3DLOCK_DISCARD` and upload via `glBufferSubData`.
   - Reuse a single scratch RGBA decode buffer in `d3d_upload_image` instead of
     `malloc`/`free` every dynamic texture update (minimap / fog-of-war).
 
-### 6. Persistent GLES 3.0 Program Binary Cache (`shader.cache`)
-- **Problem:** First time a new FFP effect combo appears in battle (fire,
-  spells, alpha-test particles), `glCompileShader` + `glLinkProgram` causes a
-  20–150 ms mid-fight hitch.
-- **Fix:** Set `GL_PROGRAM_BINARY_RETRIEVABLE_HINT`, save compiled binaries
-  keyed by `(GL_RENDERER, GL_VERSION, ProgramKey)` via `glGetProgramBinary`, and
-  preload them at startup with `glProgramBinary`.
+### 6. Trust Android's Native Async Shader Blob Cache
+- **Trap we hit on Mali-G76:** Enabling `GL_PROGRAM_BINARY_RETRIEVABLE_HINT`
+  and calling `glGetProgramBinary()` + `fwrite()` synchronously on the render
+  thread mid-fight causes extra hitches and fights Android's built-in
+  asynchronous `EGL_ANDROID_blob_cache` (which already caches compiled shaders
+  in `code_cache/` automatically). Keep shader linking clean and let the OS
+  blob cache persist binaries asynchronously.
 
 ### 7. Full GL State Shadowing
 - Cache active `glUseProgram`, bound texture per unit, sampler parameter keys,

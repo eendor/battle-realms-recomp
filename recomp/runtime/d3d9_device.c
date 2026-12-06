@@ -226,6 +226,7 @@ static uint32_t reset_device(D3dDevice *dev, uint32_t address, bool reset_state)
     if (reset_state) default_state(dev);
     else {
         dev->state.viewport = (D3dViewport){ 0, 0, p.width, p.height, 0, 1 };
+        ++dev->ep_viewport;
         dev->state.scissor = (D3dRect){ 0, 0, p.width, p.height };
     }
     memcpy(guest_ptr(address), &p, sizeof(p));
@@ -453,6 +454,7 @@ D3D_METHOD(Device, SetRenderTarget) {
     d3d_replace_ref(&dev->target, ARG32(2));
     D3dLevel *level = d3d_subresource(s->image, s->face, s->level);
     dev->state.viewport = (D3dViewport){ 0, 0, level->width, level->height, 0, 1 };
+    ++dev->ep_viewport;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetRenderTarget) {

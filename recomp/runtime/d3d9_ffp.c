@@ -37,12 +37,7 @@ typedef struct Program {
     uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;
 } Program;
 
-struct D3dPrograms {
-    Program *buckets[128];
-    bool disk_loaded;
-    bool disk_valid;
-    char cache_path[512];
-};
+struct D3dPrograms { Program *buckets[128]; };
 
 typedef struct {
     char text[32768];
@@ -394,7 +389,6 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     GLuint program = 0;
     if (vs && ps) {
         program = glCreateProgram();
-        glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         glAttachShader(program, vs);
         glAttachShader(program, ps);
         glLinkProgram(program);
@@ -413,26 +407,6 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     return program;
 }
 
-const char *win32_get_install_dir(void);
-const char *win32_get_runtime_dir(void);
-
-#define SHADER_CACHE_MAGIC   0x3143485352425242ull // "BRBRSHC1"
-#define SHADER_CACHE_VERSION 1u
-
-typedef struct {
-    uint64_t magic;
-    uint32_t version;
-    uint32_t key_size;
-    char renderer[128];
-    char gl_version[128];
-} ShaderCacheHeader;
-
-typedef struct {
-    ProgramKey key;
-    GLenum format;
-    uint32_t binary_size;
-} ShaderCacheEntry;
-
 static uint32_t hash_key(const ProgramKey *k) {
     uint32_t hash = 2166136261u;
     const uint8_t *bytes = (const uint8_t *)k;
@@ -440,137 +414,9 @@ static uint32_t hash_key(const ProgramKey *k) {
     return hash;
 }
 
-static void init_program_locations(D3dDevice *dev, Program *p, const ProgramKey *k) {
-    glUseProgram(p->handle);
-    dev->gl_program = p->handle;
-#define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
-    LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
-    LOCATION(normal_mat, "u_normal_mat"); LOCATION(eye, "u_eye"); LOCATION(light_count, "u_light_count");
-    LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
-    LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
-    LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
-    LOCATION(fog, "u_fog"); LOCATION(fog_color, "u_fog_color"); LOCATION(factor, "u_factor");
-    LOCATION(constants, "u_const[0]"); LOCATION(borders, "u_borders[0]");
-    LOCATION(bias, "u_bias[0]"); LOCATION(alpha_ref, "u_alpha_ref");
-#undef LOCATION
-    for (unsigned i = 0; i < k->stages; ++i) {
-        char name[16];
-        snprintf(name, sizeof(name), "u_tex%u", i);
-        glUniform1i(glGetUniformLocation(p->handle, name), i);
-    }
-}
-
-static void fill_cache_header(ShaderCacheHeader *h) {
-    memset(h, 0, sizeof(*h));
-    h->magic = SHADER_CACHE_MAGIC;
-    h->version = SHADER_CACHE_VERSION;
-    h->key_size = (uint32_t)sizeof(ProgramKey);
-    const char *r = (const char *)glGetString(GL_RENDERER);
-    const char *v = (const char *)glGetString(GL_VERSION);
-    if (r) snprintf(h->renderer, sizeof(h->renderer), "%s", r);
-    if (v) snprintf(h->gl_version, sizeof(h->gl_version), "%s", v);
-}
-
-static void shader_cache_load(D3dDevice *dev) {
-    D3dPrograms *progs = dev->programs;
-    progs->disk_loaded = true;
-    GLint num_formats = 0;
-    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &num_formats);
-    if (num_formats <= 0) return;
-
-    const char *dir = win32_get_runtime_dir();
-    if (!dir || !dir[0]) dir = win32_get_install_dir();
-    if (!dir || !dir[0]) return;
-    snprintf(progs->cache_path, sizeof(progs->cache_path), "%s/shader.cache", dir);
-
-    ShaderCacheHeader expected;
-    fill_cache_header(&expected);
-
-    FILE *f = fopen(progs->cache_path, "rb");
-    if (!f) {
-        FILE *w = fopen(progs->cache_path, "wb");
-        if (w) {
-            fwrite(&expected, sizeof(expected), 1, w);
-            fclose(w);
-            progs->disk_valid = true;
-        }
-        return;
-    }
-    ShaderCacheHeader hdr;
-    if (fread(&hdr, sizeof(hdr), 1, f) != 1 || memcmp(&hdr, &expected, sizeof(hdr)) != 0) {
-        fclose(f);
-        FILE *w = fopen(progs->cache_path, "wb");
-        if (w) {
-            fwrite(&expected, sizeof(expected), 1, w);
-            fclose(w);
-            progs->disk_valid = true;
-        }
-        return;
-    }
-
-    unsigned loaded = 0;
-    ShaderCacheEntry entry;
-    while (fread(&entry, sizeof(entry), 1, f) == 1) {
-        if (entry.binary_size == 0 || entry.binary_size > 4 * 1024 * 1024) break;
-        void *bin = malloc(entry.binary_size);
-        if (!bin) break;
-        if (fread(bin, 1, entry.binary_size, f) != entry.binary_size) {
-            free(bin);
-            break;
-        }
-        GLuint prog = glCreateProgram();
-        glProgramBinary(prog, entry.format, bin, (GLsizei)entry.binary_size);
-        free(bin);
-        GLint ok = 0;
-        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
-        if (!ok) {
-            glDeleteProgram(prog);
-            continue;
-        }
-        Program *p = calloc(1, sizeof(*p));
-        if (!p) { glDeleteProgram(prog); break; }
-        p->handle = prog;
-        memcpy(&p->key, &entry.key, sizeof(entry.key));
-        init_program_locations(dev, p, &entry.key);
-        Program **head = &progs->buckets[hash_key(&entry.key) % ARRAY_COUNT(progs->buckets)];
-        p->next = *head;
-        *head = p;
-        ++loaded;
-    }
-    fclose(f);
-    progs->disk_valid = true;
-    if (loaded > 0) {
-        recomp_android_log(ANDROID_LOG_INFO, "recomp",
-                           "Shader cache: preloaded %u GLES3 program binaries", loaded);
-    }
-}
-
-static void shader_cache_append(D3dPrograms *progs, const ProgramKey *k, GLuint handle) {
-    if (!progs->disk_valid || !progs->cache_path[0] || !handle) return;
-    GLint bin_len = 0;
-    glGetProgramiv(handle, GL_PROGRAM_BINARY_LENGTH, &bin_len);
-    if (bin_len <= 0 || bin_len > 4 * 1024 * 1024) return;
-    void *bin = malloc((size_t)bin_len);
-    if (!bin) return;
-    GLsizei written = 0;
-    GLenum format = 0;
-    glGetProgramBinary(handle, bin_len, &written, &format, bin);
-    if (written > 0 && written <= bin_len) {
-        FILE *f = fopen(progs->cache_path, "ab");
-        if (f) {
-            ShaderCacheEntry entry = { .key = *k, .format = format, .binary_size = (uint32_t)written };
-            fwrite(&entry, sizeof(entry), 1, f);
-            fwrite(bin, 1, (size_t)written, f);
-            fclose(f);
-        }
-    }
-    free(bin);
-}
-
 static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
     if (!dev->programs) return NULL;
-    if (!dev->programs->disk_loaded) shader_cache_load(dev);
     uint32_t hash = hash_key(k);
     Program **head = &dev->programs->buckets[hash % ARRAY_COUNT(dev->programs->buckets)];
     for (Program *p = *head; p; p = p->next)
@@ -583,8 +429,23 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     if (!p) return NULL;
     p->handle = d3d_link_program(vs.text, fs.text);
     if (p->handle) {
-        init_program_locations(dev, p, k);
-        shader_cache_append(dev->programs, k, p->handle);
+        glUseProgram(p->handle);
+        dev->gl_program = p->handle;
+#define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
+        LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
+        LOCATION(normal_mat, "u_normal_mat"); LOCATION(eye, "u_eye"); LOCATION(light_count, "u_light_count");
+        LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
+        LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
+        LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
+        LOCATION(fog, "u_fog"); LOCATION(fog_color, "u_fog_color"); LOCATION(factor, "u_factor");
+        LOCATION(constants, "u_const[0]"); LOCATION(borders, "u_borders[0]");
+        LOCATION(bias, "u_bias[0]"); LOCATION(alpha_ref, "u_alpha_ref");
+#undef LOCATION
+        for (unsigned i = 0; i < k->stages; ++i) {
+            char name[16];
+            snprintf(name, sizeof(name), "u_tex%u", i);
+            glUniform1i(glGetUniformLocation(p->handle, name), i);
+        }
     }
     memcpy(&p->key, k, sizeof(*k));
     p->next = *head;
@@ -927,35 +788,16 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
 
 enum { UP_VB_RING = 4 * 1024 * 1024, UP_IB_RING = 1 * 1024 * 1024 };
 
+// Upload DrawPrimitiveUP / DrawIndexedPrimitiveUP data via glBufferData(GL_STREAM_DRAW).
+// On Arm Mali GPUs, repeated glMapBufferRange/glUnmapBuffer triggers kernel DMA-BUF
+// cache maintenance per call; exact-size glBufferData(GL_STREAM_DRAW) lets the driver
+// orphan from its transient arena in O(1) with zero syscalls or ghost copies.
 static size_t stream_up_buffer(GLenum target, GLuint buf, size_t *cap, size_t *off,
                                size_t ring_cap, const void *data, size_t bytes) {
+    (void)cap; (void)off; (void)ring_cap;
     glBindBuffer(target, buf);
-    if (bytes > ring_cap) {
-        glBufferData(target, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
-        *cap = 0;
-        *off = 0;
-        return 0;
-    }
-    if (*cap < ring_cap) {
-        glBufferData(target, (GLsizeiptr)ring_cap, NULL, GL_STREAM_DRAW);
-        *cap = ring_cap;
-        *off = 0;
-    }
-    if (*off + bytes > *cap) {
-        glBufferData(target, (GLsizeiptr)*cap, NULL, GL_STREAM_DRAW);
-        *off = 0;
-    }
-    size_t base = *off;
-    void *mapped = glMapBufferRange(target, (GLintptr)base, (GLsizeiptr)bytes,
-                                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
-    if (mapped) {
-        memcpy(mapped, data, bytes);
-        glUnmapBuffer(target);
-    } else {
-        glBufferSubData(target, (GLintptr)base, (GLsizeiptr)bytes, data);
-    }
-    *off = (base + bytes + 15u) & ~(size_t)15u;
-    return base;
+    glBufferData(target, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
+    return 0;
 }
 
 static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,

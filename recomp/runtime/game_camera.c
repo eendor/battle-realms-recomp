@@ -30,14 +30,6 @@ static struct {
     bool applied;
 } level;
 
-static bool height_sample(CameraRange *range, uint32_t addr) {
-    float z = recomp_read_f32(addr);
-    if (!isfinite(z)) return false;
-    range->lo = fminf(range->lo, z);
-    range->hi = fmaxf(range->hi, z);
-    return true;
-}
-
 void recomp_camera_level(void) {
     level.terrain = 0;
     level.applied = false;
@@ -52,32 +44,13 @@ void recomp_camera_level(void) {
     if (!vx || nx < 3 || nx > 257 || ny < 3 || ny > 257 ||
         width != 2 * (nx - 1) || height != 2 * (ny - 1)) return;
 
-    // 0x50E962 uses a 0x48-byte vertex and reads its Z from +0x2c.
-    // Only the map perimeter matters for a ray entering/leaving its mesh.
-    CameraRange edge = { FLT_MAX, -FLT_MAX };
-    for (uint32_t x = 0; x < nx; ++x) {
-        if (!height_sample(&edge, vx + 0x48 * x + 0x2c) ||
-            !height_sample(&edge, vx + 0x48 * ((ny - 1) * nx + x) + 0x2c))
-            return;
-    }
-    for (uint32_t y = 1; y + 1 < ny; ++y) {
-        if (!height_sample(&edge, vx + 0x48 * (y * nx) + 0x2c) ||
-            !height_sample(&edge, vx + 0x48 * (y * nx + nx - 1) + 0x2c))
-            return;
-    }
-
-    // 0x513BEF interpolates the target's height from this coarser grid.
-    // Using its extrema keeps the bound stable when panning over slopes,
-    // without iterating the guest height sampler or touching its registers.
-    uint32_t gx = recomp_read32(CameraGridWidth), gy = recomp_read32(CameraGridHeight);
-    if (gx < 2 || gx > nx || gy < 2 || gy > ny) return;
-    CameraRange focus = { FLT_MAX, -FLT_MAX };
-    for (uint32_t i = 0; i < gx * gy; ++i)
-        if (!height_sample(&focus, grid + 4 * i)) return;
-
+    // Intersect corner rays against the target's local terrain plane (z = 0)
+    // rather than global map-wide height extrema, which otherwise inflate the
+    // clamp margin by 2-3x on hilly maps and lock out spawns near map edges
+    // even when zoomed in.
     level.width = (float)width;
     level.height = (float)height;
-    level.relief = (CameraRange){ edge.lo - focus.hi, edge.hi - focus.lo };
+    level.relief = (CameraRange){ 0.0f, 0.0f };
     level.terrain = terrain;
 }
 

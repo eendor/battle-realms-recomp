@@ -38,6 +38,9 @@ typedef struct {
 static uint16_t rd16(const uint8_t *p) { uint16_t v; memcpy(&v, p, 2); return v; }
 static uint32_t rd32(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
+static char g_pe_last_error[384];
+const char *recomp_pe_last_error(void) { return g_pe_last_error; }
+
 // ---------------------------------------------------------------------------
 // Address space
 // ---------------------------------------------------------------------------
@@ -386,30 +389,46 @@ static uint32_t crc32_of(const uint8_t *data, size_t size) {
 // anything else is refused, because lifted code must run against its own data.
 static int map_image(const char *path, uint32_t load_base, const GuestModuleInfo *expect,
                      PeInfo *info, uint32_t *base_out) {
+    g_pe_last_error[0] = '\0';
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
-        fprintf(stderr, "recomp: cannot open %s: %s\n", path, strerror(errno));
+        snprintf(g_pe_last_error, sizeof(g_pe_last_error),
+                 "cannot open %s: %s", path, strerror(errno));
+        fprintf(stderr, "recomp: %s\n", g_pe_last_error);
         return -1;
     }
     struct stat st;
-    if (fstat(fd, &st) != 0) { close(fd); return -1; }
+    if (fstat(fd, &st) != 0) {
+        snprintf(g_pe_last_error, sizeof(g_pe_last_error),
+                 "cannot stat %s: %s", path, strerror(errno));
+        close(fd);
+        return -1;
+    }
     uint8_t *file = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
     close(fd);
     if (file == MAP_FAILED) {
-        fprintf(stderr, "recomp: cannot map %s: %s\n", path, strerror(errno));
+        snprintf(g_pe_last_error, sizeof(g_pe_last_error),
+                 "cannot map %s: %s", path, strerror(errno));
+        fprintf(stderr, "recomp: %s\n", g_pe_last_error);
         return -1;
     }
     int result = -1;
     if (expect) {
         uint32_t crc = crc32_of(file, (size_t)st.st_size);
         if ((uint64_t)st.st_size != expect->file_size || crc != expect->crc32) {
-            fprintf(stderr, "recomp: %s is not the %s this build was recompiled from "
-                    "(size %lld crc %08x, expected size %u crc %08x)\n", path, expect->name,
-                    (long long)st.st_size, crc, expect->file_size, expect->crc32);
+            snprintf(g_pe_last_error, sizeof(g_pe_last_error),
+                     "%s version mismatch (got %lld bytes, CRC %08x; requires Battle Realms: Zen Edition 1.60.1 32-bit DX9: %u bytes, CRC %08x)",
+                     expect->name, (long long)st.st_size, crc, expect->file_size, expect->crc32);
+            fprintf(stderr, "recomp: %s (%s)\n", g_pe_last_error, path);
             goto done;
         }
     }
-    if (parse_headers(file, (size_t)st.st_size, info) != 0) goto done;
+    if (parse_headers(file, (size_t)st.st_size, info) != 0) {
+        snprintf(g_pe_last_error, sizeof(g_pe_last_error),
+                 "%s is not a valid 32-bit PE32 executable (64-bit / DX11 builds are not supported)",
+                 path);
+        goto done;
+    }
     if (!load_base) load_base = info->image_base;
     if (expect && (info->image_base != expect->file_base ||
                    info->size_of_image != expect->size_of_image)) goto done;

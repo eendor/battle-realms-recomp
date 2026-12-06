@@ -105,6 +105,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static final int KEY_BACKSPACE = 2;
     private static final int KEY_DELETE = 3;
     private static final int KEY_ENTER = 4;
+    private static final int KEY_GROUP_TAP = 5;
+    private static final int KEY_GROUP_HOLD = 6;
+    private static final int KEY_HOTKEY = 7;
 
     private static native void nativeSetSurface(Surface surface);
     private static native void nativeSetActive(boolean active);
@@ -118,6 +121,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
     private static native void nativeSetRenderScale(int percent);
+    private static native void nativeSetGlesBar(boolean enabled);
+    private static native void nativeSetOrderMods(int mods);
+    private static native int nativeGetHudState();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
@@ -128,7 +134,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private FrameLayout launcherHub;
     private TextView hubInfo;
     private TextView hubDiagSummary;
-    private Button scaleButton;
+    private Button hubPlayButton;
+    private Button hubFolderButton;
+    private ShortcutHudOverlay hudOverlay;
+    private boolean pendingOpenFolderBrowser;
     private FrameLayout downloader;
     private TextView dlTitle;
     private TextView dlStatus;
@@ -162,6 +171,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                     System.exit(0);
                     return;
                 }
+                if (hudOverlay != null) hudOverlay.updateState(0);
                 hideSoftKeyboard();
                 loading.setVisibility(View.GONE);
                 if (launcherHub != null) launcherHub.setVisibility(View.GONE);
@@ -172,16 +182,23 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
+                if (launcherHub != null) launcherHub.setVisibility(View.GONE);
                 if (!updateActive) {
                     downloader.setVisibility(View.GONE);
                     syncSoftKeyboard();
                 }
-            } else if (readyToBoot && filesReady) {
-                String target = firstBoot
-                    ? "Loading Battle Realms…\nFirst launch may take a moment"
-                    : "Loading Battle Realms…";
-                if (!target.equals(loadingLabel.getText().toString())) {
-                    loadingLabel.setText(target);
+                if (hudOverlay != null) {
+                    hudOverlay.updateState(updateActive ? 0 : nativeGetHudState());
+                }
+            } else {
+                if (hudOverlay != null) hudOverlay.updateState(0);
+                if (readyToBoot && filesReady) {
+                    String target = firstBoot
+                        ? "Loading Battle Realms…\nFirst launch may take a moment"
+                        : "Loading Battle Realms…";
+                    if (!target.equals(loadingLabel.getText().toString())) {
+                        loadingLabel.setText(target);
+                    }
                 }
             }
             status.postDelayed(this, 100);
@@ -211,7 +228,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
+        hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
+            @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
+            @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
+            @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
+            @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
+        });
         addLoadingScreen(root);
+        addLauncherHubScreen(root);
         addDownloaderScreen(root);
 
         output = new TextView(this);
@@ -238,52 +262,125 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         checkForAppUpdateAsync();
     }
 
-    private static final int[] SCALE_OPTIONS = {55, 65, 75, 85, 100};
-    private static final String[] SCALE_LABELS = {
-        "55% (Fastest / Big Battles)",
-        "65% (Smooth)",
-        "75% (Balanced — Recommended)",
-        "85% (Sharp)",
-        "100% (Native Resolution)"
-    };
     private static final String PREFS_SETTINGS = "recomp-settings";
-    private static final String PREF_FPS_LIMIT = "fps_limit";
-    private static final String PREF_RENDER_SCALE = "render_scale";
+    private static final String PREF_LOCAL_DIR = "local_game_dir";
 
-    private int getSavedRenderScale() {
-        int extra = getIntent().getIntExtra("render_scale", -1);
-        if (extra >= 50 && extra <= 100) {
-            getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-                .edit().putInt(PREF_RENDER_SCALE, extra).apply();
-            return extra;
+    private File getSavedLocalDir() {
+        String p = getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getString(PREF_LOCAL_DIR, "");
+        if (p == null || p.trim().isEmpty()) return null;
+        return new File(p.trim());
+    }
+
+    private void setSavedLocalDir(File dir) {
+        getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
+            .edit().putString(PREF_LOCAL_DIR, dir != null ? dir.getAbsolutePath() : "").apply();
+    }
+
+    private File resolveReadyGameDir() {
+        File local = getSavedLocalDir();
+        if (local != null && LocalFolderBrowser.isValidFolderQuick(local)) {
+            return local;
         }
-        return getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getInt(PREF_RENDER_SCALE, 75);
+        File priv = new File(getFilesDir(), "game");
+        if (validateGameDir(priv) == null) return priv;
+        return null;
     }
 
     private void applySavedSettings() {
         int fps = getIntent().getIntExtra("fps_limit", 0);
         nativeSetFpsLimit(fps);
         nativeSetRenderScale(100);
+        nativeSetGlesBar(false);
     }
 
-    private void showRenderScalePicker() {
-        int current = getSavedRenderScale();
-        int checked = 2;
-        for (int i = 0; i < SCALE_OPTIONS.length; ++i) {
-            if (SCALE_OPTIONS[i] == current) { checked = i; break; }
+    private void openLocalFolderPicker() {
+        File saved = getSavedLocalDir();
+        File priv = new File(getFilesDir(), "game");
+        boolean hasAutoData = validateGameDir(priv) == null;
+        if (saved != null && hasAutoData) {
+            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Game Data Source")
+                .setItems(new String[] {
+                    "Browse for Another Local Folder",
+                    "Switch Back to Auto-Downloaded Data"
+                }, (d, which) -> {
+                    if (which == 0) {
+                        launchFolderBrowserNow(saved);
+                    } else {
+                        setSavedLocalDir(null);
+                        refreshHubSummary();
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+            return;
         }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Render Scale")
-            .setSingleChoiceItems(SCALE_LABELS, checked, (d, which) -> {
-                int pct = SCALE_OPTIONS[which];
-                getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-                    .edit().putInt(PREF_RENDER_SCALE, pct).apply();
-                nativeSetRenderScale(pct);
-                if (scaleButton != null) scaleButton.setText("Render Scale: " + pct + "% ▾");
-                d.dismiss();
-            })
-            .setNegativeButton("Close", null)
-            .show();
+        launchFolderBrowserNow(saved);
+    }
+
+    private void launchFolderBrowserNow(File startDir) {
+        if (!LocalFolderBrowser.hasStoragePermission(this)) {
+            pendingOpenFolderBrowser = true;
+        }
+        LocalFolderBrowser.open(this, startDir, !getConfiguredMirrors().isEmpty(),
+            new LocalFolderBrowser.Callback() {
+                @Override
+                public void onFolderSelected(File dir) {
+                    setSavedLocalDir(dir);
+                    refreshHubSummary();
+                }
+
+                @Override
+                public void onRequestDownloadFallback() {
+                    setSavedLocalDir(null);
+                    startDataDownloadFromHub();
+                }
+            });
+    }
+
+    private void startDataDownloadFromHub() {
+        readyToBoot = false;
+        loading.setVisibility(View.GONE);
+        launcherHub.setVisibility(View.GONE);
+        downloader.setVisibility(View.VISIBLE);
+        List<String> mirrors = getConfiguredMirrors();
+        if (!mirrors.isEmpty()) {
+            startDownload(mirrors);
+        } else {
+            dlTitle.setText("Game Data Download Unavailable");
+            dlStatus.setText("No download mirror is configured in this build.");
+            dlDetail.setText("Use Local Folder to load your Battle Realms: Zen Edition 1.60.1 (DX9) files.");
+            dlProgress.setIndeterminate(false);
+            dlProgress.setProgress(0);
+            retryButton.setVisibility(View.GONE);
+        }
+    }
+
+    private void onPlayClicked() {
+        if (bundledApk) {
+            launchFromHub();
+            return;
+        }
+        File ready = resolveReadyGameDir();
+        if (ready != null) {
+            String err = LocalFolderBrowser.validateFolder(ready);
+            if (err != null && ready.equals(getSavedLocalDir())) {
+                new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                    .setTitle("Local Folder Error")
+                    .setMessage(err)
+                    .setPositiveButton("Pick Folder", (d, w) -> launchFolderBrowserNow(ready.getParentFile()))
+                    .setNeutralButton("Auto-Download 1.60.1", (d, w) -> {
+                        setSavedLocalDir(null);
+                        startDataDownloadFromHub();
+                    })
+                    .setNegativeButton("Close", null)
+                    .show();
+                return;
+            }
+            launchFromHub();
+            return;
+        }
+        startDataDownloadFromHub();
     }
 
     private void launchFromHub() {
@@ -307,25 +404,43 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (hubInfo != null) {
             hubInfo.setText("Battle Realms: Zen Edition 1.60.1 (DX9) · v" + currentVersionName());
         }
-        if (scaleButton != null) {
-            scaleButton.setText("Render Scale: " + getSavedRenderScale() + "% ▾");
+        File local = getSavedLocalDir();
+        boolean localOk = local != null && LocalFolderBrowser.isValidFolderQuick(local);
+        File priv = new File(getFilesDir(), "game");
+        boolean privOk = bundledApk || validateGameDir(priv) == null;
+        if (hubPlayButton != null) {
+            hubPlayButton.setText((localOk || privOk) ? "▶ Play Battle Realms" : "⬇ Download & Play");
+        }
+        if (hubFolderButton != null) {
+            hubFolderButton.setText(localOk ? "📁 Local Folder ✓" : "📁 Local Folder");
         }
         if (hubDiagSummary != null) {
-            String raw = readDiagnosticsFile();
-            if (raw.isEmpty()) {
-                hubDiagSummary.setText("Game data ready. Tap Play to start — FPS & cache metrics will appear here after your first session.");
+            StringBuilder sb = new StringBuilder();
+            if (localOk) {
+                String path = local.getAbsolutePath().replace("/storage/emulated/0", "Internal Storage");
+                sb.append("Data Source: Local Folder (").append(path).append(")");
+            } else if (privOk) {
+                sb.append("Data Source: ").append(bundledApk ? "Bundled APK" : "Auto-Downloaded (Ready)");
             } else {
+                sb.append("Game data not installed — tap Download & Play or pick a Local 1.60.1 Folder (pasa-pasa).");
+            }
+            String raw = readDiagnosticsFile();
+            if (!raw.isEmpty()) {
                 String avgFps = extractDiagLine(raw, "Recent Avg FPS:");
                 String worst = extractDiagLine(raw, "Recent Worst Frame:");
                 String wb = extractDiagLine(raw, "workbook.cache:");
                 String gpu = extractDiagLine(raw, "GPU Renderer:");
-                StringBuilder sb = new StringBuilder();
+                String stop = extractDiagLine(raw, "Stop Reason:");
+                sb.append("\n");
                 if (!gpu.isEmpty()) sb.append(gpu);
                 if (!avgFps.isEmpty()) sb.append(sb.length() > 0 ? " · " : "").append(avgFps).append(" FPS");
                 if (!worst.isEmpty()) sb.append(" (worst ").append(worst).append(")");
                 if (!wb.isEmpty()) sb.append("\nworkbook.cache: ").append(wb);
-                hubDiagSummary.setText(sb.length() > 0 ? sb.toString() : "Diagnostics ready.");
+                if (!stop.isEmpty() && !stop.contains("ExitProcess(0)") && !stop.equalsIgnoreCase("none")) {
+                    sb.append("\nLast stop: ").append(stop);
+                }
             }
+            hubDiagSummary.setText(sb.toString());
         }
     }
 
@@ -400,30 +515,38 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void initStartupMode() {
-        File gameDir = new File(getFilesDir(), "game");
         boolean forceDownloader = getIntent().getBooleanExtra("downloader", false);
-        if (bundledApk || (!forceDownloader && validateGameDir(gameDir) == null)) {
-            readyToBoot = true;
-            downloader.setVisibility(View.GONE);
-            loading.setVisibility(View.VISIBLE);
-            maybeStartGuest();
+        if (forceDownloader) {
+            startDataDownloadFromHub();
             return;
         }
+        boolean autoPlay = getIntent().getBooleanExtra("auto_play", false);
+        if (autoPlay && (bundledApk || resolveReadyGameDir() != null)) {
+            launchFromHub();
+            return;
+        }
+        showLauncherHub();
+    }
 
-        readyToBoot = false;
-        loading.setVisibility(View.GONE);
-        downloader.setVisibility(View.VISIBLE);
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == LocalFolderBrowser.REQ_STORAGE_PERMISSION && pendingOpenFolderBrowser) {
+            pendingOpenFolderBrowser = false;
+            if (LocalFolderBrowser.hasStoragePermission(this)) {
+                launchFolderBrowserNow(getSavedLocalDir());
+            }
+        }
+    }
 
-        List<String> mirrors = getConfiguredMirrors();
-        if (!mirrors.isEmpty()) {
-            startDownload(mirrors);
-        } else {
-            dlTitle.setText("Game Data Download Unavailable");
-            dlStatus.setText("No download mirror is configured in this build.");
-            dlDetail.setText("Please install a release build with configured game data mirrors.");
-            dlProgress.setIndeterminate(false);
-            dlProgress.setProgress(0);
-            retryButton.setVisibility(View.GONE);
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == LocalFolderBrowser.REQ_STORAGE_PERMISSION && pendingOpenFolderBrowser) {
+            pendingOpenFolderBrowser = false;
+            if (LocalFolderBrowser.hasStoragePermission(this)) {
+                launchFolderBrowserNow(getSavedLocalDir());
+            }
         }
     }
 
@@ -718,21 +841,29 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER);
 
-        Button playBtn = makeStyledButton("Play Battle Realms", 0xFFB8862D, 0xFF101010);
-        playBtn.setOnClickListener(v -> launchFromHub());
+        hubPlayButton = makeStyledButton("▶ Play Battle Realms", 0xFFB8862D, 0xFF101010);
+        hubPlayButton.setOnClickListener(v -> onPlayClicked());
         LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
-        b1.rightMargin = dp(10);
-        buttons.addView(playBtn, b1);
+        b1.rightMargin = dp(8);
+        buttons.addView(hubPlayButton, b1);
 
-        scaleButton = makeStyledButton("Render Scale: 75% ▾", 0xFF2A2A34, 0xFFFFFFFF);
-        scaleButton.setOnClickListener(v -> showRenderScalePicker());
+        hubFolderButton = makeStyledButton("📁 Local Folder", 0xFF2A2A34, 0xFFFFFFFF);
+        hubFolderButton.setOnClickListener(v -> openLocalFolderPicker());
         LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
-        b2.rightMargin = dp(10);
-        buttons.addView(scaleButton, b2);
+        b2.rightMargin = dp(8);
+        buttons.addView(hubFolderButton, b2);
 
-        Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
+        Button diagBtn = makeStyledButton("📊 Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
         diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
-        buttons.addView(diagBtn);
+        LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(-2, -2);
+        b3.rightMargin = dp(8);
+        buttons.addView(diagBtn, b3);
+
+        Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
+        hudBtn.setOnClickListener(v -> {
+            if (hudOverlay != null) hudOverlay.showCustomizeDialog();
+        });
+        buttons.addView(hudBtn);
 
         content.addView(buttons);
         launcherHub.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
@@ -1209,6 +1340,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 }
                 downloadActive = false;
                 runOnUiThread(() -> {
+                    applySavedSettings();
                     readyToBoot = true;
                     downloader.setVisibility(View.GONE);
                     loading.setVisibility(View.VISIBLE);
@@ -1620,7 +1752,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             status.setPadding(left + 16, top + 16, right + 16, bottom + 16);
             loading.setPadding(left, top, right, bottom);
+            if (launcherHub != null) launcherHub.setPadding(left, top, right, bottom);
             downloader.setPadding(left, top, right, bottom);
+            if (hudOverlay != null) hudOverlay.setSafeInsets(left, top, right, bottom);
             nativeSetTouchLayout(left, top, right, bottom,
                     getResources().getDisplayMetrics().density);
             return insets;
@@ -1645,6 +1779,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         try {
             long stageStart = SystemClock.elapsedRealtime();
             File installDir = new File(context.getFilesDir(), "game");
+            if (!bundled) {
+                String savedLocal = context.getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
+                    .getString(PREF_LOCAL_DIR, "");
+                if (savedLocal != null && !savedLocal.trim().isEmpty()) {
+                    File cand = new File(savedLocal.trim());
+                    if (LocalFolderBrowser.isValidFolderQuick(cand)) {
+                        installDir = cand;
+                    }
+                }
+            }
             File runtimeDir;
             if (bundled) {
                 installDir = stageAssetPrefix(context, GAME_ASSETS, installDir, "bundled-files",

@@ -1,6 +1,7 @@
 package org.battlerealms.recomp;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -11,10 +12,12 @@ import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
@@ -40,6 +43,7 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.window.OnBackInvokedDispatcher;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -47,6 +51,7 @@ import java.io.InputStream;
 import java.io.RandomAccessFile;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
@@ -56,6 +61,8 @@ import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Loads the statically recompiled Battle Realms image and runs it.
@@ -78,6 +85,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static final String STEAM_DLL = "steam_api.dll";
     private static final String GAME_ASSETS = "assets/game/";
     private static final String RUNTIME_ASSETS = "assets/runtime/";
+    private static final String GITHUB_LATEST_RELEASE_API =
+        "https://api.github.com/repos/eendor/battle-realms-recomp/releases/latest";
 
     private static final String[] REQUIRED_DIRS = {
         "Interface", "Levels", "Models", "Sound", "Terrain", "Textures", "Scripts"
@@ -120,6 +129,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private TextView dlDetail;
     private ProgressBar dlProgress;
     private Button retryButton;
+    private Button secondaryButton;
     private ScrollView status;
     private TextInputSink textInputSink;
     private int lastTextSerial;
@@ -128,7 +138,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean bundledApk;
     private boolean readyToBoot;
     private volatile boolean downloadActive;
+    private volatile boolean updateActive;
+    private volatile boolean pendingInstallUpdate;
     private volatile boolean downloadCancelled;
+    private String pendingUpdateTag;
+    private String pendingUpdateUrl;
+    private String pendingUpdateFallbackUrl;
     private WifiManager.MulticastLock lanLock;
 
     private final Runnable refreshStatus = new Runnable() {
@@ -150,8 +165,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
-                downloader.setVisibility(View.GONE);
-                syncSoftKeyboard();
+                if (!updateActive) {
+                    downloader.setVisibility(View.GONE);
+                    syncSoftKeyboard();
+                }
             } else if (readyToBoot && filesReady) {
                 String target = firstBoot
                     ? "Loading Battle Realms…\nFirst launch may take a moment"
@@ -208,7 +225,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
 
         bundledApk = hasBundledGameAssets(this);
+        cleanupOldUpdateApk();
         initStartupMode();
+        checkForAppUpdateAsync();
     }
 
     private void initStartupMode() {
@@ -239,6 +258,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void handleBack() {
+        if (updateActive) {
+            downloadCancelled = true;
+            dismissAppUpdateUi();
+            return;
+        }
         if (sessionReport != null || !readyToBoot) {
             downloadCancelled = true;
             finish();
@@ -528,8 +552,26 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         retryButton = makeStyledButton("Retry Download", 0xFFB8862D, 0xFF101010);
         retryButton.setVisibility(View.GONE);
-        retryButton.setOnClickListener(v -> startDownload(getConfiguredMirrors()));
-        buttons.addView(retryButton, new LinearLayout.LayoutParams(-2, -2));
+        retryButton.setOnClickListener(v -> {
+            if (updateActive && pendingUpdateUrl != null) {
+                File apk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
+                if (apk.isFile() && hasZipMagic(apk) && "Install Update".equals(retryButton.getText().toString())) {
+                    installDownloadedUpdate();
+                } else {
+                    startAppUpdateDownload(pendingUpdateTag, pendingUpdateUrl, pendingUpdateFallbackUrl);
+                }
+            } else {
+                startDownload(getConfiguredMirrors());
+            }
+        });
+        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
+        b1.rightMargin = dp(10);
+        buttons.addView(retryButton, b1);
+
+        secondaryButton = makeStyledButton("Continue Playing", 0xFF32323A, 0xFFFFFFFF);
+        secondaryButton.setVisibility(View.GONE);
+        secondaryButton.setOnClickListener(v -> dismissAppUpdateUi());
+        buttons.addView(secondaryButton, new LinearLayout.LayoutParams(-2, -2));
 
         content.addView(buttons, btnRowLp);
         downloader.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
@@ -567,8 +609,308 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             if (!indeterminate && progressPermille >= 0) {
                 dlProgress.setProgress(Math.max(0, Math.min(1000, progressPermille)));
             }
+            if (!updateActive) {
+                retryButton.setText("Retry Download");
+                secondaryButton.setVisibility(View.GONE);
+            }
             retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
         });
+    }
+
+    private void cleanupOldUpdateApk() {
+        File cached = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
+        if (cached.exists()) cached.delete();
+        File part = new File(getCacheDir(), UpdateApkProvider.APK_NAME + ".part");
+        if (part.exists()) part.delete();
+    }
+
+    private String currentVersionName() {
+        try {
+            PackageInfo pkg = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return pkg.versionName != null ? pkg.versionName : "0.0";
+        } catch (PackageManager.NameNotFoundException e) {
+            return "0.0";
+        }
+    }
+
+    private static int[] parseVersionNumbers(String version) {
+        int[] nums = new int[]{0, 0, 0};
+        if (version == null) return nums;
+        Matcher m = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?").matcher(version);
+        if (m.find()) {
+            nums[0] = Integer.parseInt(m.group(1));
+            if (m.group(2) != null) nums[1] = Integer.parseInt(m.group(2));
+            if (m.group(3) != null) nums[2] = Integer.parseInt(m.group(3));
+        }
+        return nums;
+    }
+
+    private static boolean isNewerVersion(String remoteTag, String localVersion) {
+        int[] r = parseVersionNumbers(remoteTag);
+        int[] l = parseVersionNumbers(localVersion);
+        for (int i = 0; i < 3; ++i) {
+            if (r[i] != l[i]) return r[i] > l[i];
+        }
+        return false;
+    }
+
+    private void checkForAppUpdateAsync() {
+        boolean debug = (getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        String testUrl = debug ? getIntent().getStringExtra("test_update_url") : null;
+        if (testUrl != null && !testUrl.trim().isEmpty()) {
+            runOnUiThread(() -> showUpdateDialog("v9.9-test", testUrl.trim(), null, 0));
+            return;
+        }
+        String localVer = currentVersionName();
+        Thread t = new Thread(() -> tryFetchUpdateManifest(GITHUB_LATEST_RELEASE_API, localVer),
+            "update-check");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private boolean tryFetchUpdateManifest(String endpoint, String localVer) {
+        HttpURLConnection conn = null;
+        try {
+            conn = openFollowingRedirects(endpoint, 0);
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) return false;
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            try (InputStream in = conn.getInputStream()) {
+                int n;
+                while ((n = in.read(buf)) != -1) baos.write(buf, 0, n);
+            }
+            JSONObject json = new JSONObject(baos.toString(StandardCharsets.UTF_8.name()));
+            String tag = json.optString("tag_name", "");
+            if (!isNewerVersion(tag, localVer)) {
+                Log.i(TAG, "App is up to date (local=" + localVer + ", latest=" + tag + ")");
+                return true;
+            }
+            String primaryUrl = null;
+            long apkSize = 0;
+            JSONArray assets = json.optJSONArray("assets");
+            if (assets != null) {
+                for (int i = 0; i < assets.length(); ++i) {
+                    JSONObject asset = assets.optJSONObject(i);
+                    if (asset == null) continue;
+                    String name = asset.optString("name", "");
+                    if (name.toLowerCase(Locale.US).endsWith(".apk")) {
+                        primaryUrl = asset.optString("browser_download_url", "");
+                        apkSize = asset.optLong("size", 0);
+                        break;
+                    }
+                }
+            }
+            if (primaryUrl == null || primaryUrl.isEmpty()) return false;
+            final String finalTag = tag;
+            final String finalPrimary = primaryUrl;
+            final long finalSize = apkSize;
+            Log.i(TAG, "Update available: " + finalTag + " -> " + finalPrimary);
+            runOnUiThread(() -> showUpdateDialog(finalTag, finalPrimary, null, finalSize));
+            return true;
+        } catch (Exception e) {
+            Log.d(TAG, "Update check skipped: " + e.getMessage());
+            return false;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private void showUpdateDialog(String tag, String apkUrl, String fallbackUrl, long apkSize) {
+        if (isFinishing() || isDestroyed() || updateActive || downloadActive) return;
+        String sizeText = apkSize > 0
+            ? String.format(Locale.US, " (%.1f MB)", apkSize / 1048576.0) : "";
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Update Available (" + tag + ")")
+            .setMessage("A new version of Battle Realms (recomp) is ready to install" + sizeText
+                + ".\n\nYour downloaded game data and saved games will be preserved.")
+            .setPositiveButton("Update Now", (d, w) -> startAppUpdateDownload(tag, apkUrl, fallbackUrl))
+            .setNegativeButton("Later", null)
+            .show();
+    }
+
+    private void dismissAppUpdateUi() {
+        updateActive = false;
+        pendingInstallUpdate = false;
+        secondaryButton.setVisibility(View.GONE);
+        if (nativeHasGuestFrame()) {
+            downloader.setVisibility(View.GONE);
+        } else if (readyToBoot) {
+            downloader.setVisibility(View.GONE);
+            loading.setVisibility(View.VISIBLE);
+        } else {
+            initStartupMode();
+        }
+    }
+
+    private static String formatSpeed(double bytesPerSec) {
+        if (bytesPerSec >= 1048576.0) {
+            return String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1048576.0);
+        }
+        return String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024.0);
+    }
+
+    private void startAppUpdateDownload(String tag, String apkUrl, String fallbackUrl) {
+        updateActive = true;
+        pendingInstallUpdate = false;
+        pendingUpdateTag = tag;
+        pendingUpdateUrl = apkUrl;
+        pendingUpdateFallbackUrl = fallbackUrl;
+        downloadCancelled = false;
+
+        runOnUiThread(() -> {
+            hideSoftKeyboard();
+            loading.setVisibility(View.GONE);
+            downloader.setVisibility(View.VISIBLE);
+            downloader.bringToFront();
+            dlTitle.setText("Updating to " + tag);
+            dlStatus.setText("Connecting to update server…");
+            dlDetail.setText("Your game data and saves will remain intact.");
+            dlProgress.setIndeterminate(true);
+            dlProgress.setProgress(0);
+            retryButton.setVisibility(View.GONE);
+            secondaryButton.setVisibility(View.GONE);
+        });
+
+        new Thread(() -> {
+            File partFile = new File(getCacheDir(), UpdateApkProvider.APK_NAME + ".part");
+            File finalApk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
+            List<String> urls = new ArrayList<>();
+            if (apkUrl != null && !apkUrl.isEmpty()) urls.add(apkUrl);
+            if (fallbackUrl != null && !fallbackUrl.isEmpty()) urls.add(fallbackUrl);
+
+            IOException lastErr = new IOException("No update URL");
+            boolean ok = false;
+            for (String u : urls) {
+                if (downloadCancelled) return;
+                if (partFile.exists()) partFile.delete();
+                HttpURLConnection conn = null;
+                try {
+                    conn = openFollowingRedirects(u, 0);
+                    int code = conn.getResponseCode();
+                    if (code != HttpURLConnection.HTTP_OK) {
+                        throw new IOException("HTTP " + code);
+                    }
+                    long total = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                        ? conn.getContentLengthLong() : conn.getContentLength();
+                    long written = 0;
+                    long winStartMs = SystemClock.elapsedRealtime();
+                    long winBytes = 0;
+                    long lastUiMs = 0;
+                    boolean checkedMagic = false;
+                    byte[] buf = new byte[128 * 1024];
+
+                    try (InputStream in = conn.getInputStream();
+                         FileOutputStream out = new FileOutputStream(partFile)) {
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            if (downloadCancelled) return;
+                            if (!checkedMagic) {
+                                if (n < 4 || buf[0] != 0x50 || buf[1] != 0x4B) {
+                                    throw new IOException("Downloaded file is not a valid APK");
+                                }
+                                checkedMagic = true;
+                            }
+                            out.write(buf, 0, n);
+                            written += n;
+                            winBytes += n;
+                            long now = SystemClock.elapsedRealtime();
+                            if (now - lastUiMs >= 200) {
+                                double elapsedSec = Math.max(0.2, (now - winStartMs) / 1000.0);
+                                double bps = winBytes / elapsedSec;
+                                if (elapsedSec >= 2.0) {
+                                    winStartMs = now;
+                                    winBytes = 0;
+                                }
+                                int permille = total > 0 ? (int) ((written * 1000L) / total) : -1;
+                                String stat = total > 0
+                                    ? String.format(Locale.US, "%.1f / %.1f MB (%d%%) • %s",
+                                        written / 1048576.0, total / 1048576.0, permille / 10, formatSpeed(bps))
+                                    : String.format(Locale.US, "%.1f MB • %s",
+                                        written / 1048576.0, formatSpeed(bps));
+                                updateDlUi("Updating to " + tag, stat,
+                                    "Downloading launcher update…",
+                                    total <= 0, permille, false);
+                                lastUiMs = now;
+                            }
+                        }
+                    }
+                    if (total > 0 && written < total) {
+                        throw new IOException("Download ended early");
+                    }
+                    if (finalApk.exists()) finalApk.delete();
+                    if (!partFile.renameTo(finalApk)) {
+                        throw new IOException("Could not stage update APK");
+                    }
+                    ok = true;
+                    break;
+                } catch (IOException e) {
+                    lastErr = e;
+                    Log.w(TAG, "Update mirror failed (" + u + "): " + e.getMessage());
+                    if (partFile.exists()) partFile.delete();
+                } finally {
+                    if (conn != null) conn.disconnect();
+                }
+            }
+            if (ok) {
+                runOnUiThread(this::installDownloadedUpdate);
+            } else if (!downloadCancelled) {
+                final String msg = lastErr.getMessage();
+                runOnUiThread(() -> {
+                    dlTitle.setText("Update Failed");
+                    dlStatus.setText(msg);
+                    dlDetail.setText("You can retry or continue playing your current version.");
+                    dlProgress.setIndeterminate(false);
+                    retryButton.setText("Retry Update");
+                    retryButton.setVisibility(View.VISIBLE);
+                    secondaryButton.setVisibility(View.VISIBLE);
+                });
+            }
+        }, "app-updater").start();
+    }
+
+    private void installDownloadedUpdate() {
+        File apk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
+        if (!apk.isFile()) return;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            pendingInstallUpdate = true;
+            dlTitle.setText("Allow App Updates");
+            dlStatus.setText("Enable \"Install unknown apps\" for Battle Realms, then press Back.");
+            dlDetail.setText("Android requires this one-time permission to install launcher updates.");
+            dlProgress.setIndeterminate(false);
+            dlProgress.setProgress(1000);
+            retryButton.setText("Install Update");
+            retryButton.setVisibility(View.VISIBLE);
+            secondaryButton.setVisibility(View.VISIBLE);
+            try {
+                Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+                startActivity(perm);
+            } catch (Exception e) {
+                Log.w(TAG, "Cannot open unknown app sources settings", e);
+            }
+            return;
+        }
+        pendingInstallUpdate = false;
+        dlTitle.setText("Ready to Install " + (pendingUpdateTag != null ? pendingUpdateTag : ""));
+        dlStatus.setText("Confirm the Android update prompt to finish.");
+        dlDetail.setText("Your game data and saves will not be deleted.");
+        dlProgress.setIndeterminate(false);
+        dlProgress.setProgress(1000);
+        retryButton.setText("Install Update");
+        retryButton.setVisibility(View.VISIBLE);
+        secondaryButton.setVisibility(View.VISIBLE);
+
+        Intent install = new Intent(Intent.ACTION_VIEW);
+        install.setDataAndType(UpdateApkProvider.CONTENT_URI,
+            "application/vnd.android.package-archive");
+        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(install);
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to launch package installer", e);
+            dlStatus.setText("Could not launch installer: " + e.getMessage());
+        }
     }
 
     private void startDownload(List<String> mirrors) {
@@ -918,6 +1260,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             lanLock.acquire();
         }
         nativeSetActive(surfaceReady);
+        if (pendingInstallUpdate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && getPackageManager().canRequestPackageInstalls()) {
+            installDownloadedUpdate();
+        }
         refreshStatus.run();
     }
 
@@ -991,7 +1337,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {
-        if (!resumed || !surfaceReady || !readyToBoot) return false;
+        if (!resumed || !surfaceReady || !readyToBoot || updateActive) return false;
         int count = event.getPointerCount();
         nativeTouch(event.getActionMasked(), count, event.getX(), event.getY(),
                 count > 1 ? event.getX(1) : 0, count > 1 ? event.getY(1) : 0,

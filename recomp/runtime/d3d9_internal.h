@@ -77,6 +77,8 @@ typedef struct {
     const D3dFormat *format;
     GLuint name;
     GLenum target;
+    bool any_dirty;
+    uint32_t uploaded_lod;
     D3dLevel sub[];
 } D3dImage;
 
@@ -142,8 +144,25 @@ struct D3dDevice {
     int32_t gpu_priority;
     uint32_t frame_latency;
     GLuint vao, framebuffer, read_fb, draw_fb, up_vb, up_ib, samplers[D3D_STAGES];
+    size_t up_vb_cap, up_vb_off, up_ib_cap, up_ib_off;
+    bool gl_cache_valid;
+    bool gl_fbo_bound;
+    GLuint gl_fbo_color_tex, gl_fbo_depth_tex;
+    unsigned gl_fbo_color_face, gl_fbo_color_level, gl_fbo_depth_level;
+    bool gl_fbo_stencil;
+    GLuint gl_program;
+    uint32_t gl_attr_mask;
+    bool gl_vao_inited;
+    GLuint gl_tex[D3D_STAGES];
+    uint64_t gl_sampler_key[D3D_STAGES];
+    bool gl_raster_valid;
+    D3dViewport gl_viewport;
+    D3dRect gl_scissor;
+    uint32_t gl_rs_cached[24];
+    bool gl_depth_buf, gl_has_alpha;
     D3dPrograms *programs;
     D3dCompositor *compositor;
+    int64_t last_present_ns;
 };
 
 extern pthread_mutex_t d3d_lock;
@@ -222,6 +241,8 @@ bool d3d_realize_image(D3dImage *image);
 bool d3d_upload_image(D3dImage *image);
 bool d3d_bind_buffer(D3dBuffer *buffer);
 bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth);
+bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth);
+void d3d_invalidate_gl_cache(D3dDevice *dev);
 void d3d_surface_changed(D3dSurface *surface);
 uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                           D3dSurface *dst, const D3dRect *dst_rect, bool linear, bool readback);

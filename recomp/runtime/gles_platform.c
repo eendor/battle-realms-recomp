@@ -1,4 +1,5 @@
 #include "gles_platform.h"
+#include "android_perfhint.h"
 #include "recomp_profile.h"
 
 #include <EGL/egl.h>
@@ -76,6 +77,7 @@ static bool gamma_adjusted;
 static void *render_thread(void *arg) {
     (void)arg;
     pthread_setname_np(pthread_self(), "br-gles");
+    recomp_perfhint_register_thread();
     on_worker = 1;
     uint32_t seen = 0;
     for (;;) {

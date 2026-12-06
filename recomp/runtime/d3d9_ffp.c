@@ -28,7 +28,8 @@ typedef struct Program {
     struct Program *next;
     ProgramKey key;
     GLuint handle;
-    GLint world, view, projection, viewport, depth, tex_matrices;
+    GLint world, view, projection, normal_mat, eye, light_count;
+    GLint viewport, depth, tex_matrices;
     GLint material, ambient, lights, point_size, clip_planes;
     GLint fog, fog_color, factor, constants, borders, bias, alpha_ref;
 } Program;
@@ -183,6 +184,12 @@ static const char *fog_fn =
     "if(mode==3)return clamp((p.y-z)/max(p.y-p.x,0.000001),0.0,1.0);return 1.0;}\n";
 
 static void vertex_source(Source *s, const ProgramKey *k) {
+    bool need_vn = false;
+    for (unsigned i = 0; i < k->stages; ++i) {
+        unsigned gen = k->stage[i].coord >> 8;
+        if (gen == 1 || gen == 3 || gen == 4) need_vn = true;
+    }
+    bool need_n = k->lighting || need_vn;
     emit(s, "#version 300 es\nprecision highp float;\n"
          "layout(location=0) in vec4 a_pos;\nlayout(location=1) in vec3 a_normal;\n"
          "layout(location=2) in vec4 a_color;\nlayout(location=3) in vec4 a_spec;\n"
@@ -191,13 +198,18 @@ static void vertex_source(Source *s, const ProgramKey *k) {
         emit(s, "layout(location=%u) in vec4 a_uv%u;\n", ATTR_UV + i, i);
     varying_declarations(s, k, "out");
     emit(s, "uniform mat4 u_world,u_view,u_projection,u_tm[8];\n"
+         "uniform mat3 u_normal_mat;\nuniform vec3 u_eye;\nuniform int u_light_count;\n"
          "uniform vec4 u_viewport;\nuniform vec2 u_depth;\nuniform float u_point;\n"
          "uniform vec3 u_fog;\nuniform vec4 u_mat[5],u_ambient,u_lights[56];\n%s", fog_fn);
     emit(s, "void main(){\n"
-         "vec4 color=a_color.bgra,spec=a_spec.bgra;\n"
-         "vec4 wpos=u_world*a_pos, camera=u_view*wpos;\n"
-         "vec3 n=transpose(inverse(mat3(u_world)))*a_normal;\n"
-         "vec3 vn=normalize(mat3(u_view)*n);\n");
+         "vec4 color=a_color.bgra,spec=a_spec.bgra;\n");
+    if (!k->rhw) {
+        emit(s, "vec4 wpos=u_world*a_pos, camera=u_view*wpos;\n");
+    } else {
+        emit(s, "vec4 wpos=a_pos, camera=a_pos;\n");
+    }
+    if (need_n) emit(s, "vec3 n=u_normal_mat*a_normal;\n");
+    if (need_vn) emit(s, "vec3 vn=normalize(mat3(u_view)*n);\n");
     if (k->rhw) {
         emit(s, "float w=1.0/a_pos.w;"
              "vec2 screen=2.0*(a_pos.xy-u_viewport.xy+vec2(0.5))/u_viewport.zw-1.0;"
@@ -217,11 +229,13 @@ static void vertex_source(Source *s, const ProgramKey *k) {
             else emit(s, "vec4 %s=u_mat[%u];\n", components[i], i);
         }
         if (k->normalize) emit(s, "n=normalize(n);\n");
-        emit(s, "vec3 lit=me.rgb+ma.rgb*u_ambient.rgb,highlights=vec3(0.0);"
-             "vec3 eye=inverse(u_view)[3].xyz;"
-             "vec3 viewer=normalize(%s);\n", k->local_viewer ? "eye-wpos.xyz" : "-u_view[2].xyz");
-        emit(s, "for(int i=0;i<8;++i){int o=i*7; vec4 lp=u_lights[o+3];"
-             "int type=int(lp.w); if(type==0)continue;"
+        emit(s, "vec3 lit=me.rgb+ma.rgb*u_ambient.rgb,highlights=vec3(0.0);\n");
+        if (k->specular) {
+            emit(s, "vec3 viewer=normalize(%s);\n",
+                 k->local_viewer ? "u_eye-wpos.xyz" : "-u_view[2].xyz");
+        }
+        emit(s, "for(int i=0;i<u_light_count;++i){int o=i*7; vec4 lp=u_lights[o+3];"
+             "int type=int(lp.w);"
              "vec4 ld=u_lights[o+4],att=u_lights[o+5],spot=u_lights[o+6];"
              "vec3 delta=lp.xyz-wpos.xyz; float dist=length(delta);"
              "vec3 l=type==3?normalize(-ld.xyz):delta/max(dist,0.000001);"
@@ -408,8 +422,10 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     p->handle = d3d_link_program(vs.text, fs.text);
     if (p->handle) {
         glUseProgram(p->handle);
+        dev->gl_program = p->handle;
 #define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
         LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
+        LOCATION(normal_mat, "u_normal_mat"); LOCATION(eye, "u_eye"); LOCATION(light_count, "u_light_count");
         LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
         LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
         LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
@@ -435,61 +451,121 @@ static float float_state(uint32_t bits) {
     return f;
 }
 
-static void program_state(const D3dState *s, const Program *p) {
-    glUseProgram(p->handle);
+static void compute_normal_mat3(const float m[16], float out[9]) {
+    // m is column-major for GLSL mat3(u_world): columns are m[0..2], m[4..6], m[8..10].
+    // transpose(inverse(A)) = cofactor(A) / det(A).
+    float c00 = m[5] * m[10] - m[6] * m[9];
+    float c01 = m[6] * m[8]  - m[4] * m[10];
+    float c02 = m[4] * m[9]  - m[5] * m[8];
+    float c10 = m[9] * m[2]  - m[10] * m[1];
+    float c11 = m[10] * m[0] - m[8] * m[2];
+    float c12 = m[8] * m[1]  - m[9] * m[0];
+    float c20 = m[1] * m[6]  - m[2] * m[5];
+    float c21 = m[2] * m[4]  - m[0] * m[6];
+    float c22 = m[0] * m[5]  - m[1] * m[4];
+    float det = m[0] * c00 + m[1] * c01 + m[2] * c02;
+    if (fabsf(det) > 1e-12f) {
+        float inv = 1.0f / det;
+        out[0] = c00 * inv; out[1] = c01 * inv; out[2] = c02 * inv;
+        out[3] = c10 * inv; out[4] = c11 * inv; out[5] = c12 * inv;
+        out[6] = c20 * inv; out[7] = c21 * inv; out[8] = c22 * inv;
+    } else {
+        out[0] = m[0]; out[1] = m[1]; out[2] = m[2];
+        out[3] = m[4]; out[4] = m[5]; out[5] = m[6];
+        out[6] = m[8]; out[7] = m[9]; out[8] = m[10];
+    }
+}
+
+static void compute_eye_pos(const float v[16], float eye[3]) {
+    float inv_t[9];
+    compute_normal_mat3(v, inv_t);
+    // Rows of R^-1 are the columns of inv_t = cofactor(R)/det(R).
+    float tx = v[12], ty = v[13], tz = v[14];
+    eye[0] = -(inv_t[0] * tx + inv_t[1] * ty + inv_t[2] * tz);
+    eye[1] = -(inv_t[3] * tx + inv_t[4] * ty + inv_t[5] * tz);
+    eye[2] = -(inv_t[6] * tx + inv_t[7] * ty + inv_t[8] * tz);
+}
+
+static void program_state(D3dDevice *dev, const Program *p) {
+    const D3dState *s = &dev->state;
+    if (dev->gl_program != p->handle) {
+        glUseProgram(p->handle);
+        dev->gl_program = p->handle;
+    }
     // D3D stores row-major row-vector matrices. Uploading those bytes as
     // column-major gives their transposes, so GLSL uses P*(V*(W*p)).
-    glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
-    glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
-    glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
-    glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
+    if (p->world >= 0) glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
+    if (p->view >= 0) glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
+    if (p->projection >= 0) glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
+    if (p->normal_mat >= 0) {
+        float nm[9];
+        compute_normal_mat3(s->transforms[256], nm);
+        glUniformMatrix3fv(p->normal_mat, 1, GL_FALSE, nm);
+    }
+    if (p->eye >= 0) {
+        float eye[3];
+        compute_eye_pos(s->transforms[2], eye);
+        glUniform3fv(p->eye, 1, eye);
+    }
+    if (p->tex_matrices >= 0)
+        glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
     const D3dViewport *v = &s->viewport;
-    glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
-    glUniform2f(p->depth, v->min_z, v->max_z);
-    glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
-    glUniform1i(p->alpha_ref, s->rs[24] & 255);
-    glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
+    if (p->viewport >= 0) glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
+    if (p->depth >= 0) glUniform2f(p->depth, v->min_z, v->max_z);
+    if (p->point_size >= 0) glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
+    if (p->alpha_ref >= 0) glUniform1i(p->alpha_ref, s->rs[24] & 255);
+    if (p->fog >= 0) glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
     float color[4];
-    d3d_argb(s->rs[34], color);
-    glUniform4fv(p->fog_color, 1, color);
-    d3d_argb(s->rs[60], color);
-    glUniform4fv(p->factor, 1, color);
-    d3d_argb(s->rs[139], color);
-    glUniform4fv(p->ambient, 1, color);
-    glUniform4fv(p->clip_planes, 6, s->clip[0]);
+    if (p->fog_color >= 0) { d3d_argb(s->rs[34], color); glUniform4fv(p->fog_color, 1, color); }
+    if (p->factor >= 0)    { d3d_argb(s->rs[60], color); glUniform4fv(p->factor, 1, color); }
+    if (p->ambient >= 0)   { d3d_argb(s->rs[139], color); glUniform4fv(p->ambient, 1, color); }
+    if (p->clip_planes >= 0) glUniform4fv(p->clip_planes, 6, s->clip[0]);
     if (p->material >= 0) {
         float material[5][4] = {{0}};
         memcpy(material, &s->material, sizeof(s->material));
         glUniform4fv(p->material, 5, material[0]);
     }
-    if (p->lights >= 0) {
-        float packed[D3D_LIGHTS][7][4] = {{{0}}};
+    if (p->lights >= 0 || p->light_count >= 0) {
+        float packed[D3D_LIGHTS][7][4];
+        int active = 0;
         for (unsigned i = 0; i < D3D_LIGHTS; ++i) {
             if (!s->light_enabled[i]) continue;
             const D3dLight *l = &s->lights[i];
-            memcpy(packed[i][0], l->diffuse, 16);
-            memcpy(packed[i][1], l->specular, 16);
-            memcpy(packed[i][2], l->ambient, 16);
-            memcpy(packed[i][3], l->position, 12);
-            memcpy(packed[i][4], l->direction, 12);
-            memcpy(packed[i][5], l->attenuation, 12);
-            packed[i][3][3] = l->type;
-            packed[i][4][3] = l->range;
-            packed[i][5][3] = l->falloff;
-            packed[i][6][0] = cosf(l->theta * 0.5f);
-            packed[i][6][1] = cosf(l->phi * 0.5f);
+            if (l->type == 0) continue;
+            memset(packed[active], 0, sizeof(packed[active]));
+            memcpy(packed[active][0], l->diffuse, 16);
+            memcpy(packed[active][1], l->specular, 16);
+            memcpy(packed[active][2], l->ambient, 16);
+            memcpy(packed[active][3], l->position, 12);
+            memcpy(packed[active][4], l->direction, 12);
+            memcpy(packed[active][5], l->attenuation, 12);
+            packed[active][3][3] = (float)l->type;
+            packed[active][4][3] = l->range;
+            packed[active][5][3] = l->falloff;
+            if (l->type == 2) {
+                packed[active][6][0] = cosf(l->theta * 0.5f);
+                packed[active][6][1] = cosf(l->phi * 0.5f);
+            }
+            ++active;
         }
-        glUniform4fv(p->lights, D3D_LIGHTS * 7, packed[0][0]);
+        if (p->light_count >= 0) glUniform1i(p->light_count, active);
+        if (p->lights >= 0 && active > 0) glUniform4fv(p->lights, active * 7, packed[0][0]);
     }
-    float constants[D3D_STAGES][4], borders[D3D_STAGES][4], bias[D3D_STAGES];
-    for (unsigned i = 0; i < D3D_STAGES; ++i) {
-        d3d_argb(s->tss[i][32], constants[i]);
-        d3d_argb(s->sampler[i][4], borders[i]);
-        bias[i] = float_state(s->sampler[i][8]);
+    if (p->constants >= 0) {
+        float constants[D3D_STAGES][4];
+        for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->tss[i][32], constants[i]);
+        glUniform4fv(p->constants, D3D_STAGES, constants[0]);
     }
-    glUniform4fv(p->constants, D3D_STAGES, constants[0]);
-    glUniform4fv(p->borders, D3D_STAGES, borders[0]);
-    glUniform1fv(p->bias, D3D_STAGES, bias);
+    if (p->borders >= 0) {
+        float borders[D3D_STAGES][4];
+        for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->sampler[i][4], borders[i]);
+        glUniform4fv(p->borders, D3D_STAGES, borders[0]);
+    }
+    if (p->bias >= 0) {
+        float bias[D3D_STAGES];
+        for (unsigned i = 0; i < D3D_STAGES; ++i) bias[i] = float_state(s->sampler[i][8]);
+        glUniform1fv(p->bias, D3D_STAGES, bias);
+    }
 }
 
 static GLenum address_mode(unsigned d3d) {
@@ -498,28 +574,52 @@ static GLenum address_mode(unsigned d3d) {
 
 static bool bind_textures(D3dDevice *dev, const ProgramKey *key, D3dSurface *target) {
     const D3dState *s = &dev->state;
+    unsigned last_active = 0;
     for (unsigned i = 0; i < key->stages; ++i) {
         if (!key->stage[i].kind) continue;
         D3dImage *image = d3d_texture(s->textures[i]);
-        glActiveTexture(GL_TEXTURE0 + i);
-        if (image == target->image || !d3d_upload_image(image)) return false;
+        if (image == target->image) return false;
+        bool need_upload = !image->name || image->any_dirty || image->uploaded_lod != image->lod;
+        if (need_upload || dev->gl_tex[i] != image->name) {
+            if (last_active != i) { glActiveTexture(GL_TEXTURE0 + i); last_active = i; }
+            if (need_upload) {
+                if (!d3d_upload_image(image)) return false;
+            } else {
+                glBindTexture(image->target, image->name);
+            }
+            dev->gl_tex[i] = image->name;
+        }
         const uint32_t *sampler = s->sampler[i];
-        GLuint id = dev->samplers[i];
-        glBindSampler(i, id);
-        glSamplerParameteri(id, GL_TEXTURE_WRAP_S, address_mode(sampler[1]));
-        glSamplerParameteri(id, GL_TEXTURE_WRAP_T, address_mode(sampler[2]));
-        glSamplerParameteri(id, GL_TEXTURE_WRAP_R, address_mode(sampler[3]));
-        bool linear = sampler[6] > 1;
-        GLenum min_filter = linear ? GL_LINEAR : GL_NEAREST;
-        if (image->levels > 1 && sampler[7] == 1)
-            min_filter = linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
-        if (image->levels > 1 && sampler[7] == 2)
-            min_filter = linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
-        glSamplerParameteri(id, GL_TEXTURE_MIN_FILTER, min_filter);
-        glSamplerParameteri(id, GL_TEXTURE_MAG_FILTER, sampler[5] > 1 ? GL_LINEAR : GL_NEAREST);
-        glSamplerParameterf(id, GL_TEXTURE_MIN_LOD, (float)sampler[9]);
+        bool has_mips = image->levels > 1;
+        uint64_t skey = (1ull << 63)
+            | ((uint64_t)(sampler[1] & 7u))
+            | ((uint64_t)(sampler[2] & 7u) << 3)
+            | ((uint64_t)(sampler[3] & 7u) << 6)
+            | ((uint64_t)(sampler[5] > 1) << 9)
+            | ((uint64_t)(sampler[6] > 1) << 10)
+            | ((uint64_t)(has_mips ? (sampler[7] & 3u) : 0u) << 11)
+            | ((uint64_t)(sampler[9] & 255u) << 13);
+        if (dev->gl_sampler_key[i] != skey || !dev->gl_cache_valid) {
+            GLuint id = dev->samplers[i];
+            glBindSampler(i, id);
+            if (dev->gl_sampler_key[i] != skey) {
+                glSamplerParameteri(id, GL_TEXTURE_WRAP_S, address_mode(sampler[1]));
+                glSamplerParameteri(id, GL_TEXTURE_WRAP_T, address_mode(sampler[2]));
+                glSamplerParameteri(id, GL_TEXTURE_WRAP_R, address_mode(sampler[3]));
+                bool linear = sampler[6] > 1;
+                GLenum min_filter = linear ? GL_LINEAR : GL_NEAREST;
+                if (has_mips && sampler[7] == 1)
+                    min_filter = linear ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST;
+                if (has_mips && sampler[7] == 2)
+                    min_filter = linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR;
+                glSamplerParameteri(id, GL_TEXTURE_MIN_FILTER, min_filter);
+                glSamplerParameteri(id, GL_TEXTURE_MAG_FILTER, sampler[5] > 1 ? GL_LINEAR : GL_NEAREST);
+                glSamplerParameterf(id, GL_TEXTURE_MIN_LOD, (float)sampler[9]);
+                dev->gl_sampler_key[i] = skey;
+            }
+        }
     }
-    glActiveTexture(GL_TEXTURE0);
+    if (last_active != 0) glActiveTexture(GL_TEXTURE0);
     return true;
 }
 
@@ -554,9 +654,25 @@ static void capability(GLenum cap, bool enabled) {
     else glDisable(cap);
 }
 
-static void raster_state(const D3dState *s, bool depth_buffer, bool has_alpha) {
+static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
+    const D3dState *s = &dev->state;
     const uint32_t *r = s->rs;
     const D3dViewport *v = &s->viewport;
+    uint32_t snap[24] = {
+        r[7], r[14], r[19], r[20], r[22], r[23], r[26], r[27],
+        r[52], r[53], r[54], r[55], r[56], r[57], r[58], r[59],
+        r[168], r[171], r[174], r[175], r[185], r[193], r[195],
+        (r[206] ? ((r[207] & 255u) | ((r[208] & 255u) << 8) | ((r[209] & 255u) << 16) | 0x80000000u) : 0u)
+    };
+    if (dev->gl_raster_valid &&
+        dev->gl_depth_buf == depth_buffer &&
+        dev->gl_has_alpha == has_alpha &&
+        memcmp(&dev->gl_viewport, v, sizeof(*v)) == 0 &&
+        (!r[174] || memcmp(&dev->gl_scissor, &s->scissor, sizeof(s->scissor)) == 0) &&
+        memcmp(dev->gl_rs_cached, snap, sizeof(snap)) == 0 &&
+        (!r[52] || !r[185])) {
+        return;
+    }
     glViewport(v->x, v->y, v->width, v->height);
     glDepthRangef(v->min_z, v->max_z);
     capability(GL_SCISSOR_TEST, r[174] != 0);
@@ -604,25 +720,71 @@ static void raster_state(const D3dState *s, bool depth_buffer, bool has_alpha) {
     }
     float slope = float_state(r[175]), offset = float_state(r[195]);
     capability(GL_POLYGON_OFFSET_FILL, slope != 0.0f || offset != 0.0f);
-    glPolygonOffset(slope, offset / 0.00000011920929f);
+    if (slope != 0.0f || offset != 0.0f) glPolygonOffset(slope, offset / 0.00000011920929f);
+
+    dev->gl_raster_valid = true;
+    dev->gl_depth_buf = depth_buffer;
+    dev->gl_has_alpha = has_alpha;
+    dev->gl_viewport = *v;
+    dev->gl_scissor = s->scissor;
+    memcpy(dev->gl_rs_cached, snap, sizeof(snap));
+}
+
+enum { UP_VB_RING = 4 * 1024 * 1024, UP_IB_RING = 1 * 1024 * 1024 };
+
+static size_t stream_up_buffer(GLenum target, GLuint buf, size_t *cap, size_t *off,
+                               size_t ring_cap, const void *data, size_t bytes) {
+    glBindBuffer(target, buf);
+    if (bytes > ring_cap) {
+        glBufferData(target, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
+        *cap = 0;
+        *off = 0;
+        return 0;
+    }
+    if (*cap < ring_cap) {
+        glBufferData(target, (GLsizeiptr)ring_cap, NULL, GL_STREAM_DRAW);
+        *cap = ring_cap;
+        *off = 0;
+    }
+    if (*off + bytes > *cap) {
+        glBufferData(target, (GLsizeiptr)*cap, NULL, GL_STREAM_DRAW);
+        *off = 0;
+    }
+    size_t base = *off;
+    void *mapped = glMapBufferRange(target, (GLintptr)base, (GLsizeiptr)bytes,
+                                    GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+    if (mapped) {
+        memcpy(mapped, data, bytes);
+        glUnmapBuffer(target);
+    } else {
+        glBufferSubData(target, (GLintptr)base, (GLsizeiptr)bytes, data);
+    }
+    *off = (base + bytes + 15u) & ~(size_t)15u;
+    return base;
 }
 
 static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
                           uint32_t first, uint32_t end, uint32_t up_data, uint32_t up_stride) {
-    for (unsigned i = 0; i < ATTR_COUNT; ++i) {
-        glDisableVertexAttribArray(i);
-        glVertexAttrib4f(i, 0, 0, 0, 1);
+    if (!dev->gl_vao_inited) {
+        for (unsigned i = 0; i < ATTR_COUNT; ++i) {
+            glDisableVertexAttribArray(i);
+            glVertexAttrib4f(i, 0, 0, 0, 1);
+        }
+        glVertexAttrib4f(ATTR_DIFFUSE, 1, 1, 1, 1);
+        glVertexAttrib4f(ATTR_SPECULAR, 0, 0, 0, 0);
+        glVertexAttrib3f(ATTR_NORMAL, 0, 0, 1);
+        dev->gl_attr_mask = 0;
+        dev->gl_vao_inited = true;
     }
-    glVertexAttrib4f(ATTR_DIFFUSE, 1, 1, 1, 1);
-    glVertexAttrib4f(ATTR_SPECULAR, 0, 0, 0, 0);
-    glVertexAttrib3f(ATTR_NORMAL, 0, 0, 1);
+    size_t up_base = 0;
     if (up_data) {
         size_t vertex_bytes = (size_t)end * up_stride;
         if (!up_stride || up_stride > 2048 || vertex_bytes > 64 * 1024 * 1024) return false;
-        glBindBuffer(GL_ARRAY_BUFFER, dev->up_vb);
-        glBufferData(GL_ARRAY_BUFFER, vertex_bytes, guest_ptr(up_data), GL_STREAM_DRAW);
+        up_base = stream_up_buffer(GL_ARRAY_BUFFER, dev->up_vb, &dev->up_vb_cap, &dev->up_vb_off,
+                                   UP_VB_RING, guest_ptr(up_data), vertex_bytes);
     }
     uint32_t bound = UINT32_MAX;
+    uint32_t new_mask = 0;
     for (unsigned i = 0; i < layout->count; ++i) {
         const D3dElement *e = &layout->elements[i];
         unsigned attr = attr_location(e);
@@ -630,12 +792,12 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
         if (up_data && e->stream) return false;
         const D3dStream *stream = &dev->state.streams[e->stream];
         unsigned stride = up_data ? up_stride : stream->stride;
-        unsigned offset = up_data ? 0 : stream->offset;
+        size_t offset = up_data ? up_base : stream->offset;
         unsigned size = element_types[e->type].bytes;
         if (!stride || (uint32_t)e->offset + size > stride) return false;
         if (!up_data) {
             D3dBuffer *buffer = d3d_buffer(stream->object, false);
-            if (!buffer || (uint64_t)offset + (uint64_t)(end - 1) * stride + e->offset + size >
+            if (!buffer || (uint64_t)stream->offset + (uint64_t)(end - 1) * stride + e->offset + size >
                            buffer->length) return false;
             if (bound != stream->object && !d3d_bind_buffer(buffer)) return false;
             bound = stream->object;
@@ -643,8 +805,17 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
         size_t ptr = offset + (size_t)first * stride + e->offset;
         glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
                               element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
-        glEnableVertexAttribArray(attr);
+        uint32_t bit = 1u << attr;
+        if (!(dev->gl_attr_mask & bit)) glEnableVertexAttribArray(attr);
+        new_mask |= bit;
     }
+    uint32_t to_disable = dev->gl_attr_mask & ~new_mask;
+    while (to_disable) {
+        unsigned bit = (unsigned)__builtin_ctz(to_disable);
+        glDisableVertexAttribArray(bit);
+        to_disable &= to_disable - 1u;
+    }
+    dev->gl_attr_mask = new_mask;
     return true;
 }
 
@@ -691,15 +862,13 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
             if (idx < 0 || idx >= end) { free(rebased); return false; }
             rebased[i] = idx;
         }
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, count * sizeof(*rebased), rebased, GL_STREAM_DRAW);
+        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib, &dev->up_ib_cap,
+                                  &dev->up_ib_off, UP_IB_RING, rebased, count * sizeof(*rebased));
         free(rebased);
         size = 4;
-        offset = 0;
     } else if (up_data) {
-        glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib);
-        glBufferData(GL_ELEMENT_ARRAY_BUFFER, byte_count, data, GL_STREAM_DRAW);
-        offset = 0;
+        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib, &dev->up_ib_cap,
+                                  &dev->up_ib_off, UP_IB_RING, data, (size_t)byte_count);
     } else {
         if (!d3d_bind_buffer(ib)) return false;
         offset = (size_t)byte_start;
@@ -841,7 +1010,7 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         AUDIT("Layout");
         return D3D_INVALIDCALL;
     }
-    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, target, depth)) {
+    if (!d3d_bind_draw_fbo(dev, target, depth)) {
         AUDIT("Framebuffer");
         return D3D_INVALIDCALL;
     }
@@ -852,14 +1021,17 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         AUDIT("Program");
         return D3D_NOTAVAILABLE;
     }
-    program_state(&dev->state, program);
+    program_state(dev, program);
     if (!bind_textures(dev, &key, target)) {
         AUDIT("Textures");
         return D3D_INVALIDCALL;
     }
     unsigned id = target->image->format->id;
-    raster_state(&dev->state, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
-    glBindVertexArray(dev->vao);
+    raster_state(dev, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
+    if (!dev->gl_cache_valid) {
+        glBindVertexArray(dev->vao);
+        dev->gl_cache_valid = true;
+    }
     bool audit = audit_shape(dev, &layout, type, indexed, up_stride, "OK");
     GLuint query = 0, samples = 0;
     if (audit) {
@@ -880,15 +1052,17 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         glGetQueryObjectuiv(query, GL_QUERY_RESULT, &samples);
         glDeleteQueries(1, &query);
     }
-    GLenum error = glGetError();
-    if (error != GL_NO_ERROR) {
-        static unsigned errors;
-        if (errors < 8) {
-            ++errors;
-            recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
-                               error, dev->state.fvf);
+    if (recomp_audit_draws) {
+        GLenum error = glGetError();
+        if (error != GL_NO_ERROR) {
+            static unsigned errors;
+            if (errors < 8) {
+                ++errors;
+                recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
+                                   error, dev->state.fvf);
+            }
+            return D3D_INVALIDCALL;
         }
-        return D3D_INVALIDCALL;
     }
     if (!drew) {
         AUDIT(indexed ? "Indices/vertices" : "Vertices");

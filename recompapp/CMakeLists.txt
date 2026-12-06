@@ -31,7 +31,7 @@ target_include_directories(recompjni PRIVATE
 )
 
 target_compile_options(recompjni PRIVATE
-    -O2
+    -O3
     -fno-strict-aliasing
     -fwrapv
     -Wno-unused-label

@@ -1,9 +1,17 @@
 #include "d3d9_internal.h"
+#include "android_perfhint.h"
 #include "game_touch.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
 #include <stdlib.h>
+#include <time.h>
+
+static int64_t present_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 struct D3dCompositor {
     GLuint program, sampler, lookup;
@@ -214,8 +222,13 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
         glBlitFramebuffer(from.left, from.top, from.right, from.bottom, to.left,
                           height - to.top, to.right, height - to.bottom, GL_COLOR_BUFFER_BIT, GL_LINEAR);
     }
-    if (glGetError() != GL_NO_ERROR) return D3D_INVALIDCALL;
+    d3d_invalidate_gl_cache(dev);
+    int64_t now_ns = present_now_ns();
+    if (dev->last_present_ns > 0) {
+        recomp_perfhint_frame_done(now_ns - dev->last_present_ns);
+    }
     if (!gles_end_present(++dev->frame, width, height)) return D3D_OCCLUDED;
+    dev->last_present_ns = present_now_ns();
     if (dev->frame == 1)
         recomp_android_log(ANDROID_LOG_INFO, "recomp",
                             "First present: source %d,%d–%d,%d -> %d,%d–%d,%d (%dx%d surface)",

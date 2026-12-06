@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "android_perfhint.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
@@ -186,7 +187,8 @@ static uint32_t reset_device(D3dDevice *dev, uint32_t address, bool reset_state)
         return D3D_OUTOFVIDEOMEMORY;
     }
     uint32_t target = d3d_backbuffer(swap, 0);
-    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, d3d_surface(target), d3d_surface(depth))) {
+    d3d_invalidate_gl_cache(dev);
+    if (!d3d_bind_draw_fbo(dev, d3d_surface(target), d3d_surface(depth))) {
         com_release(depth);
         com_release(swap);
         return D3D_NOTAVAILABLE;
@@ -212,6 +214,7 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
     recomp_write32(out, 0);
     if (creation->adapter || creation->device_type != 1) return D3D_NOTAVAILABLE;
     if (!gles_initialize()) return D3D_NOTAVAILABLE;
+    recomp_perfhint_register_thread();
     D3dDevice *dev = calloc(1, sizeof(*dev));
     if (!dev) return E_OUTOFMEMORY;
     dev->self = com_new(&d3d_device_class, dev);
@@ -346,6 +349,7 @@ D3D_METHOD(Device, CreateOffscreenPlainSurface) {
 }
 
 D3D_GPU_METHOD(Device, UpdateSurface, 5) {
+    DEV;
     D3dSurface *src = d3d_surface(ARG32(1)), *dst = d3d_surface(ARG32(3));
     uint32_t result = D3D_INVALIDCALL;
     if (src && dst) {
@@ -361,12 +365,16 @@ D3D_GPU_METHOD(Device, UpdateSurface, 5) {
         if (!result && x >= 0 && y >= 0 && right <= d->width && bottom <= d->height) {
             to = (D3dRect){ x, y, (int32_t)right, (int32_t)bottom };
             result = d3d_copy_surface(src, &from, dst, &to, false, false);
+            d3d_invalidate_gl_cache(dev);
         } else result = D3D_INVALIDCALL;
     }
     RETURN(result, 5);
 }
 D3D_GPU_METHOD(Device, UpdateTexture, 3) {
-    RETURN(d3d_update_texture(d3d_texture(ARG32(1)), d3d_texture(ARG32(2))), 3);
+    DEV;
+    uint32_t hr = d3d_update_texture(d3d_texture(ARG32(1)), d3d_texture(ARG32(2)));
+    d3d_invalidate_gl_cache(dev);
+    RETURN(hr, 3);
 }
 
 static uint32_t copy_surfaces(uint32_t from, uint32_t from_rect, uint32_t to, uint32_t to_rect,
@@ -381,22 +389,35 @@ static uint32_t copy_surfaces(uint32_t from, uint32_t from_rect, uint32_t to, ui
 }
 
 D3D_GPU_METHOD(Device, GetRenderTargetData, 3) {
-    RETURN(copy_surfaces(ARG32(1), 0, ARG32(2), 0, false, true), 3);
+    DEV;
+    uint32_t hr = copy_surfaces(ARG32(1), 0, ARG32(2), 0, false, true);
+    d3d_invalidate_gl_cache(dev);
+    RETURN(hr, 3);
 }
 D3D_GPU_METHOD(Device, GetFrontBufferData, 3) {
     DEV;
-    RETURN(ARG32(1) ? D3D_INVALIDCALL :
-           copy_surfaces(d3d_backbuffer(dev->swapchain, 0), 0, ARG32(2), 0, false, true), 3);
+    uint32_t hr = ARG32(1) ? D3D_INVALIDCALL :
+           copy_surfaces(d3d_backbuffer(dev->swapchain, 0), 0, ARG32(2), 0, false, true);
+    d3d_invalidate_gl_cache(dev);
+    RETURN(hr, 3);
 }
 D3D_GPU_METHOD(Device, StretchRect, 6) {
-    RETURN(copy_surfaces(ARG32(1), ARG32(2), ARG32(3), ARG32(4), ARG32(5) == 2, false), 6);
+    DEV;
+    uint32_t hr = copy_surfaces(ARG32(1), ARG32(2), ARG32(3), ARG32(4), ARG32(5) == 2, false);
+    d3d_invalidate_gl_cache(dev);
+    RETURN(hr, 6);
 }
 D3D_GPU_METHOD(Device, ColorFill, 4) {
+    DEV;
     D3dSurface *s = d3d_surface(ARG32(1));
     D3dRect rect;
     uint32_t hr = s ? d3d_rect(ARG32(2), d3d_subresource(s->image, s->face, s->level), &rect) :
                        D3D_INVALIDCALL;
-    RETURN(hr ? hr : d3d_fill_surface(s, &rect, ARG32(3)), 4);
+    if (!hr) {
+        hr = d3d_fill_surface(s, &rect, ARG32(3));
+        d3d_invalidate_gl_cache(dev);
+    }
+    RETURN(hr, 4);
 }
 D3D_METHOD(Device, SetRenderTarget) {
     DEV;
@@ -443,7 +464,7 @@ D3D_GPU_METHOD(Device, Clear, 7) {
     uint32_t count = ARG32(1), rects = ARG32(2), flags = ARG32(3);
     if (!target || (count && !rects) || ((flags & 6) && !depth) ||
         ((flags & 4) && !depth->image->format->stencil) ||
-        !d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, target, depth)) {
+        !d3d_bind_draw_fbo(dev, target, depth)) {
         RETURN(D3D_INVALIDCALL, 7);
         return;
     }
@@ -491,6 +512,7 @@ D3D_GPU_METHOD(Device, Clear, 7) {
         glClear(mask);
     }
     if (flags & 1) d3d_surface_changed(target);
+    dev->gl_raster_valid = false;
     RETURN(S_OK, 7);
 }
 

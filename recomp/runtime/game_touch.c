@@ -87,10 +87,14 @@ static struct {
     int slot;
     int64_t start_ms;
     int64_t hold_start_ms;
-    bool dragged, box, order_drag, deferred_press;
+    bool dragged, box, panning, deferred_press;
+    Point pan_prev;
     bool placing, place_has_world, place_rotating;
     Pixel place_pixel;
     Point place_world;
+    bool two_finger_tap;
+    int64_t two_start_ms;
+    Point two_a, two_b;
     float twist_pending;
     bool twisting;
 } gesture;
@@ -293,15 +297,6 @@ static bool order_onto_building(Cpu *cpu, int64_t now_ms) {
     return !second;
 }
 
-static bool selection_hit(Cpu *cpu) {
-    uint32_t building = recomp_read32(SelectedBuilding);
-    if (building) return call(cpu, 0x536137, WorldInput, 0, NULL) == building;
-    if (!recomp_read32(SelectedUnits)) return false;
-    uint32_t unit = pick_unit(cpu);
-    return unit && recomp_read32(unit + 0x240) == recomp_read32(Player) &&
-           recomp_read32(unit + 0x3a8);
-}
-
 static void box_select(void) {
     recomp_write32(BoxX, (uint32_t)gesture.start_pixel.x);
     recomp_write32(BoxY, (uint32_t)gesture.start_pixel.y);
@@ -337,7 +332,9 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
     } else if (gesture.box) {
         last_deselect_ptr = 0;
         call(cpu, 0x533f0d, WorldInput, 0, NULL);
-    } else if ((gesture.dragged && gesture.order_drag) || recomp_read32(Targeting) ||
+    } else if (gesture.panning) {
+        // 1-finger camera pan: never issue an order or click on release.
+    } else if (recomp_read32(Targeting) ||
                (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
         last_deselect_ptr = 0;
@@ -425,19 +422,22 @@ static bool terrain_point(Cpu *cpu, Pixel p, Point *out) {
     return hit && isfinite(out->x) && isfinite(out->y);
 }
 
+static void pan_camera_points(Cpu *cpu, GlesFrame frame, Point a, Point b) {
+    if (!recomp_read32(CameraEnabled) || recomp_read32(CameraLocked)) return;
+    if (a.x == b.x && a.y == b.y) return;
+    Point from, to;
+    if (terrain_point(cpu, map_point(frame, a), &from) &&
+        terrain_point(cpu, map_point(frame, b), &to)) {
+        cpu->xmm[1].f32[0] = guest_float(CameraX) + from.x - to.x;
+        cpu->xmm[2].f32[0] = guest_float(CameraY) + from.y - to.y;
+        call(cpu, 0x4c3c6f, 0, 0, NULL);
+    }
+}
+
 static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
     if (!recomp_read32(CameraEnabled) || recomp_read32(CameraLocked)) return;
     TouchEvent before = gesture.previous;
-    Point a = midpoint(before), b = midpoint(now);
-    if (a.x != b.x || a.y != b.y) {
-        Point from, to;
-        if (terrain_point(cpu, map_point(frame, a), &from) &&
-            terrain_point(cpu, map_point(frame, b), &to)) {
-            cpu->xmm[1].f32[0] = guest_float(CameraX) + from.x - to.x;
-            cpu->xmm[2].f32[0] = guest_float(CameraY) + from.y - to.y;
-            call(cpu, 0x4c3c6f, 0, 0, NULL);
-        }
-    }
+    pan_camera_points(cpu, frame, midpoint(before), midpoint(now));
     Point old_span = { before.second.x - before.first.x, before.second.y - before.first.y };
     Point new_span = { now.second.x - now.first.x, now.second.y - now.first.y };
     float old_dist = hypotf(old_span.x, old_span.y), new_dist = hypotf(new_span.x, new_span.y);
@@ -489,6 +489,7 @@ static void cancel_gesture(Cpu *cpu) {
     if (gesture.mode == Desk && !gesture.deferred_press)
         desk_event(cpu, DeskRelease, off_desk);
     clear_box();
+    gesture.panning = false;
     gesture.placing = false;
     gesture.place_rotating = false;
     gesture.mode = Idle;
@@ -554,13 +555,14 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.start = event.first;
         gesture.start_pixel = p;
         gesture.start_ms = event.time_ms;
+        gesture.hold_start_ms = monotonic_ms();
         gesture.dragged = false;
-        gesture.order_drag = false;
+        gesture.panning = false;
+        gesture.pan_prev = event.first;
         gesture.placing = false;
         gesture.place_rotating = false;
         if (!popup && cutscene_skippable(cpu)) {
             gesture.mode = CutsceneSkip;
-            gesture.hold_start_ms = monotonic_ms();
         } else if (world && slot >= 0) {
             gesture.mode = Group;
             gesture.slot = slot;
@@ -586,8 +588,6 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                     gesture.place_pixel = p;
                     gesture.place_has_world = terrain_point(cpu, p, &gesture.place_world);
                     call(cpu, 0x533feb, 0, 0, NULL);
-                } else {
-                    gesture.order_drag = selection_hit(cpu);
                 }
             }
         }
@@ -599,18 +599,32 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             gesture.mode = WaitForUp;
         } else if (world && event.count == 2 && gesture.mode == World) {
             clear_box();
+            gesture.panning = false;
             gesture.placing = false;
             gesture.place_rotating = false;
             gesture.mode = Camera;
             gesture.previous = event;
+            gesture.two_finger_tap = true;
+            gesture.two_start_ms = event.time_ms;
+            gesture.two_a = event.first;
+            gesture.two_b = event.second;
             gesture.twist_pending = 0;
             gesture.twisting = false;
         } else if (gesture.mode == Camera) {
+            gesture.two_finger_tap = false;
             gesture.mode = WaitForUp;
         }
         break;
     case AMOTION_EVENT_ACTION_POINTER_UP:
-        if (gesture.mode == Camera) gesture.mode = WaitForUp;
+        if (gesture.mode == Camera) {
+            if (world && gesture.two_finger_tap &&
+                event.time_ms - gesture.two_start_ms <= 300 && has_selection()) {
+                last_deselect_ptr = 0;
+                clear_selection(cpu);
+            }
+            gesture.two_finger_tap = false;
+            gesture.mode = WaitForUp;
+        }
         break;
     case AMOTION_EVENT_ACTION_MOVE:
     case AMOTION_EVENT_ACTION_UP: {
@@ -645,13 +659,26 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 }
                 break;
             }
+            if (gesture.box) {
+                world_point(p);
+                if (ended && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
+                    finish_world(cpu, event.time_ms);
+                }
+                break;
+            }
+            if (gesture.dragged && !recomp_read32(Placing) && !recomp_read32(Targeting)) {
+                gesture.panning = true;
+                if (!ended) {
+                    pan_camera_points(cpu, frame, gesture.pan_prev, event.first);
+                    gesture.pan_prev = event.first;
+                }
+                break;
+            }
             world_point(p);
             if (ended && slot >= 0 && has_selection()) {
                 group_command(cpu, 0x5a7a3d, slot);
-            } else if (slot < 0 && (gesture.box || (on_frame && !hud_hit(cpu, p))) &&
+            } else if (slot < 0 && on_frame && !hud_hit(cpu, p) &&
                        !call(cpu, 0x4e49bf, 0, 0, NULL)) {
-                if (gesture.dragged && !gesture.order_drag && !recomp_read32(Placing) &&
-                    !recomp_read32(Targeting)) box_select();
                 if (ended) finish_world(cpu, event.time_ms);
             }
             break;
@@ -660,7 +687,18 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             break;
         case Camera:
             if (!ended && world && event.count == 2) {
-                camera_motion(cpu, frame, event);
+                if (gesture.two_finger_tap) {
+                    const float tap_slop = 16 * atomic_load(&dp_scale);
+                    if (fabsf(event.first.x - gesture.two_a.x) > tap_slop ||
+                        fabsf(event.first.y - gesture.two_a.y) > tap_slop ||
+                        fabsf(event.second.x - gesture.two_b.x) > tap_slop ||
+                        fabsf(event.second.y - gesture.two_b.y) > tap_slop) {
+                        gesture.two_finger_tap = false;
+                    }
+                }
+                if (!gesture.two_finger_tap) {
+                    camera_motion(cpu, frame, event);
+                }
                 gesture.previous = event;
             }
             break;
@@ -676,6 +714,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         }
         if (ended) {
             clear_box();
+            gesture.panning = false;
             gesture.placing = false;
             gesture.place_rotating = false;
             gesture.mode = Idle;
@@ -738,29 +777,21 @@ static bool point_near_control(uint32_t ctrl, GlesFrame frame, Pixel p) {
            ny >= ey - 0.02f && ny <= ey + eh + 0.02f;
 }
 
-static uint32_t fixed_menu_panel_id;
-
 static void fix_main_menu_labels(Cpu *cpu) {
     // On displays wider than 16:9, Battle Realms's fn_00545fb1 scales the 5 main
     // menu labels' left edge toward 0.5 by (16/9)/aspect, pushing "Multiplayer"
-    // and "Load Game" into the central Yin Yang medallion. Nudge those two side
-    // labels clear of the Yin Yang once per main-menu instance.
+    // and "Load Game" into the central Yin Yang medallion. Check continuously
+    // while the main menu is active because returning from Skirmish/Campaign
+    // recreates the panel with the same panel ID and resets the label positions.
     uint32_t menu_id = recomp_read32(0x7ddcb8);
-    if (!menu_id) {
-        fixed_menu_panel_id = 0;
-        return;
-    }
-    if (menu_id == fixed_menu_panel_id) return;
+    if (!menu_id) return;
     if (!call(cpu, 0x651628, 0, 1, &menu_id)) return;
 
     uint32_t width = 0, height = 0;
     gles_display_size(&width, &height);
     if (!width || !height) return;
     float aspect = (float)width / (float)height;
-    if (aspect <= 1.78f) {
-        fixed_menu_panel_id = menu_id;
-        return;
-    }
+    if (aspect <= 1.78f) return;
 
     // The Yin Yang gear radius is ~0.240 of screen height; reserve 0.252/aspect
     // from screen center x = 0.5 on each side so the labels have clean margin.
@@ -768,12 +799,10 @@ static void fix_main_menu_labels(Cpu *cpu) {
     const uint32_t label_globals[5] = {
         0x7ddd54u, 0x7ddd58u, 0x7ddd50u, 0x7ddd48u, 0x7ddd4cu
     };
-    int seen = 0;
     for (int i = 0; i < 5; ++i) {
         uint32_t wrapper = recomp_read32(label_globals[i]);
         uint32_t ctrl = wrapper ? recomp_read32(wrapper + 8) : 0;
         if (!ctrl) continue;
-        ++seen;
         float x = guest_float(ctrl + 0x1c);
         float y = guest_float(ctrl + 0x20);
         float w = guest_float(ctrl + 0x74);
@@ -788,7 +817,7 @@ static void fix_main_menu_labels(Cpu *cpu) {
             float min_left = 0.5f + half_gap;
             if (x < min_left) new_x = min_left;
         }
-        if (new_x != x) {
+        if (fabsf(new_x - x) > 0.0005f) {
             uint32_t vt = recomp_read32(ctrl);
             uint32_t set_pos = vt ? recomp_read32(vt + 0x18) : 0;
             if (set_pos) {
@@ -797,13 +826,9 @@ static void fix_main_menu_labels(Cpu *cpu) {
                 memcpy(&yb, &y, sizeof(yb));
                 const uint32_t args[] = { xb, yb };
                 call(cpu, set_pos, ctrl, 2, args);
-                __android_log_print(ANDROID_LOG_INFO, "recomp-ui",
-                                    "main-menu label[%d] x %.4f -> %.4f (w=%.4f y=%.4f gap=%.4f)",
-                                    i, x, new_x, w, y, half_gap);
             }
         }
     }
-    if (seen == 5) fixed_menu_panel_id = menu_id;
 }
 
 void recomp_touch_frame(Cpu *cpu) {
@@ -876,6 +901,14 @@ void recomp_touch_frame(Cpu *cpu) {
         sample_groups(cpu);
     }
     update_text_input(cpu, tapped_edit);
+    if (gesture.mode == World && !gesture.dragged && !gesture.panning &&
+        !gesture.box && !gesture.placing && !recomp_read32(Placing) &&
+        !recomp_read32(Targeting)) {
+        uint32_t desk = active_desk(), panel = top_panel(desk);
+        if (world_ready(panel) && monotonic_ms() - gesture.hold_start_ms >= 240) {
+            box_select();
+        }
+    }
     if (gesture.mode == CutsceneSkip) {
         if (!cutscene_skippable(cpu)) {
             gesture.mode = Idle;

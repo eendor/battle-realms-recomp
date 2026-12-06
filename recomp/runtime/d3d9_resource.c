@@ -186,29 +186,92 @@ bool d3d_realize_image(D3dImage *image) {
 
 bool d3d_upload_image(D3dImage *image) {
     if (!d3d_realize_image(image)) return false;
-    glBindTexture(image->target, image->name);
-    glTexParameteri(image->target, GL_TEXTURE_BASE_LEVEL, image->lod);
-    for (unsigned face = 0; face < image->faces; ++face) {
-        for (unsigned level = 0; level < image->levels; ++level) {
-            D3dLevel *sub = d3d_subresource(image, face, level);
-            if (!sub->dirty || !sub->shadow || image->format->depth) continue;
-            size_t slice = (size_t)sub->width * sub->height * 4;
-            uint8_t *rgba = malloc(slice * sub->depth);
-            if (!rgba) return false;
-            for (unsigned z = 0; z < sub->depth; ++z)
-                d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
-                            sub->width, sub->height, rgba + slice * z);
-            if (image->target == GL_TEXTURE_3D)
-                glTexSubImage3D(image->target, level, 0, 0, 0, sub->width, sub->height,
-                               sub->depth, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            else
-                glTexSubImage2D(image_face(image, face), level, 0, 0, sub->width, sub->height,
-                               GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-            free(rgba);
-            if (glGetError() != GL_NO_ERROR) return false;
-            sub->dirty = false;
-        }
+    bool need_lod = (image->uploaded_lod != image->lod);
+    if (!image->any_dirty && !need_lod) {
+        glBindTexture(image->target, image->name);
+        return true;
     }
+    glBindTexture(image->target, image->name);
+    if (need_lod) {
+        glTexParameteri(image->target, GL_TEXTURE_BASE_LEVEL, image->lod);
+        image->uploaded_lod = image->lod;
+    }
+    if (image->any_dirty) {
+        for (unsigned face = 0; face < image->faces; ++face) {
+            for (unsigned level = 0; level < image->levels; ++level) {
+                D3dLevel *sub = d3d_subresource(image, face, level);
+                if (!sub->dirty || !sub->shadow || image->format->depth) continue;
+                size_t slice = (size_t)sub->width * sub->height * 4;
+                uint8_t *rgba = malloc(slice * sub->depth);
+                if (!rgba) return false;
+                for (unsigned z = 0; z < sub->depth; ++z)
+                    d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
+                                sub->width, sub->height, rgba + slice * z);
+                if (image->target == GL_TEXTURE_3D)
+                    glTexSubImage3D(image->target, level, 0, 0, 0, sub->width, sub->height,
+                                   sub->depth, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                else
+                    glTexSubImage2D(image_face(image, face), level, 0, 0, sub->width, sub->height,
+                                   GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                free(rgba);
+                sub->dirty = false;
+            }
+        }
+        image->any_dirty = false;
+    }
+    return true;
+}
+
+void d3d_invalidate_gl_cache(D3dDevice *dev) {
+    if (!dev) return;
+    dev->gl_cache_valid = false;
+    dev->gl_fbo_bound = false;
+    dev->gl_program = 0;
+    dev->gl_raster_valid = false;
+    memset(dev->gl_tex, 0, sizeof(dev->gl_tex));
+}
+
+bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth) {
+    if (color && !color->image->name) {
+        if (!d3d_realize_image(color->image)) return false;
+        dev->gl_tex[0] = 0;
+    }
+    if (color && color->image->any_dirty) {
+        if (!d3d_upload_image(color->image)) return false;
+        dev->gl_tex[0] = 0;
+    }
+    if (depth && !depth->image->name) {
+        if (!d3d_realize_image(depth->image)) return false;
+        dev->gl_tex[0] = 0;
+    }
+    GLuint c_tex = color ? color->image->name : 0;
+    unsigned c_face = color ? color->face : 0;
+    unsigned c_lvl = color ? color->level : 0;
+    GLuint d_tex = depth ? depth->image->name : 0;
+    unsigned d_lvl = depth ? depth->level : 0;
+    bool stencil = depth && depth->image->format->stencil;
+    if (dev->gl_fbo_bound &&
+        dev->gl_fbo_color_tex == c_tex &&
+        dev->gl_fbo_color_face == c_face &&
+        dev->gl_fbo_color_level == c_lvl &&
+        dev->gl_fbo_depth_tex == d_tex &&
+        dev->gl_fbo_depth_level == d_lvl &&
+        dev->gl_fbo_stencil == stencil) {
+        return true;
+    }
+    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, color, depth)) {
+        dev->gl_fbo_bound = false;
+        return false;
+    }
+    dev->gl_fbo_bound = true;
+    dev->gl_fbo_color_tex = c_tex;
+    dev->gl_fbo_color_face = c_face;
+    dev->gl_fbo_color_level = c_lvl;
+    dev->gl_fbo_depth_tex = d_tex;
+    dev->gl_fbo_depth_level = d_lvl;
+    dev->gl_fbo_stencil = stencil;
+    // d3d_attach bound color->image on unit 0; clear unit 0 tex cache.
+    dev->gl_tex[0] = 0;
     return true;
 }
 
@@ -357,6 +420,7 @@ static uint32_t unlock_image(D3dImage *image, unsigned face, unsigned level) {
         }
         sub->dirty = true;
         sub->gpu_written = false;
+        image->any_dirty = true;
     }
     guest_free(sub->locked_ptr);
     sub->locked_ptr = 0;
@@ -388,6 +452,7 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
         for (unsigned i = 0; i < rows; ++i, p += s->pitch, q += d->pitch)
             memcpy(q, p, bytes);
         d->dirty = true;
+        dst->image->any_dirty = true;
         return S_OK;
     }
     if (dst->image->format->block != 1) return D3D_INVALIDCALL;
@@ -433,6 +498,7 @@ uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst) {
             else memset(to->shadow, 0, size);
             to->dirty = true;
             to->gpu_written = false;
+            dst->any_dirty = true;
         }
     if (dst->usage & D3D_USAGE_AUTOGEN) {
         if (!d3d_upload_image(dst)) return D3D_OUTOFVIDEOMEMORY;
@@ -682,7 +748,7 @@ bool d3d_bind_buffer(D3dBuffer *buffer) {
     if (initial || buffer->discard) {
         glBufferData(target, buffer->length, NULL,
                      buffer->usage & D3D_USAGE_DYNAMIC ? GL_STREAM_DRAW : GL_STATIC_DRAW);
-        if (glGetError() != GL_NO_ERROR) {
+        if (initial && glGetError() != GL_NO_ERROR) {
             glDeleteBuffers(1, &buffer->name);
             buffer->name = 0;
             return false;
@@ -692,7 +758,6 @@ bool d3d_bind_buffer(D3dBuffer *buffer) {
     if (buffer->dirty_end > buffer->dirty_begin) {
         glBufferSubData(target, buffer->dirty_begin, buffer->dirty_end - buffer->dirty_begin,
                         guest_ptr(buffer->data + buffer->dirty_begin));
-        if (glGetError() != GL_NO_ERROR) return false;
         buffer->dirty_begin = buffer->dirty_end = 0;
     }
     return true;

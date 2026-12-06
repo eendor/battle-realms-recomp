@@ -10,13 +10,13 @@ keyboard events.
 | --- | --- |
 | Tap a menu, dialog or HUD control | Invoke its original command. On a dialog, the tap stays bound to the panel it started on. |
 | Tap a friendly unit or building | Select it. |
-| Double-tap an already-selected unit or building | Deselect all selected units and buildings. |
+| Two-finger quick tap anywhere (or double-tap a selected unit/building) | Deselect all selected units and buildings. |
 | Tap a friendly building with units selected; tap twice | Issue the contextual order (enter, train, repair); double-tap to select the building instead. |
-| Tap terrain or a target with units selected | Use the original contextual order. |
-| Drag from a selected unit or building | Issue the contextual order at the release point. |
-| Drag across the world away from the selection | Box-select. |
+| Tap terrain or a target with units selected | Use the original contextual order (move, attack, gather, rally). |
+| Swipe 1 finger across the world | Pan the camera smoothly across the entire map. |
+| Press & hold 1 finger (~0.24 s), then drag | Box-select units inside the marquee. |
 | Hold & drag while placing a building, then release | Locks the building at the touch spot, rotates its facing direction while you drag, and builds on release if valid. Quick tap places at default facing; dragging onto the HUD or adding a second finger cancels without building. |
-| Slide two fingers, pinch, or deliberately twist on the world | Pan across the entire map, zoom, or rotate the camera. Rotation starts after about 8 degrees of twist. |
+| Pinch or deliberately twist with two fingers on the world | Zoom or rotate the camera (rotation starts after about 8 degrees of twist; two-finger drag also pans). |
 | Hold 1 finger for ~0.75 s during a cutscene | Skip skippable in-engine cutscenes. |
 | Android Back button / gesture | Maps to Escape (close dialogs, go back in menus, cancel placement, pause menu). |
 | Tap an editable text field (Save Game, player name) | Opens Android's soft keyboard and routes text, Backspace, Delete, and Enter to the focused control. |

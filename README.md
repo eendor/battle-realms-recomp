@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v03-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v04-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -20,11 +20,13 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[Download BattleRealmsRecomp-v0.3-launcher.apk (~89 MB) — GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases/latest)**
+- **[Download BattleRealmsRecomp-v0.4-launcher.apk (~89 MB) — GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases/latest)**
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.3-launcher.apk` or open the APK on your phone).
+BattleRealmsRecomp-v0.4-launcher.apk` or open the APK on your phone). Future
+updates are delivered automatically via the built-in in-app updater (keeping
+your game data and saves intact).
 
 > **First launch note:** The Launcher APK contains zero game assets (~89 MB).
 > On first launch, it automatically downloads the game data archive (~1.84 GB)
@@ -33,42 +35,39 @@ BattleRealmsRecomp-v0.3-launcher.apk` or open the APK on your phone).
 > archive automatically so your phone never wastes double storage. Subsequent
 > launches boot straight into *Battle Realms* in seconds.
 
-## What's new in v0.3-recomp
+## What's new in v0.4-recomp
 
-- **Lightweight ~89 MB Launcher APK + automatic downloader:** No more 2 GB
-  APK downloads or ~4.6 GB double-storage usage. Install the clean ~89 MB APK
-  directly from GitHub Releases; on first launch it automatically fetches and
-  installs the game data with progress readout, mirror failover, resume support,
-  and automatic cleanup of the temporary ZIP. (Local `-PbundleGameData=true`
-  bundled builds remain supported for developers.)
-- **Building placement directional rotation:** Touch and hold at your desired
-  build spot to lock the building footprint, drag to rotate its directional
-  facing live in 360°, and release to build when valid. Quick-tapping places at
-  the default facing; dragging onto the HUD or adding a second finger cancels
-  without building.
-- **Double-tap to deselect units & buildings:** Double-tapping an
-  already-selected unit or building clears the current selection using the
-  original engine deselection handlers (`0x5A73CB` / `0x5A7826`).
-- **Fast startup:** Both `Battle Realms.xlsx` workbook loads (`fn_00606bb3`
-  and `fn_005bf055`) use compact CRC32-keyed live-span snapshots (`~3.9 MiB` +
-  `~31 KiB`), cutting workbook loading from ~110 s to under 60 ms on the test
-  Redmi (first frame at ~5 s, main menu at ~19–21 s including the intro Yin
-  Yang splash; previously ~97–125 s).
-- **Clean quit, hold-to-skip cutscenes & Android Back:** Pressing **Quit**
-  closes the activity cleanly on `ExitProcess(0)`. Hold a single finger for
-  ~0.75 s during any skippable in-engine cutscene to skip it. Android Back maps
-  to Escape in-game.
-- **Soft keyboard & text input:** Editable in-game text fields (Save Game name,
-  multiplayer player name, chat) automatically open Android's soft keyboard and
-  route characters, Backspace, Delete, and Enter directly to the focused UI
-  control.
-- **Full-map camera panning & ultrawide menu fix:** Two-finger panning and
-  minimap jumps reach 100% of the map (including edge/corner spawns), and the
-  main menu *Multiplayer* and *Load Game* labels stay clear of the central Yin
-  Yang medallion on >16:9 displays.
-- **Campaign & LAN:** Includes the open-source Goldberg (`gbe_fork`)
-  `steam_api.dll` runtime for offline LAN and supports all **67** campaign
-  script DLLs.
+- **Major FPS & rendering optimizations for big battles:**
+  - Eliminated per-draw FBO re-attachments and `glCheckFramebufferStatus()`
+    checks in `d3d9_resource.c` (preventing tiled-GPU render-pass splits on
+    Mali/Adreno).
+  - Removed per-draw `glGetError()` pipeline stalls and per-vertex
+    `inverse(mat3)` / `inverse(mat4)` shader math (precomputed once on CPU per
+    draw with compacted active light loops).
+  - Added GLES3 state caching (programs, uniforms, textures, samplers, raster
+    state, vertex attribute masks) plus 4 MiB / 1 MiB `glMapBufferRange`
+    streaming ring buffers for `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`.
+  - Added Android **ADPF Performance Hints** (`android_perfhint.c`) and
+    upgraded runtime compilation to **`-O3`** to keep big CPU cores boosted
+    during heavy battles.
+- **Refined touch controls:**
+  - **1-finger swipe** pans the camera smoothly across the entire map.
+  - **Press & hold (~0.24 s) + drag** box-selects units.
+  - **Two-finger quick tap anywhere** immediately deselects all selected units
+    and buildings (double-tapping a selected unit/building also works).
+  - **Building placement rotation:** Touch & hold to lock position, drag to
+    rotate facing direction live in 360°, release to build when valid.
+- **In-app launcher auto-updater:** Automatically checks for newer releases on
+  startup and downloads + installs updates in-place (preserving downloaded game
+  data and saved games).
+- **Post-Skirmish ultrawide menu fix:** Keeps *Multiplayer* and *Load Game*
+  clear of the Yin Yang medallion even after returning from a Skirmish or
+  Campaign match.
+- **Lightweight ~89 MB Launcher APK + fast startup:** First-launch automatic
+  game data downloader with temp-ZIP cleanup, ~16 s cold boot to Main Menu via
+  pre-built workbook caches, soft keyboard for Save Game / text boxes,
+  hold-to-skip cutscenes, Android Back → Escape, clean quit, and all **67**
+  campaign DLLs + Goldberg offline LAN.
 
 Thanks to [@shietgrupe-cpu13](https://github.com/shietgrupe-cpu13) for the
 launcher architecture, building rotation, and double-tap deselect suggestions!

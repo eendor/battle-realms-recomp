@@ -2,12 +2,15 @@ package org.battlerealms.recomp;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -29,18 +32,27 @@ import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
-import android.window.OnBackInvokedDispatcher;
+import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.window.OnBackInvokedDispatcher;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.RandomAccessFile;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.CRC32;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -48,16 +60,29 @@ import java.util.zip.ZipFile;
 /**
  * Loads the statically recompiled Battle Realms image and runs it.
  *
- * <p>The APK bundles the original executable. It is extracted once into the
- * app's private storage because the recompiled image maps it with mmap and
- * reads its sections in place, which needs a real file rather than an asset
- * stream.
+ * <p>Supports two packaging modes:
+ * <ul>
+ *   <li><b>Launcher mode</b> (default for public releases): a lightweight ~89 MB
+ *       APK with zero game files inside. On first launch it automatically
+ *       downloads the game data archive from configured mirrors (with resume
+ *       and failover), extracts it into app-private storage, deletes the
+ *       temporary archive to save space, and launches straight into the game.
+ *   <li><b>Bundled mode</b> (local full builds): extracts bundled game assets
+ *       from {@code assets/game/} once into app-private storage.
+ * </ul>
  */
 public final class BootActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "recomp";
     private static final String GUEST_EXE = "Battle_Realms_F.exe";
+    private static final String WORKBOOK = "Battle Realms.xlsx";
     private static final String STEAM_DLL = "steam_api.dll";
     private static final String GAME_ASSETS = "assets/game/";
+    private static final String RUNTIME_ASSETS = "assets/runtime/";
+
+    private static final String[] REQUIRED_DIRS = {
+        "Interface", "Levels", "Models", "Sound", "Terrain", "Textures", "Scripts"
+    };
+
     private static volatile String sessionReport;
     private static volatile boolean filesReady;
     private static volatile boolean firstBoot;
@@ -82,18 +107,28 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeKey(int kind, int ch);
     private static native int nativeTextInputSerial();
     private static native boolean nativeHasGuestFrame();
-    private static native String nativeBoot(String exePath, String installDir,
+    private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
 
     private TextView output;
     private TextView loadingLabel;
     private FrameLayout loading;
+    private FrameLayout downloader;
+    private TextView dlTitle;
+    private TextView dlStatus;
+    private TextView dlDetail;
+    private ProgressBar dlProgress;
+    private Button retryButton;
     private ScrollView status;
     private TextInputSink textInputSink;
     private int lastTextSerial;
     private boolean surfaceReady;
     private boolean resumed;
+    private boolean bundledApk;
+    private boolean readyToBoot;
+    private volatile boolean downloadActive;
+    private volatile boolean downloadCancelled;
     private WifiManager.MulticastLock lanLock;
 
     private final Runnable refreshStatus = new Runnable() {
@@ -108,14 +143,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 }
                 hideSoftKeyboard();
                 loading.setVisibility(View.GONE);
+                downloader.setVisibility(View.GONE);
                 output.setText(report);
                 status.setVisibility(View.VISIBLE);
                 return;
             }
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
+                downloader.setVisibility(View.GONE);
                 syncSoftKeyboard();
-            } else if (filesReady) {
+            } else if (readyToBoot && filesReady) {
                 String target = firstBoot
                     ? "Loading Battle Realms…\nFirst launch may take a moment"
                     : "Loading Battle Realms…";
@@ -151,11 +188,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
         addLoadingScreen(root);
+        addDownloaderScreen(root);
 
         output = new TextView(this);
         output.setTextColor(Color.WHITE);
         output.setTextSize(13f);
-        output.setTypeface(android.graphics.Typeface.MONOSPACE);
+        output.setTypeface(Typeface.MONOSPACE);
         status = new ScrollView(this);
         status.setBackgroundColor(Color.BLACK);
         status.setVisibility(View.GONE);
@@ -168,10 +206,41 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                 OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
         }
+
+        bundledApk = hasBundledGameAssets(this);
+        initStartupMode();
+    }
+
+    private void initStartupMode() {
+        File gameDir = new File(getFilesDir(), "game");
+        boolean forceDownloader = getIntent().getBooleanExtra("downloader", false);
+        if (bundledApk || (!forceDownloader && validateGameDir(gameDir) == null)) {
+            readyToBoot = true;
+            downloader.setVisibility(View.GONE);
+            loading.setVisibility(View.VISIBLE);
+            return;
+        }
+
+        readyToBoot = false;
+        loading.setVisibility(View.GONE);
+        downloader.setVisibility(View.VISIBLE);
+
+        List<String> mirrors = getConfiguredMirrors();
+        if (!mirrors.isEmpty()) {
+            startDownload(mirrors);
+        } else {
+            dlTitle.setText("Game Data Download Unavailable");
+            dlStatus.setText("No download mirror is configured in this build.");
+            dlDetail.setText("Please install a release build with configured game data mirrors.");
+            dlProgress.setIndeterminate(false);
+            dlProgress.setProgress(0);
+            retryButton.setVisibility(View.GONE);
+        }
     }
 
     private void handleBack() {
-        if (sessionReport != null) {
+        if (sessionReport != null || !readyToBoot) {
+            downloadCancelled = true;
             finish();
         } else if (nativeHasGuestFrame()) {
             nativeBack();
@@ -355,6 +424,22 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return Math.round(amount * getResources().getDisplayMetrics().density);
     }
 
+    private Button makeStyledButton(String text, int bgColor, int textColor) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextColor(textColor);
+        button.setTextSize(14f);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setPadding(dp(20), dp(10), dp(20), dp(10));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(dp(1), 0x44FFFFFF);
+        button.setBackground(bg);
+        return button;
+    }
+
     private void addLoadingScreen(FrameLayout root) {
         loading = new FrameLayout(this);
         loading.setBackgroundColor(Color.BLACK);
@@ -383,6 +468,444 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void addDownloaderScreen(FrameLayout root) {
+        downloader = new FrameLayout(this);
+        downloader.setBackgroundColor(Color.BLACK);
+        downloader.setVisibility(View.GONE);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setGravity(Gravity.CENTER_HORIZONTAL);
+        content.setPadding(dp(28), dp(20), dp(28), dp(20));
+
+        int logo = getResources().getIdentifier("br_logo", "drawable", getPackageName());
+        if (logo != 0) {
+            ImageView image = new ImageView(this);
+            image.setImageResource(logo);
+            image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            int width = Math.min(300, getResources().getConfiguration().screenWidthDp - 80);
+            content.addView(image, new LinearLayout.LayoutParams(dp(Math.max(120, width)), dp(96)));
+        }
+
+        dlTitle = new TextView(this);
+        dlTitle.setText("Downloading Battle Realms Data");
+        dlTitle.setTextColor(0xFFD9B26F);
+        dlTitle.setTextSize(16f);
+        dlTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        dlTitle.setGravity(Gravity.CENTER);
+        dlTitle.setPadding(0, dp(8), 0, dp(4));
+        content.addView(dlTitle);
+
+        dlStatus = new TextView(this);
+        dlStatus.setText("Connecting to server…");
+        dlStatus.setTextColor(0xFFFFFFFF);
+        dlStatus.setTextSize(14f);
+        dlStatus.setGravity(Gravity.CENTER);
+        content.addView(dlStatus);
+
+        dlProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        dlProgress.setMax(1000);
+        dlProgress.setIndeterminate(true);
+        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(dp(440), dp(14));
+        barLp.topMargin = dp(12);
+        barLp.bottomMargin = dp(8);
+        content.addView(dlProgress, barLp);
+
+        dlDetail = new TextView(this);
+        dlDetail.setText("One-time download. Temporary archive is removed automatically after install.");
+        dlDetail.setTextColor(0xFFAAAAAA);
+        dlDetail.setTextSize(12f);
+        dlDetail.setGravity(Gravity.CENTER);
+        content.addView(dlDetail);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+        buttons.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams btnRowLp = new LinearLayout.LayoutParams(-2, -2);
+        btnRowLp.topMargin = dp(14);
+
+        retryButton = makeStyledButton("Retry Download", 0xFFB8862D, 0xFF101010);
+        retryButton.setVisibility(View.GONE);
+        retryButton.setOnClickListener(v -> startDownload(getConfiguredMirrors()));
+        buttons.addView(retryButton, new LinearLayout.LayoutParams(-2, -2));
+
+        content.addView(buttons, btnRowLp);
+        downloader.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        root.addView(downloader, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private List<String> getConfiguredMirrors() {
+        List<String> list = new ArrayList<>();
+        String extraUrl = getIntent().getStringExtra("pack_url");
+        if (extraUrl != null && !extraUrl.trim().isEmpty()) {
+            list.add(extraUrl.trim());
+        }
+        int resId = getResources().getIdentifier("data_pack_urls", "string", getPackageName());
+        if (resId != 0) {
+            String raw = getString(resId);
+            if (raw != null && !raw.trim().isEmpty()) {
+                for (String part : raw.split("\\|")) {
+                    String trimmed = part.trim();
+                    if (!trimmed.isEmpty() && !list.contains(trimmed)) {
+                        list.add(trimmed);
+                    }
+                }
+            }
+        }
+        return list;
+    }
+
+    private void updateDlUi(String title, String statusText, String detail,
+                            boolean indeterminate, int progressPermille, boolean showRetry) {
+        runOnUiThread(() -> {
+            if (title != null) dlTitle.setText(title);
+            if (statusText != null) dlStatus.setText(statusText);
+            if (detail != null) dlDetail.setText(detail);
+            dlProgress.setIndeterminate(indeterminate);
+            if (!indeterminate && progressPermille >= 0) {
+                dlProgress.setProgress(Math.max(0, Math.min(1000, progressPermille)));
+            }
+            retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
+        });
+    }
+
+    private void startDownload(List<String> mirrors) {
+        if (downloadActive || mirrors.isEmpty()) return;
+        downloadActive = true;
+        downloadCancelled = false;
+        updateDlUi("Downloading Battle Realms Data", "Connecting…",
+            "Keep the app open. Downloads automatically resume if interrupted.",
+            true, 0, false);
+
+        Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            File partFile = new File(appCtx.getFilesDir(), "game_download.zip.part");
+            File gameDir = new File(appCtx.getFilesDir(), "game");
+            String lastError = "No mirror succeeded";
+            boolean downloaded = false;
+
+            for (int i = 0; i < mirrors.size() && !downloadCancelled; ++i) {
+                String mirrorUrl = normalizeDownloadUrl(mirrors.get(i));
+                String mirrorLabel = "Mirror " + (i + 1) + " of " + mirrors.size();
+                try {
+                    Log.i(TAG, "Downloading game data from " + mirrorLabel + ": " + mirrorUrl);
+                    downloadWithResume(mirrorUrl, partFile, mirrorLabel);
+                    downloaded = true;
+                    break;
+                } catch (IOException e) {
+                    lastError = e.getMessage();
+                    Log.w(TAG, mirrorLabel + " failed: " + lastError, e);
+                }
+            }
+
+            if (downloadCancelled) {
+                downloadActive = false;
+                return;
+            }
+            if (!downloaded) {
+                downloadActive = false;
+                updateDlUi("Download Paused", "Failed: " + lastError,
+                    "Check your internet connection and tap Retry to resume from where it stopped.",
+                    false, dlProgress.getProgress(), true);
+                return;
+            }
+
+            try {
+                extractGameZip(partFile, gameDir);
+                if (partFile.exists()) partFile.delete();
+                String check = validateGameDir(gameDir);
+                if (check != null) {
+                    throw new IOException("Extracted archive is incomplete (" + check + ")");
+                }
+                downloadActive = false;
+                runOnUiThread(() -> {
+                    readyToBoot = true;
+                    downloader.setVisibility(View.GONE);
+                    loading.setVisibility(View.VISIBLE);
+                    maybeStartGuest();
+                });
+            } catch (IOException e) {
+                Log.e(TAG, "Extraction failed", e);
+                if (partFile.exists()) partFile.delete();
+                downloadActive = false;
+                updateDlUi("Install Failed", e.getMessage(),
+                    "The downloaded file may be corrupted. Tap Retry to download again.",
+                    false, 0, true);
+            }
+        }, "game-downloader").start();
+    }
+
+    private static final Pattern PIXELDRAIN_RE = Pattern.compile(
+        "https?://(?:www\\.)?pixeldrain\\.com/u/([A-Za-z0-9_-]+)");
+    private static final Pattern GDRIVE_FILE_RE = Pattern.compile(
+        "https?://drive\\.google\\.com/file/d/([A-Za-z0-9_-]+)");
+    private static final Pattern GDRIVE_ID_RE = Pattern.compile(
+        "https?://drive\\.google\\.com/(?:open|uc)\\?.*\\bid=([A-Za-z0-9_-]+)");
+
+    private static String normalizeDownloadUrl(String url) {
+        Matcher m = PIXELDRAIN_RE.matcher(url);
+        if (m.find()) {
+            return "https://pixeldrain.com/api/file/" + m.group(1) + "?download";
+        }
+        m = GDRIVE_FILE_RE.matcher(url);
+        if (m.find()) {
+            return "https://drive.usercontent.google.com/download?id=" + m.group(1)
+                + "&export=download&confirm=t";
+        }
+        m = GDRIVE_ID_RE.matcher(url);
+        if (m.find()) {
+            return "https://drive.usercontent.google.com/download?id=" + m.group(1)
+                + "&export=download&confirm=t";
+        }
+        if (url.contains("dropbox.com/") && url.contains("dl=0")) {
+            return url.replace("dl=0", "dl=1");
+        }
+        return url;
+    }
+
+    private HttpURLConnection openFollowingRedirects(String startUrl, long rangeStart)
+            throws IOException {
+        String current = startUrl;
+        for (int hops = 0; hops < 10; ++hops) {
+            HttpURLConnection conn = (HttpURLConnection) new URL(current).openConnection();
+            conn.setInstanceFollowRedirects(false);
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", "BattleRealmsRecomp-Android/0.3");
+            if (rangeStart > 0) {
+                conn.setRequestProperty("Range", "bytes=" + rangeStart + "-");
+            }
+            int code = conn.getResponseCode();
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (loc == null || loc.isEmpty()) {
+                    throw new IOException("Redirect without Location header");
+                }
+                current = new URL(new URL(current), loc).toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private void downloadWithResume(String url, File partFile, String mirrorLabel)
+            throws IOException {
+        long existing = partFile.isFile() ? partFile.length() : 0;
+        if (existing > 0 && existing < 4) {
+            partFile.delete();
+            existing = 0;
+        }
+
+        HttpURLConnection conn = openFollowingRedirects(url, existing);
+        try {
+            int code = conn.getResponseCode();
+            if (code == 416 && existing > 0) {
+                // Already downloaded completely or size changed; verify header below.
+                conn.disconnect();
+                if (hasZipMagic(partFile)) return;
+                partFile.delete();
+                existing = 0;
+                conn = openFollowingRedirects(url, 0);
+                code = conn.getResponseCode();
+            }
+            if (code != HttpURLConnection.HTTP_OK && code != HttpURLConnection.HTTP_PARTIAL) {
+                throw new IOException("HTTP " + code);
+            }
+            String contentType = conn.getContentType();
+            if (contentType != null && contentType.toLowerCase(Locale.US).contains("text/html")) {
+                throw new IOException("Server returned HTML page instead of ZIP (rate limit or bad link)");
+            }
+
+            boolean resuming = (code == HttpURLConnection.HTTP_PARTIAL && existing > 0);
+            long contentLen = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
+                ? conn.getContentLengthLong() : conn.getContentLength();
+            long totalBytes = contentLen > 0 ? (resuming ? existing + contentLen : contentLen) : -1;
+            long written = resuming ? existing : 0;
+
+            try (InputStream in = conn.getInputStream();
+                 RandomAccessFile out = new RandomAccessFile(partFile, "rw")) {
+                if (resuming) {
+                    out.seek(existing);
+                } else {
+                    out.setLength(0);
+                }
+                byte[] buf = new byte[256 * 1024];
+                long lastUiMs = 0;
+                long speedStartMs = SystemClock.elapsedRealtime();
+                long speedBytes = 0;
+                boolean checkedMagic = resuming;
+
+                int n;
+                while ((n = in.read(buf)) != -1) {
+                    if (downloadCancelled) return;
+                    if (!checkedMagic) {
+                        if (n < 4 || buf[0] != 0x50 || buf[1] != 0x4B) {
+                            throw new IOException("Downloaded file is not a valid ZIP archive");
+                        }
+                        checkedMagic = true;
+                    }
+                    out.write(buf, 0, n);
+                    written += n;
+                    speedBytes += n;
+
+                    long now = SystemClock.elapsedRealtime();
+                    if (now - lastUiMs >= 200) {
+                        double elapsedSec = Math.max(0.2, (now - speedStartMs) / 1000.0);
+                        double mbps = (speedBytes / (1024.0 * 1024.0)) / elapsedSec;
+                        int permille = totalBytes > 0 ? (int) ((written * 1000L) / totalBytes) : -1;
+                        String stat = totalBytes > 0
+                            ? String.format(Locale.US, "%s — %.1f / %.1f MB (%d%%) • %.1f MB/s",
+                                mirrorLabel, written / 1048576.0, totalBytes / 1048576.0,
+                                permille / 10, mbps)
+                            : String.format(Locale.US, "%s — %.1f MB • %.1f MB/s",
+                                mirrorLabel, written / 1048576.0, mbps);
+                        updateDlUi("Downloading Battle Realms Data", stat,
+                            "One-time download. Temporary archive is removed after install.",
+                            totalBytes <= 0, permille, false);
+                        lastUiMs = now;
+                    }
+                }
+                if (totalBytes > 0 && written < totalBytes) {
+                    throw new IOException("Connection closed early (" + (written / 1048576L)
+                        + " / " + (totalBytes / 1048576L) + " MB)");
+                }
+            }
+        } finally {
+            conn.disconnect();
+        }
+    }
+
+    private static boolean hasZipMagic(File file) {
+        if (!file.isFile() || file.length() < 4) return false;
+        try (RandomAccessFile raf = new RandomAccessFile(file, "r")) {
+            return raf.read() == 0x50 && raf.read() == 0x4B;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    private void extractGameZip(File zipFile, File gameDir) throws IOException {
+        if (!gameDir.isDirectory() && !gameDir.mkdirs()) {
+            throw new IOException("Cannot create " + gameDir);
+        }
+        String root = gameDir.getCanonicalPath() + File.separator;
+
+        try (ZipFile zf = new ZipFile(zipFile)) {
+            // Detect optional single top-level wrapper folder (e.g. "BattleRealms/Battle_Realms_F.exe").
+            String stripPrefix = "";
+            List<ZipEntry> fileEntries = new ArrayList<>();
+            long totalUncompressed = 0;
+            Enumeration<? extends ZipEntry> scan = zf.entries();
+            while (scan.hasMoreElements()) {
+                ZipEntry e = scan.nextElement();
+                if (e.isDirectory()) continue;
+                String name = e.getName().replace('\\', '/');
+                while (name.startsWith("/")) name = name.substring(1);
+                if (name.endsWith("/" + GUEST_EXE) && stripPrefix.isEmpty()) {
+                    stripPrefix = name.substring(0, name.length() - GUEST_EXE.length());
+                }
+                fileEntries.add(e);
+                if (e.getSize() > 0) totalUncompressed += e.getSize();
+            }
+
+            byte[] buffer = new byte[256 * 1024];
+            long extractedBytes = 0;
+            long lastUiMs = 0;
+            int totalFiles = fileEntries.size();
+
+            for (int i = 0; i < totalFiles; ++i) {
+                if (downloadCancelled) throw new IOException("Cancelled");
+                ZipEntry entry = fileEntries.get(i);
+                String name = entry.getName().replace('\\', '/');
+                while (name.startsWith("/")) name = name.substring(1);
+                if (!stripPrefix.isEmpty() && name.startsWith(stripPrefix)) {
+                    name = name.substring(stripPrefix.length());
+                }
+                if (name.isEmpty()) continue;
+
+                // Never overwrite app-managed Goldberg runtime from user archives.
+                String lower = name.toLowerCase(Locale.US);
+                if (lower.equals(STEAM_DLL) || lower.startsWith("steam_settings/")) {
+                    continue;
+                }
+
+                File target = new File(gameDir, name);
+                if (!target.getCanonicalPath().startsWith(root)) {
+                    throw new IOException("Unsafe archive path: " + name);
+                }
+                File parent = target.getParentFile();
+                if (!parent.isDirectory() && !parent.mkdirs()) {
+                    throw new IOException("Cannot create " + parent);
+                }
+
+                File pending = new File(parent, target.getName() + ".staging");
+                try {
+                    try (InputStream in = zf.getInputStream(entry);
+                         FileOutputStream out = new FileOutputStream(pending)) {
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, n);
+                            extractedBytes += n;
+                            long now = SystemClock.elapsedRealtime();
+                            if (now - lastUiMs >= 150) {
+                                int permille = totalUncompressed > 0
+                                    ? (int) ((extractedBytes * 1000L) / totalUncompressed)
+                                    : ((i + 1) * 1000) / Math.max(1, totalFiles);
+                                String stat = String.format(Locale.US,
+                                    "Extracting %d / %d files (%d%%)…",
+                                    i + 1, totalFiles, permille / 10);
+                                updateDlUi("Installing Battle Realms", stat,
+                                    "Almost ready — temporary ZIP will be deleted when finished.",
+                                    false, permille, false);
+                                lastUiMs = now;
+                            }
+                        }
+                    }
+                    if (target.exists() && !target.delete()) {
+                        throw new IOException("Cannot replace " + target);
+                    }
+                    if (!pending.renameTo(target)) {
+                        throw new IOException("Cannot install " + target);
+                    }
+                } finally {
+                    if (pending.exists()) pending.delete();
+                }
+            }
+        }
+    }
+
+    private static File findChildIgnoreCase(File dir, String name, boolean wantDir) {
+        File direct = new File(dir, name);
+        if (wantDir ? direct.isDirectory() : direct.isFile()) return direct;
+        File[] entries = dir.listFiles();
+        if (entries == null) return null;
+        for (File f : entries) {
+            if (f.getName().equalsIgnoreCase(name) && (wantDir ? f.isDirectory() : f.isFile())) {
+                return f;
+            }
+        }
+        return null;
+    }
+
+    private static String validateGameDir(File dir) {
+        if (dir == null || !dir.isDirectory()) return "folder not found";
+        List<String> missing = new ArrayList<>();
+        if (findChildIgnoreCase(dir, GUEST_EXE, false) == null) missing.add(GUEST_EXE);
+        if (findChildIgnoreCase(dir, WORKBOOK, false) == null) missing.add(WORKBOOK);
+        for (String sub : REQUIRED_DIRS) {
+            if (findChildIgnoreCase(dir, sub, true) == null) missing.add(sub + "/");
+        }
+        if (missing.isEmpty()) return null;
+        StringBuilder sb = new StringBuilder("missing: ");
+        for (int i = 0; i < missing.size(); ++i) {
+            if (i > 0) sb.append(", ");
+            sb.append(missing.get(i));
+        }
+        return sb.toString();
     }
 
     @Override
@@ -445,15 +968,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetSurface(holder.getSurface());
         surfaceReady = true;
         nativeSetActive(resumed);
-        if (!guestStarted) {
-            guestStarted = true;
-            Context context = getApplicationContext();
-            boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-            boolean profileBoot = debug && getIntent().getBooleanExtra("profile_boot", false);
-            boolean auditDraws = debug && getIntent().getBooleanExtra("audit_draws", false);
-            boolean traceTouch = debug && getIntent().getBooleanExtra("trace_touch", false);
-            new Thread(() -> boot(context, profileBoot, auditDraws, traceTouch), "guest-boot").start();
-        }
+        maybeStartGuest();
+    }
+
+    private void maybeStartGuest() {
+        if (!readyToBoot || !surfaceReady || guestStarted) return;
+        guestStarted = true;
+        Context context = getApplicationContext();
+        boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        boolean profileBoot = debug && getIntent().getBooleanExtra("profile_boot", false);
+        boolean auditDraws = debug && getIntent().getBooleanExtra("audit_draws", false);
+        boolean traceTouch = debug && getIntent().getBooleanExtra("trace_touch", false);
+        new Thread(() -> boot(context, bundledApk, profileBoot, auditDraws, traceTouch),
+            "guest-boot").start();
     }
 
     @Override
@@ -464,7 +991,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {
-        if (!resumed || !surfaceReady) return false;
+        if (!resumed || !surfaceReady || !readyToBoot) return false;
         int count = event.getPointerCount();
         nativeTouch(event.getActionMasked(), count, event.getX(), event.getY(),
                 count > 1 ? event.getX(1) : 0, count > 1 ? event.getY(1) : 0,
@@ -501,6 +1028,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             status.setPadding(left + 16, top + 16, right + 16, bottom + 16);
             loading.setPadding(left, top, right, bottom);
+            downloader.setPadding(left, top, right, bottom);
             nativeSetTouchLayout(left, top, right, bottom,
                     getResources().getDisplayMetrics().density);
             return insets;
@@ -512,58 +1040,88 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return corner == null ? 0 : (int)Math.ceil(corner.getRadius() * 0.2928932188);
     }
 
-    private static void boot(Context context, boolean profileBoot, boolean auditDraws, boolean traceTouch) {
-        try {
-            long stageStart = SystemClock.elapsedRealtime();
-            File installDir = stageAssets(context);
-            Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart) + "ms");
-            filesReady = true;
-            sessionReport = nativeBoot(new File(installDir, GUEST_EXE).getPath(), installDir.getPath(),
-                                        profileBoot, auditDraws, traceTouch);
-            Log.i(TAG, sessionReport);
+    private static boolean hasBundledGameAssets(Context context) {
+        try (ZipFile apk = new ZipFile(context.getApplicationInfo().sourceDir)) {
+            return apk.getEntry(GAME_ASSETS + GUEST_EXE) != null;
         } catch (IOException e) {
-            Log.e(TAG, "staging failed", e);
-            sessionReport = "Could not prepare the bundled game:\n" + e.getMessage();
+            return false;
         }
     }
 
-    private static File stageAssets(Context context) throws IOException {
-        File installDir = new File(context.getFilesDir(), "game");
-        if (!installDir.isDirectory() && !installDir.mkdirs()) {
-            throw new IOException("cannot create " + installDir);
+    private static void boot(Context context, boolean bundled,
+                             boolean profileBoot, boolean auditDraws, boolean traceTouch) {
+        try {
+            long stageStart = SystemClock.elapsedRealtime();
+            File installDir = new File(context.getFilesDir(), "game");
+            File runtimeDir;
+            if (bundled) {
+                installDir = stageAssetPrefix(context, GAME_ASSETS, installDir, "bundled-files",
+                    new String[]{GUEST_EXE, STEAM_DLL, "steam_settings/configs.main.ini"});
+                runtimeDir = null;
+                firstBoot = !new File(installDir, "workbook.cache").isFile();
+            } else {
+                runtimeDir = stageAssetPrefix(context, RUNTIME_ASSETS,
+                    new File(context.getFilesDir(), "runtime"), "runtime-files",
+                    new String[]{STEAM_DLL, "steam_settings/configs.main.ini"});
+                firstBoot = !new File(runtimeDir, "workbook.cache").isFile()
+                    && !new File(installDir, "workbook.cache").isFile();
+            }
+            File exeFile = findChildIgnoreCase(installDir, GUEST_EXE, false);
+            if (exeFile == null) {
+                throw new IOException("Missing " + GUEST_EXE + " in " + installDir);
+            }
+            Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart)
+                + "ms (installDir=" + installDir + ", runtimeDir=" + runtimeDir + ")");
+            filesReady = true;
+            sessionReport = nativeBoot(exeFile.getPath(), installDir.getPath(),
+                runtimeDir != null ? runtimeDir.getPath() : "",
+                profileBoot, auditDraws, traceTouch);
+            Log.i(TAG, sessionReport);
+        } catch (IOException e) {
+            Log.e(TAG, "staging failed", e);
+            sessionReport = "Could not prepare Battle Realms:\n" + e.getMessage();
         }
-        SharedPreferences files = context.getSharedPreferences("bundled-files", MODE_PRIVATE);
+    }
+
+    private static File stageAssetPrefix(Context context, String prefix, File targetDir,
+                                         String prefName, String[] required) throws IOException {
+        if (!targetDir.isDirectory() && !targetDir.mkdirs()) {
+            throw new IOException("cannot create " + targetDir);
+        }
+        SharedPreferences files = context.getSharedPreferences(prefName, MODE_PRIVATE);
         long apkUpdated = 0;
         try {
             PackageInfo pkg = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
             apkUpdated = pkg.lastUpdateTime;
         } catch (PackageManager.NameNotFoundException ignored) {
         }
-        if (apkUpdated != 0 && files.getLong("__apk_last_update__", 0) == apkUpdated
-                && new File(installDir, GUEST_EXE).isFile()
-                && new File(installDir, STEAM_DLL).isFile()) {
-            firstBoot = !new File(installDir, "workbook.cache").isFile();
-            return installDir;
+        if (apkUpdated != 0 && files.getLong("__apk_last_update__", 0) == apkUpdated) {
+            boolean allPresent = true;
+            for (String req : required) {
+                if (!new File(targetDir, req).isFile()) {
+                    allPresent = false;
+                    break;
+                }
+            }
+            if (allPresent) return targetDir;
         }
-        firstBoot = true;
-        String root = installDir.getCanonicalPath() + File.separator;
+        String root = targetDir.getCanonicalPath() + File.separator;
         SharedPreferences.Editor metadata = files.edit();
         int count = 0;
         long total = 0;
         try (ZipFile apk = new ZipFile(context.getApplicationInfo().sourceDir)) {
-            for (String required : new String[]{GUEST_EXE, STEAM_DLL,
-                    "steam_settings/configs.main.ini"}) {
-                if (apk.getEntry(GAME_ASSETS + required) == null) {
-                    throw new IOException("The APK is missing " + required);
+            for (String req : required) {
+                if (apk.getEntry(prefix + req) == null) {
+                    throw new IOException("The APK is missing " + req);
                 }
             }
             Enumeration<? extends ZipEntry> entries = apk.entries();
             byte[] buffer = new byte[256 * 1024];
             while (entries.hasMoreElements()) {
                 ZipEntry entry = entries.nextElement();
-                if (entry.isDirectory() || !entry.getName().startsWith(GAME_ASSETS)) continue;
-                String name = entry.getName().substring(GAME_ASSETS.length());
-                File target = new File(installDir, name);
+                if (entry.isDirectory() || !entry.getName().startsWith(prefix)) continue;
+                String name = entry.getName().substring(prefix.length());
+                File target = new File(targetDir, name);
                 if (!target.getCanonicalPath().startsWith(root)) {
                     throw new IOException("Invalid bundled path: " + name);
                 }
@@ -581,8 +1139,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             metadata.putLong("__apk_last_update__", apkUpdated);
         }
         if (!metadata.commit()) throw new IOException("Could not record staged file checksums");
-        Log.i(TAG, "Bundled game ready: " + count + " files, " + total + " bytes");
-        return installDir;
+        Log.i(TAG, "Staged " + prefix + ": " + count + " files, " + total + " bytes");
+        return targetDir;
     }
 
     private static void extract(ZipFile apk, ZipEntry asset, File target, byte[] buffer)

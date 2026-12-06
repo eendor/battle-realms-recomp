@@ -21,6 +21,7 @@ enum {
     BoxY = WorldInput + 0x50,
     Placing = WorldInput + 0x60,
     PlacementValid = WorldInput + 0x64,
+    PlacementAngle = WorldInput + 0x80,
     WorldInteractive = 0x844514,
     DesksInteractive = 0x844518,
     Targeting = 0x844520,
@@ -87,6 +88,9 @@ static struct {
     int64_t start_ms;
     int64_t hold_start_ms;
     bool dragged, box, order_drag, deferred_press;
+    bool placing, place_has_world, place_rotating;
+    Pixel place_pixel;
+    Point place_world;
     float twist_pending;
     bool twisting;
 } gesture;
@@ -243,6 +247,41 @@ static bool friendly_hit(Cpu *cpu) {
 enum { DOUBLE_TAP_MS = 400 };
 static uint32_t last_building_tap;
 static int64_t last_building_tap_ms;
+static uint32_t last_deselect_ptr;
+static int64_t last_deselect_ms;
+
+static void clear_selection(Cpu *cpu) {
+    call(cpu, 0x5a73cb, 0, 0, NULL);
+    const uint32_t keep_hud = 0;
+    call(cpu, 0x5a7826, 0, 1, &keep_hud);
+}
+
+static bool double_tap_deselect(Cpu *cpu, int64_t now_ms) {
+    uint32_t target = 0;
+    uint32_t building = recomp_read32(SelectedBuilding);
+    if (building) {
+        if (call(cpu, 0x536137, WorldInput, 0, NULL) == building) target = building;
+    } else if (recomp_read32(SelectedUnits)) {
+        uint32_t unit = pick_unit(cpu);
+        if (unit && recomp_read32(unit + 0x240) == recomp_read32(Player) &&
+            recomp_read32(unit + 0x3a8)) {
+            target = unit;
+        }
+    }
+    if (!target) {
+        last_deselect_ptr = 0;
+        return false;
+    }
+    bool second = target == last_deselect_ptr && now_ms - last_deselect_ms <= DOUBLE_TAP_MS;
+    if (second) {
+        last_deselect_ptr = 0;
+        clear_selection(cpu);
+        return true;
+    }
+    last_deselect_ptr = target;
+    last_deselect_ms = now_ms;
+    return false;
+}
 
 static bool order_onto_building(Cpu *cpu, int64_t now_ms) {
     if (!recomp_read32(SelectedUnits) || pick_unit(cpu)) return false;
@@ -289,17 +328,22 @@ static void smart_order(Cpu *cpu) {
 
 static void finish_world(Cpu *cpu, int64_t now_ms) {
     if (recomp_read32(Placing)) {
+        last_deselect_ptr = 0;
         call(cpu, 0x533feb, 0, 0, NULL);
         call(cpu, 0x53433a, 0, 0, NULL);
         const uint32_t modifiers = 0;
         if (recomp_read32(PlacementValid))
             call(cpu, 0x5347a4, WorldInput, 1, &modifiers);
     } else if (gesture.box) {
+        last_deselect_ptr = 0;
         call(cpu, 0x533f0d, WorldInput, 0, NULL);
     } else if ((gesture.dragged && gesture.order_drag) || recomp_read32(Targeting) ||
                (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
+        last_deselect_ptr = 0;
         smart_order(cpu);
+    } else if (!gesture.dragged && double_tap_deselect(cpu, now_ms)) {
+        // Already deselected by double-tap on the selected unit or building.
     } else {
         call(cpu, 0x533ec9, WorldInput, 0, NULL);
     }
@@ -445,7 +489,37 @@ static void cancel_gesture(Cpu *cpu) {
     if (gesture.mode == Desk && !gesture.deferred_press)
         desk_event(cpu, DeskRelease, off_desk);
     clear_box();
+    gesture.placing = false;
+    gesture.place_rotating = false;
     gesture.mode = Idle;
+}
+
+static void update_placement_rotation(Cpu *cpu, Pixel finger_pixel, Point finger_screen) {
+    world_point(gesture.place_pixel);
+    Point target;
+    bool rotated = false;
+    if (gesture.place_has_world && terrain_point(cpu, finger_pixel, &target)) {
+        float dx = target.x - gesture.place_world.x;
+        float dy = target.y - gesture.place_world.y;
+        if (dx * dx + dy * dy > 0.0625f) {
+            float angle = atan2f(dy, dx);
+            uint32_t bits;
+            memcpy(&bits, &angle, sizeof(bits));
+            recomp_write32(PlacementAngle, bits);
+            rotated = true;
+        }
+    }
+    if (!rotated) {
+        float dx = finger_screen.x - gesture.start.x;
+        float dy = finger_screen.y - gesture.start.y;
+        if (dx * dx + dy * dy > 1.0f) {
+            float angle = atan2f(-dy, dx);
+            uint32_t bits;
+            memcpy(&bits, &angle, sizeof(bits));
+            recomp_write32(PlacementAngle, bits);
+        }
+    }
+    call(cpu, 0x533feb, 0, 0, NULL);
 }
 
 static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
@@ -482,6 +556,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.start_ms = event.time_ms;
         gesture.dragged = false;
         gesture.order_drag = false;
+        gesture.placing = false;
+        gesture.place_rotating = false;
         if (!popup && cutscene_skippable(cpu)) {
             gesture.mode = CutsceneSkip;
             gesture.hold_start_ms = monotonic_ms();
@@ -490,6 +566,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             gesture.slot = slot;
         } else if (on_frame) {
             if (panel && (!world || hud_hit(cpu, p))) {
+                last_deselect_ptr = 0;
                 gesture.mode = Desk;
                 gesture.desk = desk;
                 gesture.panel = panel;
@@ -504,7 +581,14 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
                 gesture.mode = World;
                 world_point(p);
-                gesture.order_drag = selection_hit(cpu);
+                if (recomp_read32(Placing)) {
+                    gesture.placing = true;
+                    gesture.place_pixel = p;
+                    gesture.place_has_world = terrain_point(cpu, p, &gesture.place_world);
+                    call(cpu, 0x533feb, 0, 0, NULL);
+                } else {
+                    gesture.order_drag = selection_hit(cpu);
+                }
             }
         }
         break;
@@ -515,6 +599,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             gesture.mode = WaitForUp;
         } else if (world && event.count == 2 && gesture.mode == World) {
             clear_box();
+            gesture.placing = false;
+            gesture.place_rotating = false;
             gesture.mode = Camera;
             gesture.previous = event;
             gesture.twist_pending = 0;
@@ -547,6 +633,18 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             break;
         case World:
             if (!world) break;
+            if (gesture.placing && recomp_read32(Placing)) {
+                world_point(gesture.place_pixel);
+                if (gesture.dragged && !ended) {
+                    gesture.place_rotating = true;
+                    update_placement_rotation(cpu, p, event.first);
+                }
+                if (ended && on_frame && !hud_hit(cpu, p) &&
+                    !call(cpu, 0x4e49bf, 0, 0, NULL)) {
+                    finish_world(cpu, event.time_ms);
+                }
+                break;
+            }
             world_point(p);
             if (ended && slot >= 0 && has_selection()) {
                 group_command(cpu, 0x5a7a3d, slot);
@@ -578,6 +676,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         }
         if (ended) {
             clear_box();
+            gesture.placing = false;
+            gesture.place_rotating = false;
             gesture.mode = Idle;
         }
         break;

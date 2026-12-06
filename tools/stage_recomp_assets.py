@@ -57,6 +57,8 @@ def main():
                         help="the Battle Realms installation (default: the parent folder)")
     parser.add_argument("--data", nargs="*", metavar="FOLDER",
                         help="also bundle game data: no names means every folder")
+    parser.add_argument("--runtime-only", action="store_true",
+                        help="stage only open-source Goldberg steam_api.dll + steam_settings (no game files)")
     parser.add_argument("--output-dir", type=Path, default=ASSETS,
                         help="managed staging directory (default: build/recomp/assets)")
     args = parser.parse_args()
@@ -66,34 +68,42 @@ def main():
     if output == game or game.is_relative_to(output) or any(
             output.is_relative_to(game / name) for name in (*GAME_DATA_DIRS, STEAM_SETTINGS)):
         parser.error("the staging directory must be separate from the source files")
-    sources = [game / GUEST_EXE, game / STEAM_DLL, game / STEAM_SETTINGS / "configs.main.ini"]
-    sources.extend(p for p in (game / STEAM_SETTINGS).rglob("*")
-                   if p.is_file() and p.name.casefold() not in {"configs.user.ini", "configs.main.ini"})
-    if args.data == []:
-        sources.extend(game_files(game))
-        for folder in GAME_DATA_DIRS:
-            if not any(p.is_relative_to(game / folder) for p in sources):
-                parser.error(f"full bundle missing data from {game / folder}")
+    if args.runtime_only:
+        sources = [game / STEAM_DLL, game / STEAM_SETTINGS / "configs.main.ini"]
+        sources.extend(p for p in (game / STEAM_SETTINGS).rglob("*")
+                       if p.is_file()
+                       and "achievement_images" not in p.parts
+                       and p.name.casefold() not in {"configs.user.ini", "configs.main.ini"})
     else:
-        sources.append(game / WORKBOOK)
-        if (game / "Battle_Realms.ini").is_file():
-            sources.append(game / "Battle_Realms.ini")
-        for folder in dict.fromkeys(args.data or ()):
-            if folder not in GAME_DATA_DIRS or not (game / folder).is_dir():
-                parser.error(f"unknown or missing data folder: {folder}")
-            sources.extend(p for p in (game / folder).rglob("*") if p.is_file())
+        sources = [game / GUEST_EXE, game / STEAM_DLL, game / STEAM_SETTINGS / "configs.main.ini"]
+        sources.extend(p for p in (game / STEAM_SETTINGS).rglob("*")
+                       if p.is_file() and p.name.casefold() not in {"configs.user.ini", "configs.main.ini"})
+        if args.data == []:
+            sources.extend(game_files(game))
+            for folder in GAME_DATA_DIRS:
+                if not any(p.is_relative_to(game / folder) for p in sources):
+                    parser.error(f"full bundle missing data from {game / folder}")
+        else:
+            sources.append(game / WORKBOOK)
+            if (game / "Battle_Realms.ini").is_file():
+                sources.append(game / "Battle_Realms.ini")
+            for folder in dict.fromkeys(args.data or ()):
+                if folder not in GAME_DATA_DIRS or not (game / folder).is_dir():
+                    parser.error(f"unknown or missing data folder: {folder}")
+                sources.extend(p for p in (game / folder).rglob("*") if p.is_file())
     for source in sources:
         if not source.is_file() or not source.resolve().is_relative_to(game):
             parser.error(f"missing or external game file: {source}")
 
     expected = {p.relative_to(game) for p in sources}
     extra_caches = []
-    cache_dir = PORT / "build" / "recomp" / "cache"
-    for cache_name in ("workbook.cache", "scriptcmd.cache"):
-        cache_path = cache_dir / cache_name
-        if cache_path.is_file():
-            extra_caches.append((cache_path, Path(cache_name)))
-            expected.add(Path(cache_name))
+    if not args.runtime_only:
+        cache_dir = PORT / "build" / "recomp" / "cache"
+        for cache_name in ("workbook.cache", "scriptcmd.cache"):
+            cache_path = cache_dir / cache_name
+            if cache_path.is_file():
+                extra_caches.append((cache_path, Path(cache_name)))
+                expected.add(Path(cache_name))
     output.mkdir(parents=True, exist_ok=True)
     # Each invocation owns its pending file, outside the packaged tree.
     with tempfile.TemporaryDirectory(dir=output.parent.parent) as temp:

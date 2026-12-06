@@ -10,21 +10,20 @@ keyboard events.
 | --- | --- |
 | Tap a menu, dialog or HUD control | Invoke its original command. On a dialog, the tap stays bound to the panel it started on. |
 | Tap a friendly unit or building | Select it. |
+| Double-tap an already-selected unit or building | Deselect all selected units and buildings. |
+| Tap a friendly building with units selected; tap twice | Issue the contextual order (enter, train, repair); double-tap to select the building instead. |
 | Tap terrain or a target with units selected | Use the original contextual order. |
 | Drag from a selected unit or building | Issue the contextual order at the release point. |
 | Drag across the world away from the selection | Box-select. |
-| Tap or drag while placing a building | Move the original placement preview; release to build if the site is valid. |
-| Slide two fingers, pinch, or deliberately twist on the world | Pan, zoom, or rotate the camera. Rotation starts after about 8 degrees of twist. |
-| Hold a group chip, then release | Replace that group with the current selection. |
-| Tap a populated chip; tap it twice | Recall; recall and center the view on the group. |
-| Drag the selection onto a chip | Add the selection to that group. |
-| Drag a populated chip into the world | Recall the group and issue the contextual order at the drop point. |
+| Hold & drag while placing a building, then release | Locks the building at the touch spot, rotates its facing direction while you drag, and builds on release if valid. Quick tap places at default facing; dragging onto the HUD or adding a second finger cancels without building. |
+| Slide two fingers, pinch, or deliberately twist on the world | Pan across the entire map, zoom, or rotate the camera. Rotation starts after about 8 degrees of twist. |
+| Hold 1 finger for ~0.75 s during a cutscene | Skip skippable in-engine cutscenes. |
+| Android Back button / gesture | Maps to Escape (close dialogs, go back in menus, cancel placement, pause menu). |
+| Tap an editable text field (Save Game, player name) | Opens Android's soft keyboard and routes text, Backspace, Delete, and Enter to the focused control. |
 
 The original command panels and minimap remain in use; there is no second
-simulation or copy of the command state. The GLES presentation pass adds the
-numbered group bar at the top left inside the safe area, highlighting occupied
-and current groups. Its slots are 24 dp wide where there is room, with a taller
-hit area. The original cursor compositor is skipped on mobile.
+simulation or copy of the command state. The original cursor compositor is
+skipped on mobile.
 
 The backbuffer uses the phone's usable aspect ratio at startup. The original
 projection and picking code read the same game mode. Presentation fits the

@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#checkpoint-fast-boot-cutscene-skip-and-map-edge-camera-fix)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v03-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -13,63 +13,65 @@ DLLs from x86 to C, then builds them for ARM64 Android. It runs the original
 game logic. The host runtime provides Win32, COM, Direct3D 9, DirectSound and
 ACM. Direct3D 9 is translated to OpenGL ES 3.
 
-**No game files are included in this source repository.** IDA databases,
-generated C, compiled game binaries, pre-built workbook caches and assets are
-built or staged locally under `build/` from your own installation.
+**No copyrighted game files are included in this source repository or in the
+Launcher APK.** IDA databases, generated C, compiled game binaries, pre-built
+workbook caches and game data archives are built or staged locally under
+`build/` from your own installation.
 
 ## Download
 
-- [BattleRealmsRecomp-debug.apk — Google Drive](https://drive.google.com/file/d/1RhpycV4tSScyIiIWs2QVdhGxFrnz3uDE/view?usp=sharing)
-- [BattleRealmsRecomp-debug.apk — Pixeldrain (mirror)](https://pixeldrain.com/u/HChGhU1Z)
-- [BattleRealmsRecomp-debug.apk — Patrins (mirror)](https://patrins.com/f/20a077efd4d0)
-- [GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases)
+- **[Download BattleRealmsRecomp-v0.3-launcher.apk (~89 MB) — GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases/latest)**
 
-The bundled debug APK is about 2 GB and requires Android 7.0 (API 24) or newer
-on a 64-bit ARM device (`arm64-v8a`). Install it with
-`adb install -r BattleRealmsRecomp-debug.apk` or open the APK on the device.
-Use an in-place update rather than uninstalling or clearing app data if you
-want to keep local files.
+Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
+Install the ~89 MB Launcher APK directly on your device (`adb install -r
+BattleRealmsRecomp-v0.3-launcher.apk` or open the APK on your phone).
 
-> **First launch note:** The very first launch after installing or updating
-> extracts the bundled game data into the app's private storage (and builds
-> compact workbook caches if not pre-bundled), so **first initialization takes
-> longer than normal**. Subsequent launches skip asset scanning and load the
-> compact CRC32-verified workbook caches in under 60 ms.
+> **First launch note:** The Launcher APK contains zero game assets (~89 MB).
+> On first launch, it automatically downloads the game data archive (~1.84 GB)
+> with mirror failover and HTTP resume support, extracts it into app-private
+> storage (including pre-built fast-boot caches), and deletes the temporary
+> archive automatically so your phone never wastes double storage. Subsequent
+> launches boot straight into *Battle Realms* in seconds.
 
-## Checkpoint: fast boot, cutscene skip, and map-edge camera fix
+## What's new in v0.3-recomp
 
+- **Lightweight ~89 MB Launcher APK + automatic downloader:** No more 2 GB
+  APK downloads or ~4.6 GB double-storage usage. Install the clean ~89 MB APK
+  directly from GitHub Releases; on first launch it automatically fetches and
+  installs the game data with progress readout, mirror failover, resume support,
+  and automatic cleanup of the temporary ZIP. (Local `-PbundleGameData=true`
+  bundled builds remain supported for developers.)
+- **Building placement directional rotation:** Touch and hold at your desired
+  build spot to lock the building footprint, drag to rotate its directional
+  facing live in 360°, and release to build when valid. Quick-tapping places at
+  the default facing; dragging onto the HUD or adding a second finger cancels
+  without building.
+- **Double-tap to deselect units & buildings:** Double-tapping an
+  already-selected unit or building clears the current selection using the
+  original engine deselection handlers (`0x5A73CB` / `0x5A7826`).
 - **Fast startup:** Both `Battle Realms.xlsx` workbook loads (`fn_00606bb3`
-  and `fn_005bf055`) are now cached into compact CRC32-keyed live-span
-  snapshots (`~3.9 MiB` + `~31 KiB`), cutting workbook loading from ~110 s to
-  under 60 ms on the test Redmi (first frame at ~5 s, main menu at ~19–21 s
-  including the intro Yin Yang splash; previously ~97–125 s). Pre-built caches
-  placed under `build/recomp/cache/` are automatically bundled into the APK by
-  `tools/stage_recomp_assets.py`.
-- **Clean quit:** Pressing **Quit** in-game now closes the activity cleanly on
-  `ExitProcess(0)` instead of showing the debug exit report screen.
-- **Hold-to-skip cutscenes & Android Back:** Hold a single finger on screen for
-  ~0.75 s during any skippable in-engine cutscene to skip it. Android Back
-  (gesture or button) now maps to Escape in-game—going back in menus, closing
-  dialogs, skipping cutscenes, or opening/closing the pause menu.
+  and `fn_005bf055`) use compact CRC32-keyed live-span snapshots (`~3.9 MiB` +
+  `~31 KiB`), cutting workbook loading from ~110 s to under 60 ms on the test
+  Redmi (first frame at ~5 s, main menu at ~19–21 s including the intro Yin
+  Yang splash; previously ~97–125 s).
+- **Clean quit, hold-to-skip cutscenes & Android Back:** Pressing **Quit**
+  closes the activity cleanly on `ExitProcess(0)`. Hold a single finger for
+  ~0.75 s during any skippable in-engine cutscene to skip it. Android Back maps
+  to Escape in-game.
 - **Soft keyboard & text input:** Editable in-game text fields (Save Game name,
   multiplayer player name, chat) automatically open Android's soft keyboard and
   route characters, Backspace, Delete, and Enter directly to the focused UI
   control.
-- **Full-map camera panning:** Removed the viewport-frustum pan restriction in
-  `game_camera.c` so two-finger panning and minimap jumps reach 100% of the map,
-  including edge and corner Skirmish spawns. (Just like on PC *Battle Realms*,
-  panning all the way to a map border shows the black off-map void past the
-  terrain edge.)
-- **Ultrawide main menu layout fix:** Keeps the *Multiplayer* and *Load Game*
-  labels clear of the central Yin Yang medallion on >16:9 phone displays.
-- **Touch & dialogs:** Main menu, Skirmish, and settings dialogs all route
-  directly to original game commands. With units selected, tap a friendly
-  building to issue the contextual order or double-tap to select it; two-finger
-  pan/pinch/twist controls the camera.
-- **Campaign & LAN bundle:** Includes the supplied Goldberg `steam_api.dll` for
-  offline LAN and all **67** campaign script DLLs. Full campaign progression,
-  save/load after relaunch, and a complete LAN match with Windows still need a
-  full playtest pass.
+- **Full-map camera panning & ultrawide menu fix:** Two-finger panning and
+  minimap jumps reach 100% of the map (including edge/corner spawns), and the
+  main menu *Multiplayer* and *Load Game* labels stay clear of the central Yin
+  Yang medallion on >16:9 displays.
+- **Campaign & LAN:** Includes the open-source Goldberg (`gbe_fork`)
+  `steam_api.dll` runtime for offline LAN and supports all **67** campaign
+  script DLLs.
+
+Thanks to [@shietgrupe-cpu13](https://github.com/shietgrupe-cpu13) for the
+launcher architecture, building rotation, and double-tap deselect suggestions!
 
 ## Layout
 
@@ -81,9 +83,9 @@ want to keep local files.
 | `recomp/gen_dispatch.py`, `gen_imports.py`, `gen_modules.py`, `gen_nls.py` | Shared dispatch, import stubs, guest modules and code-page data |
 | `recomp/runtime/` | Guest memory, workbook snapshot cache, PE loading, threads, Win32, COM, D3D9-to-GLES3 and DirectSound on OpenSL ES |
 | `recomp/build_recomp.ps1`, `recomp/run_on_device.ps1` | ARM64 build with NDK r28c and device harness |
-| `recompapp/` | Android app shell (`org.battlerealms.recomp`) |
+| `recompapp/` | Android app shell & auto-downloading launcher (`org.battlerealms.recomp`) |
 | `tools/prepare_recomp_scripts.py`, `tools/prepare_recomp_artwork.py` | Local campaign lifting and optional launcher/loading artwork |
-| `tools/stage_recomp_assets.py`, `tools/verify_recomp_apk.py` | Asset/cache staging and bundled APK audit |
+| `tools/stage_recomp_assets.py`, `tools/pack_game_data.py`, `tools/verify_recomp_apk.py` | Asset/runtime staging, game data archive packager, and APK audit |
 | `tests/test_recomp_*.py` | Recompiler regression tests |
 
 See [touch controls](docs/TOUCH_UX.md) and [guest input bindings](docs/RECOMP_INPUT.md).

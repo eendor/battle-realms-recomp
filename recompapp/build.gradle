@@ -14,16 +14,26 @@ def cachedNdk = file('../.cache/android-ndk-r28c')
 // only builds the JNI bridge and runtime and links the resulting archive.
 def recompLib = file(providers.gradleProperty('recompLib').getOrElse('../build/recomp/librecomp.a'))
 
-// Keep one installation root in the APK: assets/game, for both the PE and
-// its data. The default is the full local bundle; a CRT-only developer build
-// can still request -PbundleGameData=false.
-def bundleGameData = providers.gradleProperty('bundleGameData').getOrElse('true').toBoolean()
+// Bundle modes:
+//   -PbundleGameData=launcher : zero game files (only open-source Goldberg runtime);
+//                               user selects their own Battle Realms folder in-place.
+//   -PbundleGameData=false    : lean dev build (exe + workbook + runtime only).
+//   -PbundleGameData=true     : full local bundled APK (all game data in assets/game).
+def bundleMode = providers.gradleProperty('bundleGameData').getOrElse('true').toLowerCase()
+def isLauncher = (bundleMode == 'launcher')
+def bundleGameData = (bundleMode == 'true')
 def gameDir = file(providers.gradleProperty('gameDir').getOrElse('../..'))
-def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${bundleGameData ? 'full' : 'lean'}")
+def modeTag = isLauncher ? 'launcher' : (bundleGameData ? 'full' : 'lean')
+def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${modeTag}")
 def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
+    def targetSub = isLauncher ? 'runtime' : 'game'
     def args = ['python', file('../tools/stage_recomp_assets.py'), '--game-dir', gameDir,
-                '--output-dir', new File(guestAssets.get().asFile, 'game')]
-    if (bundleGameData) args += '--data'
+                '--output-dir', new File(guestAssets.get().asFile, targetSub)]
+    if (isLauncher) {
+        args += '--runtime-only'
+    } else if (bundleGameData) {
+        args += '--data'
+    }
     commandLine args
 }
 
@@ -37,8 +47,23 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 1
-        versionName '0.1-recomp'
+        versionCode 3
+        versionName '0.3-recomp'
+        // Optional pipe-separated mirror URLs for Launcher auto-downloader,
+        // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
+        // (gitignored, never committed to source control).
+        def mirrorsProp = providers.gradleProperty('dataPackUrls').orNull
+        if (!mirrorsProp) {
+            def mirrorsFile = file('../build/recomp/data_mirrors.txt')
+            if (mirrorsFile.isFile()) {
+                mirrorsProp = mirrorsFile.readLines('UTF-8')
+                    .collect { it.trim() }
+                    .findAll { it && !it.startsWith('#') }
+                    .join('|')
+            }
+        }
+        def escapedMirrors = (mirrorsProp ?: '').replace('&', '&amp;').replace('<', '&lt;').replace('"', '\\"')
+        resValue 'string', 'data_pack_urls', escapedMirrors
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {

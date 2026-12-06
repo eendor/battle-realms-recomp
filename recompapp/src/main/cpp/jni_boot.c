@@ -13,6 +13,7 @@ int         recomp_boot(const char *exe_path);
 const char *recomp_stop_reason_name(void);
 const char *recomp_stop_detail_text(void);
 void        win32_set_install_dir(const char *path);
+void        win32_set_runtime_dir(const char *path);
 void        win32_set_module_path(const char *path);
 void        win32_set_window_active(bool active);
 void        guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use);
@@ -78,7 +79,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeHasGuestFrame(JNIEnv *env, jclas
 
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
-        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir,
+        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir, jstring runtimeDir,
         jboolean profileBoot, jboolean auditDraws, jboolean traceTouch) {
     (void)clazz;
 
@@ -89,10 +90,12 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
         (*env)->ReleaseStringUTFChars(env, exePath, exe);
         return NULL;
     }
+    const char *rdir = runtimeDir ? (*env)->GetStringUTFChars(env, runtimeDir, NULL) : NULL;
 
     // The guest resolves its data folders relative to its own module path, so
     // both have to be set before any guest code runs.
     win32_set_install_dir(dir);
+    win32_set_runtime_dir(rdir ? rdir : "");
     win32_set_module_path(exe);
     gles_latch_mobile_mode();
     recomp_boot_profile_options(profileBoot == JNI_TRUE, auditDraws == JNI_TRUE);
@@ -119,6 +122,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
              recomp_stop_reason_name(), recomp_stop_detail_text(),
              committed / 1024u, blocks, in_use / 1024u);
 
+    if (rdir) (*env)->ReleaseStringUTFChars(env, runtimeDir, rdir);
     (*env)->ReleaseStringUTFChars(env, exePath, exe);
     (*env)->ReleaseStringUTFChars(env, installDir, dir);
     return (*env)->NewStringUTF(env, report);

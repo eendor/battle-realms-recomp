@@ -28,6 +28,7 @@ uint32_t guest_alloc_zeroed(uint32_t size);
 #define MAX_PATH_LEN 1024
 
 static char g_install_dir[512] = ".";
+static char g_runtime_dir[512] = "";
 static char g_current_dir[MAX_PATH_LEN];
 static pthread_mutex_t g_path_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -37,6 +38,21 @@ void win32_set_install_dir(const char *path) {
 
 const char *win32_get_install_dir(void) {
     return g_install_dir;
+}
+
+void win32_set_runtime_dir(const char *path) {
+    snprintf(g_runtime_dir, sizeof(g_runtime_dir), "%s", path ? path : "");
+}
+
+const char *win32_get_runtime_dir(void) {
+    return g_runtime_dir;
+}
+
+static bool is_runtime_relative(const char *relative) {
+    if (!g_runtime_dir[0] || !relative || !relative[0]) return false;
+    return strcasecmp(relative, "steam_api.dll") == 0 ||
+           strcasecmp(relative, "steam_settings") == 0 ||
+           strncasecmp(relative, "steam_settings/", 15) == 0;
 }
 
 // ---------------------------------------------------------------------------
@@ -121,8 +137,12 @@ static int resolve_component(const char *dir, const char *name,
 static int translate_path(const char *guest, char *out, size_t out_size) {
     char relative[MAX_PATH_LEN];
     out[0] = 0;
-    if (!guest || !relative_path(guest, relative, sizeof(relative)) ||
-        snprintf(out, out_size, "%s/%s", g_install_dir, relative) >= (int)out_size) {
+    if (!guest || !relative_path(guest, relative, sizeof(relative))) {
+        out[0] = 0;
+        return 0;
+    }
+    const char *base_dir = is_runtime_relative(relative) ? g_runtime_dir : g_install_dir;
+    if (snprintf(out, out_size, "%s/%s", base_dir, relative) >= (int)out_size) {
         out[0] = 0;
         return 0;
     }
@@ -130,7 +150,7 @@ static int translate_path(const char *guest, char *out, size_t out_size) {
 
     // Walk the components, resolving each case-insensitively.
     char built[MAX_PATH_LEN];
-    size_t used = (size_t)snprintf(built, sizeof(built), "%s", g_install_dir);
+    size_t used = (size_t)snprintf(built, sizeof(built), "%s", base_dir);
     char *cursor = relative;
     while (cursor && *cursor) {
         char *slash = strchr(cursor, '/');
@@ -779,7 +799,13 @@ static void set_current_directory(Cpu *cpu, const char *guest) {
         return;
     }
     pthread_mutex_lock(&g_path_lock);
-    const char *relative = path + strlen(g_install_dir);
+    size_t rlen = strlen(g_runtime_dir);
+    size_t ilen = strlen(g_install_dir);
+    const char *relative = path;
+    if (rlen && strncmp(path, g_runtime_dir, rlen) == 0 && (path[rlen] == '/' || path[rlen] == '\0'))
+        relative = path + rlen;
+    else if (ilen && strncmp(path, g_install_dir, ilen) == 0 && (path[ilen] == '/' || path[ilen] == '\0'))
+        relative = path + ilen;
     if (*relative == '/') ++relative;
     snprintf(g_current_dir, sizeof(g_current_dir), "%s", relative);
     pthread_mutex_unlock(&g_path_lock);

@@ -27,6 +27,8 @@
 #endif
 
 const char *win32_get_install_dir(void);
+const char *win32_get_runtime_dir(void);
+int         win32_translate_path(const char *guest, char *out, size_t out_size);
 
 void guest_heap_main_range(uint32_t *base, uint32_t *end);
 void guest_heap_snap_bounds(unsigned slot, uint32_t *base, uint32_t *limit);
@@ -132,10 +134,14 @@ static bool file_crc32(const char *path, uint64_t *out_size, uint32_t *out_crc) 
 
 static bool ensure_fingerprints(const char *dir) {
     if (g_fingerprints.valid) return true;
-    char path[768];
-    if (snprintf(path, sizeof(path), "%s/Battle Realms.xlsx", dir) >= (int)sizeof(path)) return false;
+    char path[1024];
+    if (!win32_translate_path("Battle Realms.xlsx", path, sizeof(path))) {
+        if (snprintf(path, sizeof(path), "%s/Battle Realms.xlsx", dir) >= (int)sizeof(path)) return false;
+    }
     if (!file_crc32(path, &g_fingerprints.xlsx_size, &g_fingerprints.xlsx_crc32)) return false;
-    if (snprintf(path, sizeof(path), "%s/Battle_Realms_F.exe", dir) >= (int)sizeof(path)) return false;
+    if (!win32_translate_path("Battle_Realms_F.exe", path, sizeof(path))) {
+        if (snprintf(path, sizeof(path), "%s/Battle_Realms_F.exe", dir) >= (int)sizeof(path)) return false;
+    }
     if (!file_crc32(path, &g_fingerprints.exe_size, &g_fingerprints.exe_crc32)) return false;
     g_fingerprints.valid = true;
     return true;
@@ -311,10 +317,13 @@ static bool snapshot_load_or_run(unsigned slot, const char *cache_name, RecompFn
                                  uint32_t ret_addr, uint32_t pop_bytes,
                                  bool capture_main_heap, Cpu *cpu) {
     const char *dir = win32_get_install_dir();
+    const char *rdir = win32_get_runtime_dir();
+    const char *cache_dir = (rdir && rdir[0]) ? rdir : dir;
     bool have_fp = ensure_fingerprints(dir);
 
-    if (have_fp && try_restore_cache(slot, cache_name, pop_bytes, cpu, dir)) {
-        return true;
+    if (have_fp) {
+        if (try_restore_cache(slot, cache_name, pop_bytes, cpu, cache_dir)) return true;
+        if (cache_dir != dir && try_restore_cache(slot, cache_name, pop_bytes, cpu, dir)) return true;
     }
 
     uint32_t main_base = 0, pre_main_end = 0;
@@ -365,8 +374,8 @@ static bool snapshot_load_or_run(unsigned slot, const char *cache_name, RecompFn
     }
 
     char tmp_path[768], final_path[768];
-    snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", dir, cache_name);
-    snprintf(final_path, sizeof(final_path), "%s/%s", dir, cache_name);
+    snprintf(tmp_path, sizeof(tmp_path), "%s/%s.tmp", cache_dir, cache_name);
+    snprintf(final_path, sizeof(final_path), "%s/%s", cache_dir, cache_name);
     unlink(tmp_path);
 
     int fd = open(tmp_path, O_CREAT | O_TRUNC | O_RDWR, 0600);

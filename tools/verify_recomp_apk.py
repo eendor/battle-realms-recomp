@@ -12,6 +12,7 @@ from game_assets import GAME_DATA_DIRS
 from stage_recomp_assets import GUEST_EXE, STEAM_DLL, STEAM_SETTINGS
 
 ASSET_ROOT = "assets/game/"
+RUNTIME_ROOT = "assets/runtime/"
 ARM64_LIB = "lib/arm64-v8a/librecompjni.so"
 
 
@@ -70,18 +71,65 @@ def verify(apk: Path, game: Path, scripts: int) -> tuple[int, int]:
         return len(assets), sum(entry.file_size for entry in assets.values())
 
 
+def verify_launcher(apk: Path, game: Path) -> tuple[int, int]:
+    with zipfile.ZipFile(apk) as archive:
+        entries = archive.namelist()
+        if len(set(entries)) != len(entries):
+            raise ValueError("duplicate APK entries")
+        if any(name.startswith(ASSET_ROOT) for name in entries):
+            raise ValueError("launcher APK must not contain assets/game/")
+        if any(PurePosixPath(name).name.casefold() == "configs.user.ini" for name in entries):
+            raise ValueError("the APK contains private Steam user settings")
+        forbidden_ext = (".exe", ".xlsx", ".h2o")
+        for name in entries:
+            if name.startswith("assets/") and name.lower().endswith(forbidden_ext):
+                raise ValueError(f"launcher APK contains copyrighted game asset: {name}")
+        assets = {
+            name.removeprefix(RUNTIME_ROOT): archive.getinfo(name)
+            for name in entries if name.startswith(RUNTIME_ROOT) and not name.endswith("/")
+        }
+        original = game / STEAM_DLL
+        entry = assets.get(STEAM_DLL)
+        if not entry or entry.file_size != original.stat().st_size or entry.CRC != crc32(original):
+            raise ValueError(f"{STEAM_DLL} does not match the selected Goldberg build")
+        overlay = ConfigParser()
+        overlay.read_string(archive.read(f"{RUNTIME_ROOT}{STEAM_SETTINGS}/configs.overlay.ini")
+                            .decode("utf-8-sig"))
+        if overlay.getint("overlay::general", "enable_experimental_overlay") != 0:
+            raise ValueError("the bundled overlay is enabled")
+        if f"{STEAM_SETTINGS}/configs.main.ini" not in assets:
+            raise ValueError("the bundled Steam main settings are missing")
+        libraries = [name for name in entries if name.startswith("lib/") and name.endswith(".so")]
+        if libraries != [ARM64_LIB]:
+            raise ValueError(f"unexpected APK native libraries: {libraries!r}")
+        with archive.open(ARM64_LIB) as stream:
+            elf = stream.read(64)
+        if len(elf) != 64 or elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
+            raise ValueError("librecompjni.so is not an ARM64 ELF")
+        return len(assets), sum(e.file_size for e in assets.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path)
     parser.add_argument("--game-dir", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--scripts", type=int, default=67)
+    parser.add_argument("--launcher", action="store_true",
+                        help="verify a clean launcher APK (zero game files)")
     args = parser.parse_args()
     try:
-        count, size = verify(args.apk, args.game_dir, args.scripts)
+        if args.launcher:
+            count, size = verify_launcher(args.apk, args.game_dir)
+        else:
+            count, size = verify(args.apk, args.game_dir, args.scripts)
     except (OSError, ValueError, KeyError, ConfigError, zipfile.BadZipFile) as exc:
         parser.exit(1, f"APK audit failed: {exc}\n")
-    print(f"{count} game files ({size:,} bytes), {args.scripts} campaign DLLs and matching Goldberg")
-    print("ARM64 native code; overlay off; no configs.user.ini")
+    if args.launcher:
+        print(f"Clean launcher APK: {count} runtime files ({size:,} bytes), ZERO game assets")
+        print("ARM64 native code; matching Goldberg; overlay off; no configs.user.ini")
+    else:
+        print(f"{count} game files ({size:,} bytes), {args.scripts} campaign DLLs and matching Goldberg")
+        print("ARM64 native code; overlay off; no configs.user.ini")
 
 
 if __name__ == "__main__":

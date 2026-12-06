@@ -141,6 +141,7 @@ if (-not $sameFlags) {
 $profileHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'recomp_profile.h')
 $videoHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'game_video.h')
 $touchHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'game_touch.h')
+$cameraHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object Name -eq 'game_camera.h')
 
 $pending = @()
 $objects = @()
@@ -156,7 +157,7 @@ foreach ($source in $sources) {
         $headerStamp = $profileHeaderStamp
     } elseif ($sourceItem.DirectoryName -eq (Resolve-Path $Src).Path -and $sourceItem.Name -like 'game_*.c') {
         if ($profileHeaderStamp -gt $headerStamp -or $videoHeaderStamp -gt $headerStamp -or
-            $touchHeaderStamp -gt $headerStamp) {
+            $touchHeaderStamp -gt $headerStamp -or $cameraHeaderStamp -gt $headerStamp) {
             $includes = Get-Content -LiteralPath $source -TotalCount 7
             if ($includes -contains '#include "recomp_profile.h"' -and $profileHeaderStamp -gt $headerStamp) {
                 $headerStamp = $profileHeaderStamp
@@ -166,6 +167,9 @@ foreach ($source in $sources) {
             }
             if ($includes -contains '#include "game_touch.h"' -and $touchHeaderStamp -gt $headerStamp) {
                 $headerStamp = $touchHeaderStamp
+            }
+            if ($includes -contains '#include "game_camera.h"' -and $cameraHeaderStamp -gt $headerStamp) {
+                $headerStamp = $cameraHeaderStamp
             }
         }
     }

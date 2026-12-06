@@ -30,6 +30,10 @@ void recomp_boot_level_begin(void);
 void recomp_boot_presented(void);
 bool recomp_boot_has_presented(void);
 
+struct Cpu;
+bool recomp_workbook_load_or_run(struct Cpu *cpu);
+bool recomp_scriptcmd_load_or_run(struct Cpu *cpu);
+
 // The count covers native runtime logcat writes, not Android/framework logs
 // or guest writes to files (which have a separate counter).
 int recomp_android_log(int priority, const char *tag, const char *format, ...)

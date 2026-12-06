@@ -87,20 +87,30 @@ def main():
             parser.error(f"missing or external game file: {source}")
 
     expected = {p.relative_to(game) for p in sources}
+    extra_caches = []
+    cache_dir = PORT / "build" / "recomp" / "cache"
+    for cache_name in ("workbook.cache", "scriptcmd.cache"):
+        cache_path = cache_dir / cache_name
+        if cache_path.is_file():
+            extra_caches.append((cache_path, Path(cache_name)))
+            expected.add(Path(cache_name))
     output.mkdir(parents=True, exist_ok=True)
     # Each invocation owns its pending file, outside the packaged tree.
     with tempfile.TemporaryDirectory(dir=output.parent.parent) as temp:
         pending = Path(temp) / "asset"
-        written = sum(copy_if_changed(game / rel, output / rel, pending)
-                      for rel in sorted(expected))
+        written = sum(copy_if_changed(game / p.relative_to(game), output / p.relative_to(game), pending)
+                      for p in sorted(sources))
+        written += sum(copy_if_changed(src, output / rel, pending)
+                       for src, rel in extra_caches)
     # Reconcile only the staging directory's known game files. In particular
     # a removed campaign DLL must not survive in the next full APK.
-    managed = {*GAME_DATA_DIRS, GUEST_EXE, STEAM_DLL, STEAM_SETTINGS, WORKBOOK, "Battle_Realms.ini"}
+    managed = {*GAME_DATA_DIRS, GUEST_EXE, STEAM_DLL, STEAM_SETTINGS, WORKBOOK,
+               "Battle_Realms.ini", "workbook.cache", "scriptcmd.cache"}
     for path in output.rglob("*"):
         rel = path.relative_to(output)
         if rel.parts[0] in managed and rel not in expected and path.is_file():
             path.unlink()
-    total = sum(p.stat().st_size for p in sources)
+    total = sum(p.stat().st_size for p in sources) + sum(src.stat().st_size for src, _ in extra_caches)
     print(f"Staged {len(expected)} files ({human(total)}; {human(written)} copied) in {output}")
 
 

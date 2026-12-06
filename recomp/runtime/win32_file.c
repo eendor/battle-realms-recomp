@@ -35,6 +35,10 @@ void win32_set_install_dir(const char *path) {
     snprintf(g_install_dir, sizeof(g_install_dir), "%s", path);
 }
 
+const char *win32_get_install_dir(void) {
+    return g_install_dir;
+}
+
 // ---------------------------------------------------------------------------
 // Path translation
 // ---------------------------------------------------------------------------

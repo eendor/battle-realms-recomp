@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.net.wifi.WifiManager;
@@ -81,6 +83,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         public void run() {
             String report = sessionReport;
             if (report != null) {
+                if (report.contains("detail: ExitProcess(0)")) {
+                    finish();
+                    return;
+                }
                 loading.setVisibility(View.GONE);
                 output.setText(report);
                 status.setVisibility(View.VISIBLE);
@@ -310,8 +316,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (!installDir.isDirectory() && !installDir.mkdirs()) {
             throw new IOException("cannot create " + installDir);
         }
-        String root = installDir.getCanonicalPath() + File.separator;
         SharedPreferences files = context.getSharedPreferences("bundled-files", MODE_PRIVATE);
+        long apkUpdated = 0;
+        try {
+            PackageInfo pkg = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            apkUpdated = pkg.lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+        }
+        if (apkUpdated != 0 && files.getLong("__apk_last_update__", 0) == apkUpdated
+                && new File(installDir, GUEST_EXE).isFile()
+                && new File(installDir, STEAM_DLL).isFile()) {
+            return installDir;
+        }
+        String root = installDir.getCanonicalPath() + File.separator;
         SharedPreferences.Editor metadata = files.edit();
         int count = 0;
         long total = 0;
@@ -341,6 +358,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 extract(apk, entry, target, buffer);
                 metadata.putLong(name, entry.getCrc());
             }
+        }
+        if (apkUpdated != 0) {
+            metadata.putLong("__apk_last_update__", apkUpdated);
         }
         if (!metadata.commit()) throw new IOException("Could not record staged file checksums");
         Log.i(TAG, "Bundled game ready: " + count + " files, " + total + " bytes");

@@ -45,6 +45,7 @@ enum {
     CameraNextRotation = 0x84305c,
     CameraZoomNear = 0x843070,
     CameraZoomFar = 0x843074,
+    UserSkipEnabled = 0x7dd720,
 };
 
 typedef struct { float x, y; } Point;
@@ -66,7 +67,7 @@ static bool trace_touch;
 static _Atomic unsigned group_snapshot;
 static int64_t next_group_sample;
 
-typedef enum { Idle, Desk, World, Group, Camera, WaitForUp } GestureMode;
+typedef enum { Idle, Desk, World, Group, Camera, CutsceneSkip, WaitForUp } GestureMode;
 static struct {
     GestureMode mode;
     TouchEvent previous;
@@ -75,6 +76,7 @@ static struct {
     uint32_t desk, panel;
     int slot;
     int64_t start_ms;
+    int64_t hold_start_ms;
     bool dragged, box, order_drag, deferred_press;
     float twist_pending;
     bool twisting;
@@ -445,6 +447,15 @@ static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
     }
 }
 
+static bool cutscene_skippable(Cpu *cpu) {
+    return recomp_read32(UserSkipEnabled) != 0 && call(cpu, 0x4c379a, 0, 0, NULL) != 0;
+}
+
+static void trigger_cutscene_skip(Cpu *cpu) {
+    const uint32_t args[] = { 1u, 0u, 0u, 0u }; // DIK_ESCAPE
+    call(cpu, 0x52c50d, 0, 4, args);
+}
+
 static void cancel_gesture(Cpu *cpu) {
     if (gesture.mode == Desk && !gesture.deferred_press)
         desk_event(cpu, DeskRelease, off_desk);
@@ -486,7 +497,10 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.start_ms = event.time_ms;
         gesture.dragged = false;
         gesture.order_drag = false;
-        if (world && slot >= 0) {
+        if (!popup && cutscene_skippable(cpu)) {
+            gesture.mode = CutsceneSkip;
+            gesture.hold_start_ms = monotonic_ms();
+        } else if (world && slot >= 0) {
             gesture.mode = Group;
             gesture.slot = slot;
         } else if (on_frame) {
@@ -511,6 +525,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         break;
     case AMOTION_EVENT_ACTION_POINTER_DOWN:
         if (gesture.mode == Desk && gesture.deferred_press) {
+            gesture.mode = WaitForUp;
+        } else if (gesture.mode == CutsceneSkip) {
             gesture.mode = WaitForUp;
         } else if (world && event.count == 2 && gesture.mode == World) {
             clear_box();
@@ -565,6 +581,14 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 gesture.previous = event;
             }
             break;
+        case CutsceneSkip: {
+            const float hold_slop = 24 * atomic_load(&dp_scale);
+            if (fabsf(event.first.x - gesture.start.x) > hold_slop ||
+                fabsf(event.first.y - gesture.start.y) > hold_slop) {
+                gesture.mode = WaitForUp;
+            }
+            break;
+        }
         default: break;
         }
         if (ended) {
@@ -594,6 +618,14 @@ void recomp_touch_frame(Cpu *cpu) {
         GlesFrame frame = gles_presented_frame();
         for (unsigned i = 0; i < count; ++i) process(cpu, frame, batch[i]);
         sample_groups(cpu);
+    }
+    if (gesture.mode == CutsceneSkip) {
+        if (!cutscene_skippable(cpu)) {
+            gesture.mode = Idle;
+        } else if (monotonic_ms() - gesture.hold_start_ms >= 750) {
+            trigger_cutscene_skip(cpu);
+            gesture.mode = WaitForUp;
+        }
     }
     *cpu = saved;
 }

@@ -37,6 +37,14 @@ MOBILE_VIDEO_HOOKS = {
     0x67EAC5: "recomp_mobile_mode_decode(cpu, true)",
 }
 
+# Original normal camera: cache the new terrain, request its first interactive
+# view, and constrain the target before look-at and picking share the matrix.
+MOBILE_CAMERA_HOOKS = {
+    0x514D27: "recomp_camera_level()",
+    0x5151C1: "recomp_camera_refresh()",
+    0x513FAA: "recomp_camera_clamp(cpu->ebp - 0x24u)",
+}
+
 # Pure library routines replaced by exact native bodies (see game_native.c),
 # chosen from on-device profiles of the boot path.
 NATIVE_HOOKS = {
@@ -48,8 +56,23 @@ BOOT_PROFILE_HOOKS = {
     0x543793: 'recomp_boot_mark("winmain")',
     0x5436B4: 'recomp_boot_mark("engine-init-start")',
     0x5436B9: 'recomp_boot_mark("engine-init-return")',
-    0x4C134C: 'recomp_boot_mark("workbook-start")',
+    0x4C134C: 'recomp_boot_mark("workbook-start"); if (recomp_workbook_load_or_run(cpu)) goto L_004c1351',
     0x4C1351: 'recomp_boot_mark("workbook-return")',
+    0x4C166A: 'recomp_boot_mark("init-splash")',
+    0x4C1689: 'recomp_boot_mark("init-520f63")',
+    0x4C1760: 'recomp_boot_mark("init-631961")',
+    0x4C1772: 'recomp_boot_mark("init-4c18fa")',
+    0x4C1782: 'recomp_boot_mark("init-4fb01f")',
+    0x4C17D8: 'recomp_boot_mark("init-4ce6e6")',
+    0x4C17DD: 'recomp_boot_mark("init-4c3286")',
+    0x4C17F4: 'recomp_boot_mark("init-steam")',
+    0x4C180C: 'recomp_boot_mark("init-50fab0")',
+    0x4C1811: 'recomp_boot_mark("init-4fc959")',
+    0x4C1816: 'recomp_boot_mark("init-4c19a7")',
+    0x4C1847: 'recomp_boot_mark("init-56a36a")',
+    0x4C1859: 'recomp_boot_mark("init-691e12")',
+    0x4C186B: 'recomp_boot_mark("init-649748")',
+    0x4C1876: 'recomp_boot_mark("init-5bf055"); if (recomp_scriptcmd_load_or_run(cpu)) goto L_004c187b',
     0x543731: 'recomp_boot_main_loop()',
     0x516E73: 'recomp_boot_level_begin()',
 }
@@ -359,6 +382,8 @@ class Recompiler(Emitter):
             body.append(f"L_{addr:08x}: /* {text} */ ;")
             if self.mobile_game and addr == ea and addr in MOBILE_VIDEO_HOOKS:
                 body.append(f"  if ({MOBILE_VIDEO_HOOKS[addr]}) return;")
+            if self.mobile_game and addr in MOBILE_CAMERA_HOOKS:
+                body.append(f"  {MOBILE_CAMERA_HOOKS[addr]};")
             if self.mobile_game and addr == ea and addr in NATIVE_HOOKS:
                 body.append(f"  if ({NATIVE_HOOKS[addr]}) return;")
             if self.mobile_game and addr in BOOT_PROFILE_HOOKS:
@@ -500,6 +525,8 @@ def main():
             headers = '#include "recomp_runtime.h"\n'
             if rc.mobile_game and "recomp_touch_" in body:
                 headers += '#include "game_touch.h"\n'
+            if rc.mobile_game and "recomp_camera_" in body:
+                headers += '#include "game_camera.h"\n'
             if rc.mobile_game and "recomp_mobile_mode_" in body:
                 headers += '#include "game_video.h"\n'
             if rc.mobile_game and "recomp_native_" in body:

@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v07-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v08-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -24,24 +24,71 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[Direct Download: BattleRealmsRecomp-v0.7-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.7-recomp/BattleRealmsRecomp-v0.7-launcher.apk)**
+- **[BattleRealmsRecomp-v0.8-clean.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.8-recomp/BattleRealmsRecomp-v0.8-clean.apk)** — default: boots straight into the game, no launcher popup, no HUD buttons
+- **[BattleRealmsRecomp-v0.8-launcher-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.8-recomp/BattleRealmsRecomp-v0.8-launcher-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
-Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.7-launcher.apk` or open the APK on your phone). Updating
-in-place—or choosing **"Keep app data"** on Android 10+ when uninstalling—keeps
-all your downloaded game data and saves with zero re-downloading. Future updates
-are also delivered automatically via the built-in in-app updater.
+Install with `adb install -r <apk>` or by opening the APK on your phone. Both
+APKs share the package name `org.battlerealms.recomp`, so you can switch
+editions without losing saves or downloaded game data. Updating in-place—or
+choosing **"Keep app data"** on Android 10+ when uninstalling—keeps all your
+downloaded game data and saves with zero re-downloading. Future updates are
+also delivered automatically via the built-in in-app updater, which follows the
+edition you installed.
 
-> **First launch note:** The Launcher APK contains zero game assets (~89 MB).
-> On first launch, it automatically downloads the game data archive (~1.84 GB)
-> with mirror failover and HTTP resume support, extracts it into app-private
-> storage (including pre-built fast-boot caches), and deletes the temporary
-> archive automatically so your phone never wastes double storage. Subsequent
-> launches boot straight into *Battle Realms* in seconds.
+> **First launch note:** Both APKs contain zero game assets (~76 MB). On first
+> launch the app automatically downloads the game data archive (~1.84 GB) with
+> mirror failover and HTTP resume support, extracts it into app-private storage
+> (including the pre-built boot caches), and deletes the temporary archive
+> automatically so your phone never wastes double storage. Later launches
+> restore those caches and boot straight into *Battle Realms*.
 
-## What's new in v0.7-recomp
+## What's new in v0.8-recomp
+
+- **Two APK editions, one package name (`org.battlerealms.recomp`)**, so you can
+  switch between them without losing saves or downloaded game data:
+  - **`clean`** boots directly into *Battle Realms* with zero launcher popup and
+    zero on-screen HUD buttons (full-screen touch controls only).
+  - **`launcher-hud`** adds the Launcher Hub (Play, 📁 Local Folder, 📊
+    Diagnostics, ⚙ HUD) and a customizable in-game shortcut HUD: left scrollable
+    rail or floating draggable pad, collapsible ◀/▶ edge tab, adjustable size,
+    opacity and visibility, 28 PC shortcuts with CTRL / ALT / SHIFT order
+    modifiers, and *Battle Realms* control-group handling (`C1`–`C0`).
+- **Boot cache fix:** a stale archive link made `Battle Realms.xlsx` re-parse
+  from scratch (~44 s) on every launch. The workbook loader now restores its
+  snapshot in tens of milliseconds instead of re-running the importer (see
+  [Startup and boot caches](#startup-and-boot-caches)).
+- **Exact 1.60.1 (DX9) validator:** choosing a newer DirectX 11 Steam folder now
+  fails with a clear, actionable message instead of a PE loader error.
+- 100% native resolution, the Mali-G76 FPS boost, and the chaotic-battle
+  anti-stutter pass are included in both APKs.
+
+## Startup and boot caches
+
+Two deterministic loaders dominate startup: the workbook importer
+(`Battle Realms.xlsx` → guest heap objects) and the script-command table. Parsing
+them costs tens of seconds on a phone CPU, and the results are identical every
+launch, so the runtime snapshots them instead of repeating the work.
+
+- `recomp/runtime/guest_heap.c` gives each loader a dedicated arena at a fixed
+  guest address, so a restore writes the same addresses a parse would.
+- `recomp/runtime/game_workbook.c` records the loader's live arena pages plus
+  only the changed `.data` byte spans and its return value, as
+  `workbook.cache` / `scriptcmd.cache`.
+- Every cache is keyed by the size and CRC32 of `Battle Realms.xlsx` **and**
+  `Battle_Realms_F.exe`. A different game revision or an edited spreadsheet
+  fails the header check, so the loader rebuilds the cache rather than
+  restoring data that no longer matches the installation.
+- `tools/stage_recomp_assets.py` bundles the pre-built snapshots with the game
+  data, so a fresh install restores them on the very first launch.
+
+A restore takes milliseconds; the parse takes tens of seconds. Total cold-start
+time is still dominated by asset loading and engine initialisation, and the
+remaining work is tracked in
+[issue #1](https://github.com/eendor/battle-realms-recomp/issues/1).
+
+## Earlier highlights (v0.7-recomp)
 
 - **Smart Control Groups (`1`–`9`, `0`) restored & upgraded (native GLES bar, zero Android View overlay):**
   - Tap an empty slot with units selected to assign (`C1`–`C0`).

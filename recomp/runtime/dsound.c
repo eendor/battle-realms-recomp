@@ -37,7 +37,7 @@
 
 #define MIX_RATE    44100u
 #define MIX_FRAMES   512u
-#define MIX_BUFFERS    2u
+#define MIX_BUFFERS    3u
 
 typedef struct { float x, y, z; } Vector;
 
@@ -163,6 +163,42 @@ static void mix_output(int16_t *out) {
         right *= gain;
         double step = (double)b->frequency * pitch / MIX_RATE;
         double position = b->position;
+        if (left < 1e-5f && right < 1e-5f) {
+            // Silent or out-of-range 3D sound: advance cursor in O(1) without resampling.
+            position += step * MIX_FRAMES;
+            if (position >= frames) {
+                if (!b->looping) { b->playing = false; position = 0; }
+                else position = fmod(position, frames);
+            }
+            b->position = position;
+            continue;
+        }
+        if (b->format.bits == 16 && frames > 1 && position + step * MIX_FRAMES < (double)(frames - 1)) {
+            const int16_t *pcm = (const int16_t *)b->samples;
+            if (b->format.channels == 1) {
+                for (unsigned i = 0; i < MIX_FRAMES; ++i) {
+                    uint32_t at = (uint32_t)position;
+                    float frac = (float)(position - at);
+                    float s = pcm[at] + frac * (pcm[at + 1] - pcm[at]);
+                    mixed[2 * i]     += s * left;
+                    mixed[2 * i + 1] += s * right;
+                    position += step;
+                }
+            } else {
+                for (unsigned i = 0; i < MIX_FRAMES; ++i) {
+                    uint32_t at = (uint32_t)position;
+                    float frac = (float)(position - at);
+                    const int16_t *p0 = pcm + at * 2u;
+                    float sl = p0[0] + frac * (p0[2] - p0[0]);
+                    float sr = p0[1] + frac * (p0[3] - p0[1]);
+                    mixed[2 * i]     += sl * left;
+                    mixed[2 * i + 1] += sr * right;
+                    position += step;
+                }
+            }
+            b->position = position;
+            continue;
+        }
         unsigned right_channel = b->format.channels - 1;
         for (unsigned i = 0; i < MIX_FRAMES; ++i) {
             if (position >= frames) {

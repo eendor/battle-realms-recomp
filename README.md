@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v05-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v06-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -20,12 +20,12 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[Direct Download: BattleRealmsRecomp-v0.5-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.5-recomp/BattleRealmsRecomp-v0.5-launcher.apk)**
+- **[Direct Download: BattleRealmsRecomp-v0.6-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.6-recomp/BattleRealmsRecomp-v0.6-launcher.apk)**
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.5-launcher.apk` or open the APK on your phone). Updating
+BattleRealmsRecomp-v0.6-launcher.apk` or open the APK on your phone). Updating
 in-place—or choosing **"Keep app data"** on Android 10+ when uninstalling—keeps
 all your downloaded game data and saves with zero re-downloading. Future updates
 are also delivered automatically via the built-in in-app updater.
@@ -37,7 +37,18 @@ are also delivered automatically via the built-in in-app updater.
 > archive automatically so your phone never wastes double storage. Subsequent
 > launches boot straight into *Battle Realms* in seconds.
 
-## What's new in v0.5-recomp
+## What's new in v0.6-recomp
+
+- **Chaotic-battle anti-stutter pass:**
+  - **Zero-stall dynamic vertex/index buffer uploads** (`D3DLOCK_NOOVERWRITE` + `glMapBufferRange` unsynchronized streaming + proper buffer orphaning) and reusable texture decode scratch buffer (eliminates Mali/Adreno pipeline stalls during heavy particles, fire, arrows, and minimap updates).
+  - **Persistent GLES 3.0 program binary shader cache (`shader.cache`):** Saves compiled FFP GLSL binaries via `glGetProgramBinary` and preloads them via `glProgramBinary`, eliminating repeat mid-battle shader compilation hitches.
+  - **Per-program uniform dirty tracking:** Epoch-tracked uniform uploads + cached CPU `normal_mat3`, `eye`, and compacted light arrays cut ~18 redundant `glUniform*` calls per unit draw down to 2.
+  - **Faster lock-light DirectSound mixer:** O(1) silent/out-of-range 3D voice skip, specialized 16-bit PCM inner loop (~5× faster mix, much shorter `audio_lock` hold time), and triple-buffered OpenSL ES output.
+- **Smooth frame pacer & selectable FPS limit (`Auto / 30 / 60 / 90 / 120`):** Hybrid `clock_nanosleep` + yield-spin pacer with dynamic ADPF target updates and a subtle loading-screen **"FPS Limit"** picker (eliminates VSync 60↔30 judder and reduces thermal throttling).
+- **5-mirror high-speed auto-downloader:** Hugging Face CDN + Internet Archive + Dropbox + Google Drive + Pixeldrain failover.
+- **Developer Playbook (`docs/playbook/`):** Documents our bare-metal Direct3D 9 → OpenGL ES 3.0 graphics layer and all proven static recompilation & Android optimization tricks.
+
+## Earlier highlights (v0.5-recomp / v0.4-recomp)
 
 - **4-mirror high-speed auto-downloader & data preservation:** Upgraded the
   launcher's mirror pool with fast global CDN + Dropbox + Google Drive +
@@ -98,7 +109,7 @@ launcher architecture, building rotation, and double-tap deselect suggestions!
 | `tools/stage_recomp_assets.py`, `tools/pack_game_data.py`, `tools/verify_recomp_apk.py` | Asset/runtime staging, game data archive packager, and APK audit |
 | `tests/test_recomp_*.py` | Recompiler regression tests |
 
-See [touch controls](docs/TOUCH_UX.md) and [guest input bindings](docs/RECOMP_INPUT.md).
+See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT.md), and the [Static Recompilation & Graphics Playbook](docs/playbook/README.md).
 
 ## Requirements
 

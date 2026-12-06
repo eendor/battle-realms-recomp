@@ -88,6 +88,29 @@ static void *state_edit(D3dDevice *dev, void *member, size_t size) {
 #define DEV D3dDevice *dev = d3d_device(ARG32(0))
 #define RETURN(value, argc) return_stdcall(cpu, (value), (argc))
 
+static void bump_all_epochs(D3dDevice *dev) {
+    ++dev->ep_world;
+    ++dev->ep_view;
+    ++dev->ep_proj;
+    ++dev->ep_texmat;
+    ++dev->ep_viewport;
+    ++dev->ep_material;
+    ++dev->ep_lights;
+    ++dev->ep_fog;
+    ++dev->ep_rs_misc;
+    ++dev->ep_clip;
+    ++dev->ep_tss_const;
+    ++dev->ep_sampler_misc;
+}
+
+static void bump_transform_epoch(D3dDevice *dev, unsigned i) {
+    if (dev->recording) return;
+    if (i == 256) ++dev->ep_world;
+    else if (i == 2) ++dev->ep_view;
+    else if (i == 3) ++dev->ep_proj;
+    else if (i >= 16 && i < 24) ++dev->ep_texmat;
+}
+
 static void default_state(D3dDevice *dev) {
     D3dState *s = &dev->state;
     state_refs(s, NULL, NULL);
@@ -118,6 +141,7 @@ static void default_state(D3dDevice *dev) {
     s->rs[193] = UINT32_MAX;
     s->rs[207] = 2; s->rs[208] = 1; s->rs[209] = 1;
     s->software_vp = (dev->creation.flags & 0x20u) != 0;
+    bump_all_epochs(dev);
     for (unsigned i = 0; i < D3D_STREAMS; ++i) s->streams[i].frequency = 1;
     for (unsigned i = 0; i < D3D_STAGES; ++i) {
         uint32_t *t = s->tss[i], *sampler = s->sampler[i];
@@ -524,6 +548,7 @@ D3D_METHOD(Device, SetTransform) {
     uint32_t addr = ARG32(2);
     if (valid_transform(i) && addr) {
         memcpy(*EDIT(transforms[i]), guest_ptr(addr), 64);
+        bump_transform_epoch(dev, i);
         RETURN(S_OK, 3);
     } else RETURN(D3D_INVALIDCALL, 3);
 }
@@ -554,6 +579,7 @@ D3D_METHOD(Device, MultiplyTransform) {
             result[r * 4 + c] = value;
         }
     memcpy(b, result, sizeof(result));
+    bump_transform_epoch(dev, index);
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, SetViewport) {
@@ -566,6 +592,7 @@ D3D_METHOD(Device, SetViewport) {
     if (!v.width || !v.height || (uint64_t)v.x + v.width > s->width ||
         (uint64_t)v.y + v.height > s->height) { RETURN(D3D_INVALIDCALL, 2); return; }
     *EDIT(viewport) = v;
+    if (!dev->recording) ++dev->ep_viewport;
     RETURN(S_OK, 2);
 }
 
@@ -578,7 +605,14 @@ D3D_METHOD(Device, SetViewport) {
         if (addr) memcpy(EDIT(member), guest_ptr(addr), sizeof(dev->state.member)); \
         RETURN(addr ? S_OK : D3D_INVALIDCALL, 2); }
 STRUCT_GET(GetViewport, viewport)
-STRUCT_SET(SetMaterial, material)
+D3D_METHOD(Device, SetMaterial) {
+    DEV; uint32_t addr = ARG32(1);
+    if (addr) {
+        memcpy(EDIT(material), guest_ptr(addr), sizeof(dev->state.material));
+        if (!dev->recording) ++dev->ep_material;
+    }
+    RETURN(addr ? S_OK : D3D_INVALIDCALL, 2);
+}
 STRUCT_GET(GetMaterial, material)
 STRUCT_SET(SetClipStatus, clip_status)
 STRUCT_GET(GetClipStatus, clip_status)
@@ -591,6 +625,7 @@ D3D_METHOD(Device, SetLight) {
     if (i >= D3D_LIGHTS || !ARG32(2)) { RETURN(D3D_INVALIDCALL, 3); return; }
     memcpy(EDIT(lights[i]), guest_ptr(ARG32(2)), sizeof(D3dLight));
     *EDIT(light_set[i]) = true;
+    if (!dev->recording) ++dev->ep_lights;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetLight) {
@@ -611,6 +646,7 @@ D3D_METHOD(Device, LightEnable) {
         *set = true;
     }
     *EDIT(light_enabled[i]) = ARG32(2) != 0;
+    if (!dev->recording) ++dev->ep_lights;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetLightEnable) {
@@ -625,6 +661,7 @@ D3D_METHOD(Device, SetClipPlane) {
     unsigned i = ARG32(1);
     if (i >= ARRAY_COUNT(dev->state.clip) || !ARG32(2)) { RETURN(D3D_INVALIDCALL, 3); return; }
     memcpy(EDIT(clip[i]), guest_ptr(ARG32(2)), 16);
+    if (!dev->recording) ++dev->ep_clip;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetClipPlane) {
@@ -638,7 +675,15 @@ D3D_METHOD(Device, SetRenderState) {
     DEV;
     unsigned i = ARG32(1);
     if (i >= ARRAY_COUNT(dev->state.rs)) { RETURN(D3D_INVALIDCALL, 3); return; }
-    *EDIT(rs[i]) = ARG32(2);
+    uint32_t val = ARG32(2);
+    uint32_t *slot = EDIT(rs[i]);
+    if (*slot != val) {
+        *slot = val;
+        if (!dev->recording) {
+            if (i == 34 || i == 36 || i == 37 || i == 38) ++dev->ep_fog;
+            else if (i == 24 || i == 60 || i == 139 || i == 154) ++dev->ep_rs_misc;
+        }
+    }
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetRenderState) {
@@ -715,7 +760,10 @@ D3D_METHOD(StateBlock, Capture) {
 D3D_METHOD(StateBlock, Apply) {
     D3dBlock *block = com_impl(ARG32(0), &block_class);
     D3dDevice *dev = d3d_device(block->device);
-    if (dev && !dev->recording) copy_selected(&dev->state, &block->values, block->selected);
+    if (dev && !dev->recording) {
+        copy_selected(&dev->state, &block->values, block->selected);
+        bump_all_epochs(dev);
+    }
     RETURN(dev && !dev->recording ? S_OK : D3D_INVALIDCALL, 1);
 }
 
@@ -733,20 +781,25 @@ D3D_METHOD(Device, SetTexture) {
     RETURN(S_OK, 3);
 }
 
-#define STAGE_ACCESSOR(method, member, limit, setter) \
+#define STAGE_ACCESSOR(method, member, limit, setter, epoch_field, watch_idx) \
     D3D_METHOD(Device, method) { \
         DEV; unsigned i = ARG32(1), j = ARG32(2); uint32_t value = ARG32(3); \
         if (i >= D3D_STAGES || j >= (limit) || (!(setter) && !value)) { \
             RETURN(D3D_INVALIDCALL, 4); return; \
         } \
-        if (setter) *EDIT(member[i][j]) = value; \
-        else recomp_write32(value, dev->state.member[i][j]); \
+        if (setter) { \
+            uint32_t *slot = EDIT(member[i][j]); \
+            if (*slot != value) { \
+                *slot = value; \
+                if (!dev->recording && ((watch_idx) < 0 || (int)j == (watch_idx))) ++dev->epoch_field; \
+            } \
+        } else recomp_write32(value, dev->state.member[i][j]); \
         RETURN(S_OK, 4); \
     }
-STAGE_ACCESSOR(GetTextureStageState, tss, 33, false)
-STAGE_ACCESSOR(SetTextureStageState, tss, 33, true)
-STAGE_ACCESSOR(GetSamplerState, sampler, 14, false)
-STAGE_ACCESSOR(SetSamplerState, sampler, 14, true)
+STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep_tss_const, 32)
+STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep_tss_const, 32)
+STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep_sampler_misc, -1)
+STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep_sampler_misc, -1)
 
 D3D_METHOD(Device, ValidateDevice) {
     uint32_t out = ARG32(1);

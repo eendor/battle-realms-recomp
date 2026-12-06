@@ -4,13 +4,51 @@
 #include "recomp_profile.h"
 
 #include <android/log.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
+
+static _Atomic int g_fps_limit;
+
+void d3d_set_fps_limit(int fps) {
+    if (fps < 0) fps = 0;
+    if (fps > 240) fps = 240;
+    atomic_store_explicit(&g_fps_limit, fps, memory_order_relaxed);
+    recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);
+    recomp_android_log(ANDROID_LOG_INFO, "recomp", "Frame pacing: %s (%d FPS)",
+                       fps > 0 ? "capped" : "Auto/VSync", fps);
+}
 
 static int64_t present_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
+
+static void pace_frame(D3dDevice *dev, int fps) {
+    if (fps <= 0) {
+        dev->pace_deadline_ns = 0;
+        return;
+    }
+    int64_t period_ns = 1000000000LL / fps;
+    int64_t now = present_now_ns();
+    if (dev->pace_deadline_ns <= 0 || now - dev->pace_deadline_ns > period_ns * 2) {
+        dev->pace_deadline_ns = now + period_ns;
+        return;
+    }
+    int64_t target = dev->pace_deadline_ns;
+    int64_t remaining = target - now;
+    if (remaining > 1500000LL) {
+        int64_t wake = target - 1200000LL;
+        struct timespec ts = { .tv_sec = wake / 1000000000LL, .tv_nsec = wake % 1000000000LL };
+        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+    }
+    while ((now = present_now_ns()) < target) {
+#if defined(__aarch64__)
+        __asm__ volatile("yield");
+#endif
+    }
+    dev->pace_deadline_ns = (now - target < period_ns) ? (target + period_ns) : (now + period_ns);
 }
 
 struct D3dCompositor {
@@ -188,7 +226,9 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     D3dRect from;
     if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
     int width, height;
-    if (!gles_begin_present(p->interval == 0x80000000u ? 0 : 1, &width, &height) ||
+    int fps_limit = atomic_load_explicit(&g_fps_limit, memory_order_relaxed);
+    int swap_iv = (fps_limit > 0 || p->interval == 0x80000000u) ? 0 : 1;
+    if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 
     GlesRect safe = gles_safe_rect(width, height);
@@ -228,6 +268,7 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
         recomp_perfhint_frame_done(now_ns - dev->last_present_ns);
     }
     if (!gles_end_present(++dev->frame, width, height)) return D3D_OCCLUDED;
+    pace_frame(dev, fps_limit);
     dev->last_present_ns = present_now_ns();
     if (dev->frame == 1)
         recomp_android_log(ANDROID_LOG_INFO, "recomp",

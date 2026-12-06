@@ -47,8 +47,8 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 5
-        versionName '0.5-recomp'
+        versionCode 6
+        versionName '0.6-recomp'
         // Optional pipe-separated mirror URLs for Launcher auto-downloader,
         // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
         // (gitignored, never committed to source control).

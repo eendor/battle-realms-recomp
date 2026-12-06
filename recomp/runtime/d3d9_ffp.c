@@ -32,9 +32,17 @@ typedef struct Program {
     GLint viewport, depth, tex_matrices;
     GLint material, ambient, lights, point_size, clip_planes;
     GLint fog, fog_color, factor, constants, borders, bias, alpha_ref;
+    uint32_t ep_world, ep_view, ep_proj, ep_texmat;
+    uint32_t ep_viewport, ep_material, ep_lights, ep_fog;
+    uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;
 } Program;
 
-struct D3dPrograms { Program *buckets[128]; };
+struct D3dPrograms {
+    Program *buckets[128];
+    bool disk_loaded;
+    bool disk_valid;
+    char cache_path[512];
+};
 
 typedef struct {
     char text[32768];
@@ -386,6 +394,7 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     GLuint program = 0;
     if (vs && ps) {
         program = glCreateProgram();
+        glProgramParameteri(program, GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
         glAttachShader(program, vs);
         glAttachShader(program, ps);
         glLinkProgram(program);
@@ -404,12 +413,165 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     return program;
 }
 
-static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
-    if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
-    if (!dev->programs) return NULL;
+const char *win32_get_install_dir(void);
+const char *win32_get_runtime_dir(void);
+
+#define SHADER_CACHE_MAGIC   0x3143485352425242ull // "BRBRSHC1"
+#define SHADER_CACHE_VERSION 1u
+
+typedef struct {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t key_size;
+    char renderer[128];
+    char gl_version[128];
+} ShaderCacheHeader;
+
+typedef struct {
+    ProgramKey key;
+    GLenum format;
+    uint32_t binary_size;
+} ShaderCacheEntry;
+
+static uint32_t hash_key(const ProgramKey *k) {
     uint32_t hash = 2166136261u;
     const uint8_t *bytes = (const uint8_t *)k;
     for (size_t i = 0; i < sizeof(*k); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    return hash;
+}
+
+static void init_program_locations(D3dDevice *dev, Program *p, const ProgramKey *k) {
+    glUseProgram(p->handle);
+    dev->gl_program = p->handle;
+#define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
+    LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
+    LOCATION(normal_mat, "u_normal_mat"); LOCATION(eye, "u_eye"); LOCATION(light_count, "u_light_count");
+    LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
+    LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
+    LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
+    LOCATION(fog, "u_fog"); LOCATION(fog_color, "u_fog_color"); LOCATION(factor, "u_factor");
+    LOCATION(constants, "u_const[0]"); LOCATION(borders, "u_borders[0]");
+    LOCATION(bias, "u_bias[0]"); LOCATION(alpha_ref, "u_alpha_ref");
+#undef LOCATION
+    for (unsigned i = 0; i < k->stages; ++i) {
+        char name[16];
+        snprintf(name, sizeof(name), "u_tex%u", i);
+        glUniform1i(glGetUniformLocation(p->handle, name), i);
+    }
+}
+
+static void fill_cache_header(ShaderCacheHeader *h) {
+    memset(h, 0, sizeof(*h));
+    h->magic = SHADER_CACHE_MAGIC;
+    h->version = SHADER_CACHE_VERSION;
+    h->key_size = (uint32_t)sizeof(ProgramKey);
+    const char *r = (const char *)glGetString(GL_RENDERER);
+    const char *v = (const char *)glGetString(GL_VERSION);
+    if (r) snprintf(h->renderer, sizeof(h->renderer), "%s", r);
+    if (v) snprintf(h->gl_version, sizeof(h->gl_version), "%s", v);
+}
+
+static void shader_cache_load(D3dDevice *dev) {
+    D3dPrograms *progs = dev->programs;
+    progs->disk_loaded = true;
+    GLint num_formats = 0;
+    glGetIntegerv(GL_NUM_PROGRAM_BINARY_FORMATS, &num_formats);
+    if (num_formats <= 0) return;
+
+    const char *dir = win32_get_runtime_dir();
+    if (!dir || !dir[0]) dir = win32_get_install_dir();
+    if (!dir || !dir[0]) return;
+    snprintf(progs->cache_path, sizeof(progs->cache_path), "%s/shader.cache", dir);
+
+    ShaderCacheHeader expected;
+    fill_cache_header(&expected);
+
+    FILE *f = fopen(progs->cache_path, "rb");
+    if (!f) {
+        FILE *w = fopen(progs->cache_path, "wb");
+        if (w) {
+            fwrite(&expected, sizeof(expected), 1, w);
+            fclose(w);
+            progs->disk_valid = true;
+        }
+        return;
+    }
+    ShaderCacheHeader hdr;
+    if (fread(&hdr, sizeof(hdr), 1, f) != 1 || memcmp(&hdr, &expected, sizeof(hdr)) != 0) {
+        fclose(f);
+        FILE *w = fopen(progs->cache_path, "wb");
+        if (w) {
+            fwrite(&expected, sizeof(expected), 1, w);
+            fclose(w);
+            progs->disk_valid = true;
+        }
+        return;
+    }
+
+    unsigned loaded = 0;
+    ShaderCacheEntry entry;
+    while (fread(&entry, sizeof(entry), 1, f) == 1) {
+        if (entry.binary_size == 0 || entry.binary_size > 4 * 1024 * 1024) break;
+        void *bin = malloc(entry.binary_size);
+        if (!bin) break;
+        if (fread(bin, 1, entry.binary_size, f) != entry.binary_size) {
+            free(bin);
+            break;
+        }
+        GLuint prog = glCreateProgram();
+        glProgramBinary(prog, entry.format, bin, (GLsizei)entry.binary_size);
+        free(bin);
+        GLint ok = 0;
+        glGetProgramiv(prog, GL_LINK_STATUS, &ok);
+        if (!ok) {
+            glDeleteProgram(prog);
+            continue;
+        }
+        Program *p = calloc(1, sizeof(*p));
+        if (!p) { glDeleteProgram(prog); break; }
+        p->handle = prog;
+        memcpy(&p->key, &entry.key, sizeof(entry.key));
+        init_program_locations(dev, p, &entry.key);
+        Program **head = &progs->buckets[hash_key(&entry.key) % ARRAY_COUNT(progs->buckets)];
+        p->next = *head;
+        *head = p;
+        ++loaded;
+    }
+    fclose(f);
+    progs->disk_valid = true;
+    if (loaded > 0) {
+        recomp_android_log(ANDROID_LOG_INFO, "recomp",
+                           "Shader cache: preloaded %u GLES3 program binaries", loaded);
+    }
+}
+
+static void shader_cache_append(D3dPrograms *progs, const ProgramKey *k, GLuint handle) {
+    if (!progs->disk_valid || !progs->cache_path[0] || !handle) return;
+    GLint bin_len = 0;
+    glGetProgramiv(handle, GL_PROGRAM_BINARY_LENGTH, &bin_len);
+    if (bin_len <= 0 || bin_len > 4 * 1024 * 1024) return;
+    void *bin = malloc((size_t)bin_len);
+    if (!bin) return;
+    GLsizei written = 0;
+    GLenum format = 0;
+    glGetProgramBinary(handle, bin_len, &written, &format, bin);
+    if (written > 0 && written <= bin_len) {
+        FILE *f = fopen(progs->cache_path, "ab");
+        if (f) {
+            ShaderCacheEntry entry = { .key = *k, .format = format, .binary_size = (uint32_t)written };
+            fwrite(&entry, sizeof(entry), 1, f);
+            fwrite(bin, 1, (size_t)written, f);
+            fclose(f);
+        }
+    }
+    free(bin);
+}
+
+static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
+    if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
+    if (!dev->programs) return NULL;
+    if (!dev->programs->disk_loaded) shader_cache_load(dev);
+    uint32_t hash = hash_key(k);
     Program **head = &dev->programs->buckets[hash % ARRAY_COUNT(dev->programs->buckets)];
     for (Program *p = *head; p; p = p->next)
         if (!memcmp(&p->key, k, sizeof(*k))) return p;
@@ -421,23 +583,8 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     if (!p) return NULL;
     p->handle = d3d_link_program(vs.text, fs.text);
     if (p->handle) {
-        glUseProgram(p->handle);
-        dev->gl_program = p->handle;
-#define LOCATION(field, name) p->field = glGetUniformLocation(p->handle, name)
-        LOCATION(world, "u_world"); LOCATION(view, "u_view"); LOCATION(projection, "u_projection");
-        LOCATION(normal_mat, "u_normal_mat"); LOCATION(eye, "u_eye"); LOCATION(light_count, "u_light_count");
-        LOCATION(viewport, "u_viewport"); LOCATION(depth, "u_depth"); LOCATION(tex_matrices, "u_tm[0]");
-        LOCATION(material, "u_mat[0]"); LOCATION(ambient, "u_ambient"); LOCATION(lights, "u_lights[0]");
-        LOCATION(point_size, "u_point"); LOCATION(clip_planes, "u_clip[0]");
-        LOCATION(fog, "u_fog"); LOCATION(fog_color, "u_fog_color"); LOCATION(factor, "u_factor");
-        LOCATION(constants, "u_const[0]"); LOCATION(borders, "u_borders[0]");
-        LOCATION(bias, "u_bias[0]"); LOCATION(alpha_ref, "u_alpha_ref");
-#undef LOCATION
-        for (unsigned i = 0; i < k->stages; ++i) {
-            char name[16];
-            snprintf(name, sizeof(name), "u_tex%u", i);
-            glUniform1i(glGetUniformLocation(p->handle, name), i);
-        }
+        init_program_locations(dev, p, k);
+        shader_cache_append(dev->programs, k, p->handle);
     }
     memcpy(&p->key, k, sizeof(*k));
     p->next = *head;
@@ -486,7 +633,7 @@ static void compute_eye_pos(const float v[16], float eye[3]) {
     eye[2] = -(inv_t[6] * tx + inv_t[7] * ty + inv_t[8] * tz);
 }
 
-static void program_state(D3dDevice *dev, const Program *p) {
+static void program_state(D3dDevice *dev, Program *p) {
     const D3dState *s = &dev->state;
     if (dev->gl_program != p->handle) {
         glUseProgram(p->handle);
@@ -494,77 +641,125 @@ static void program_state(D3dDevice *dev, const Program *p) {
     }
     // D3D stores row-major row-vector matrices. Uploading those bytes as
     // column-major gives their transposes, so GLSL uses P*(V*(W*p)).
-    if (p->world >= 0) glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
-    if (p->view >= 0) glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
-    if (p->projection >= 0) glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
-    if (p->normal_mat >= 0) {
-        float nm[9];
-        compute_normal_mat3(s->transforms[256], nm);
-        glUniformMatrix3fv(p->normal_mat, 1, GL_FALSE, nm);
-    }
-    if (p->eye >= 0) {
-        float eye[3];
-        compute_eye_pos(s->transforms[2], eye);
-        glUniform3fv(p->eye, 1, eye);
-    }
-    if (p->tex_matrices >= 0)
-        glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
-    const D3dViewport *v = &s->viewport;
-    if (p->viewport >= 0) glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
-    if (p->depth >= 0) glUniform2f(p->depth, v->min_z, v->max_z);
-    if (p->point_size >= 0) glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
-    if (p->alpha_ref >= 0) glUniform1i(p->alpha_ref, s->rs[24] & 255);
-    if (p->fog >= 0) glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
-    float color[4];
-    if (p->fog_color >= 0) { d3d_argb(s->rs[34], color); glUniform4fv(p->fog_color, 1, color); }
-    if (p->factor >= 0)    { d3d_argb(s->rs[60], color); glUniform4fv(p->factor, 1, color); }
-    if (p->ambient >= 0)   { d3d_argb(s->rs[139], color); glUniform4fv(p->ambient, 1, color); }
-    if (p->clip_planes >= 0) glUniform4fv(p->clip_planes, 6, s->clip[0]);
-    if (p->material >= 0) {
-        float material[5][4] = {{0}};
-        memcpy(material, &s->material, sizeof(s->material));
-        glUniform4fv(p->material, 5, material[0]);
-    }
-    if (p->lights >= 0 || p->light_count >= 0) {
-        float packed[D3D_LIGHTS][7][4];
-        int active = 0;
-        for (unsigned i = 0; i < D3D_LIGHTS; ++i) {
-            if (!s->light_enabled[i]) continue;
-            const D3dLight *l = &s->lights[i];
-            if (l->type == 0) continue;
-            memset(packed[active], 0, sizeof(packed[active]));
-            memcpy(packed[active][0], l->diffuse, 16);
-            memcpy(packed[active][1], l->specular, 16);
-            memcpy(packed[active][2], l->ambient, 16);
-            memcpy(packed[active][3], l->position, 12);
-            memcpy(packed[active][4], l->direction, 12);
-            memcpy(packed[active][5], l->attenuation, 12);
-            packed[active][3][3] = (float)l->type;
-            packed[active][4][3] = l->range;
-            packed[active][5][3] = l->falloff;
-            if (l->type == 2) {
-                packed[active][6][0] = cosf(l->theta * 0.5f);
-                packed[active][6][1] = cosf(l->phi * 0.5f);
+    if (p->ep_world != dev->ep_world) {
+        if (p->world >= 0) glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
+        if (p->normal_mat >= 0) {
+            if (dev->cached_normal_ep != dev->ep_world) {
+                compute_normal_mat3(s->transforms[256], dev->cached_normal_mat);
+                dev->cached_normal_ep = dev->ep_world;
             }
-            ++active;
+            glUniformMatrix3fv(p->normal_mat, 1, GL_FALSE, dev->cached_normal_mat);
         }
-        if (p->light_count >= 0) glUniform1i(p->light_count, active);
-        if (p->lights >= 0 && active > 0) glUniform4fv(p->lights, active * 7, packed[0][0]);
+        p->ep_world = dev->ep_world;
     }
-    if (p->constants >= 0) {
-        float constants[D3D_STAGES][4];
-        for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->tss[i][32], constants[i]);
-        glUniform4fv(p->constants, D3D_STAGES, constants[0]);
+    if (p->ep_view != dev->ep_view) {
+        if (p->view >= 0) glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
+        if (p->eye >= 0) {
+            if (dev->cached_eye_ep != dev->ep_view) {
+                compute_eye_pos(s->transforms[2], dev->cached_eye);
+                dev->cached_eye_ep = dev->ep_view;
+            }
+            glUniform3fv(p->eye, 1, dev->cached_eye);
+        }
+        p->ep_view = dev->ep_view;
     }
-    if (p->borders >= 0) {
-        float borders[D3D_STAGES][4];
-        for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->sampler[i][4], borders[i]);
-        glUniform4fv(p->borders, D3D_STAGES, borders[0]);
+    if (p->ep_proj != dev->ep_proj) {
+        if (p->projection >= 0) glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
+        p->ep_proj = dev->ep_proj;
     }
-    if (p->bias >= 0) {
-        float bias[D3D_STAGES];
-        for (unsigned i = 0; i < D3D_STAGES; ++i) bias[i] = float_state(s->sampler[i][8]);
-        glUniform1fv(p->bias, D3D_STAGES, bias);
+    if (p->ep_texmat != dev->ep_texmat) {
+        if (p->tex_matrices >= 0)
+            glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
+        p->ep_texmat = dev->ep_texmat;
+    }
+    if (p->ep_viewport != dev->ep_viewport) {
+        const D3dViewport *v = &s->viewport;
+        if (p->viewport >= 0) glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
+        if (p->depth >= 0) glUniform2f(p->depth, v->min_z, v->max_z);
+        p->ep_viewport = dev->ep_viewport;
+    }
+    if (p->ep_rs_misc != dev->ep_rs_misc) {
+        float color[4];
+        if (p->point_size >= 0) glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
+        if (p->alpha_ref >= 0) glUniform1i(p->alpha_ref, s->rs[24] & 255);
+        if (p->factor >= 0)    { d3d_argb(s->rs[60], color); glUniform4fv(p->factor, 1, color); }
+        if (p->ambient >= 0)   { d3d_argb(s->rs[139], color); glUniform4fv(p->ambient, 1, color); }
+        p->ep_rs_misc = dev->ep_rs_misc;
+    }
+    if (p->ep_fog != dev->ep_fog) {
+        if (p->fog >= 0) glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
+        if (p->fog_color >= 0) {
+            float color[4];
+            d3d_argb(s->rs[34], color);
+            glUniform4fv(p->fog_color, 1, color);
+        }
+        p->ep_fog = dev->ep_fog;
+    }
+    if (p->ep_clip != dev->ep_clip) {
+        if (p->clip_planes >= 0) glUniform4fv(p->clip_planes, 6, s->clip[0]);
+        p->ep_clip = dev->ep_clip;
+    }
+    if (p->ep_material != dev->ep_material) {
+        if (p->material >= 0) {
+            float material[5][4] = {{0}};
+            memcpy(material, &s->material, sizeof(s->material));
+            glUniform4fv(p->material, 5, material[0]);
+        }
+        p->ep_material = dev->ep_material;
+    }
+    if (p->ep_lights != dev->ep_lights) {
+        if (p->lights >= 0 || p->light_count >= 0) {
+            if (dev->cached_lights_ep != dev->ep_lights) {
+                int active = 0;
+                for (unsigned i = 0; i < D3D_LIGHTS; ++i) {
+                    if (!s->light_enabled[i]) continue;
+                    const D3dLight *l = &s->lights[i];
+                    if (l->type == 0) continue;
+                    memset(dev->cached_lights[active], 0, sizeof(dev->cached_lights[active]));
+                    memcpy(dev->cached_lights[active][0], l->diffuse, 16);
+                    memcpy(dev->cached_lights[active][1], l->specular, 16);
+                    memcpy(dev->cached_lights[active][2], l->ambient, 16);
+                    memcpy(dev->cached_lights[active][3], l->position, 12);
+                    memcpy(dev->cached_lights[active][4], l->direction, 12);
+                    memcpy(dev->cached_lights[active][5], l->attenuation, 12);
+                    dev->cached_lights[active][3][3] = (float)l->type;
+                    dev->cached_lights[active][4][3] = l->range;
+                    dev->cached_lights[active][5][3] = l->falloff;
+                    if (l->type == 2) {
+                        dev->cached_lights[active][6][0] = cosf(l->theta * 0.5f);
+                        dev->cached_lights[active][6][1] = cosf(l->phi * 0.5f);
+                    }
+                    ++active;
+                }
+                dev->cached_light_count = active;
+                dev->cached_lights_ep = dev->ep_lights;
+            }
+            if (p->light_count >= 0) glUniform1i(p->light_count, dev->cached_light_count);
+            if (p->lights >= 0 && dev->cached_light_count > 0)
+                glUniform4fv(p->lights, dev->cached_light_count * 7, dev->cached_lights[0][0]);
+        }
+        p->ep_lights = dev->ep_lights;
+    }
+    if (p->ep_tss_const != dev->ep_tss_const) {
+        if (p->constants >= 0) {
+            float constants[D3D_STAGES][4];
+            for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->tss[i][32], constants[i]);
+            glUniform4fv(p->constants, D3D_STAGES, constants[0]);
+        }
+        p->ep_tss_const = dev->ep_tss_const;
+    }
+    if (p->ep_sampler_misc != dev->ep_sampler_misc) {
+        if (p->borders >= 0) {
+            float borders[D3D_STAGES][4];
+            for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->sampler[i][4], borders[i]);
+            glUniform4fv(p->borders, D3D_STAGES, borders[0]);
+        }
+        if (p->bias >= 0) {
+            float bias[D3D_STAGES];
+            for (unsigned i = 0; i < D3D_STAGES; ++i) bias[i] = float_state(s->sampler[i][8]);
+            glUniform1fv(p->bias, D3D_STAGES, bias);
+        }
+        p->ep_sampler_misc = dev->ep_sampler_misc;
     }
 }
 

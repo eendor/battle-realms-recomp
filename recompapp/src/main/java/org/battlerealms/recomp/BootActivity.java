@@ -116,12 +116,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeKey(int kind, int ch);
     private static native int nativeTextInputSerial();
     private static native boolean nativeHasGuestFrame();
+    private static native void nativeSetFpsLimit(int fps);
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
 
     private TextView output;
     private TextView loadingLabel;
+    private Button fpsButton;
     private FrameLayout loading;
     private FrameLayout downloader;
     private TextView dlTitle;
@@ -225,9 +227,58 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
 
         bundledApk = hasBundledGameAssets(this);
+        applySavedFpsLimit();
         cleanupOldUpdateApk();
         initStartupMode();
         checkForAppUpdateAsync();
+    }
+
+    private static final int[] FPS_OPTIONS = {0, 30, 60, 90, 120};
+    private static final String[] FPS_LABELS = {
+        "Auto (VSync)", "30 FPS (Stable / Low Heat)", "60 FPS (Smooth)", "90 FPS", "120 FPS"
+    };
+    private static final String PREFS_SETTINGS = "recomp-settings";
+    private static final String PREF_FPS_LIMIT = "fps_limit";
+
+    private int getSavedFpsLimit() {
+        int extra = getIntent().getIntExtra("fps_limit", -1);
+        if (extra >= 0) {
+            getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
+                .edit().putInt(PREF_FPS_LIMIT, extra).apply();
+            return extra;
+        }
+        return getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getInt(PREF_FPS_LIMIT, 0);
+    }
+
+    private void applySavedFpsLimit() {
+        int fps = getSavedFpsLimit();
+        nativeSetFpsLimit(fps);
+        updateFpsButtonLabel(fps);
+    }
+
+    private void updateFpsButtonLabel(int fps) {
+        if (fpsButton == null) return;
+        fpsButton.setText(fps <= 0 ? "FPS Limit: Auto ▾" : ("FPS Limit: " + fps + " ▾"));
+    }
+
+    private void showFpsLimitPicker() {
+        int current = getSavedFpsLimit();
+        int checked = 0;
+        for (int i = 0; i < FPS_OPTIONS.length; ++i) {
+            if (FPS_OPTIONS[i] == current) { checked = i; break; }
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("FPS Limit (Frame Pacing)")
+            .setSingleChoiceItems(FPS_LABELS, checked, (d, which) -> {
+                int fps = FPS_OPTIONS[which];
+                getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
+                    .edit().putInt(PREF_FPS_LIMIT, fps).apply();
+                nativeSetFpsLimit(fps);
+                updateFpsButtonLabel(fps);
+                d.dismiss();
+            })
+            .setNegativeButton("Close", null)
+            .show();
     }
 
     private void initStartupMode() {
@@ -491,6 +542,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             : "Preparing game files…\nFirst launch may take a moment");
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
+        fpsButton = makeStyledButton("FPS Limit: Auto ▾", 0xFF1F1F26, 0xFFD9B26F);
+        fpsButton.setTextSize(12f);
+        fpsButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        fpsButton.setOnClickListener(v -> showFpsLimitPicker());
+        FrameLayout.LayoutParams fpsLp = new FrameLayout.LayoutParams(-2, -2,
+            Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        fpsLp.bottomMargin = dp(18);
+        loading.addView(fpsButton, fpsLp);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 

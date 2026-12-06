@@ -8,5 +8,6 @@
 // on Android 7–11.
 void recomp_perfhint_register_thread(void);
 void recomp_perfhint_frame_done(int64_t work_duration_ns);
+void recomp_perfhint_set_target_ns(int64_t target_ns);
 
 #endif

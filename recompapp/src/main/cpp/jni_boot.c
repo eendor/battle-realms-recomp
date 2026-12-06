@@ -16,6 +16,7 @@ void        win32_set_install_dir(const char *path);
 void        win32_set_runtime_dir(const char *path);
 void        win32_set_module_path(const char *path);
 void        win32_set_window_active(bool active);
+void        d3d_set_fps_limit(int fps);
 void        guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use);
 extern const size_t kRecompDispatchCount;
 
@@ -75,6 +76,12 @@ JNIEXPORT jboolean JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeHasGuestFrame(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     return recomp_boot_has_presented() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetFpsLimit(JNIEnv *env, jclass clazz, jint fps) {
+    (void)env; (void)clazz;
+    d3d_set_fps_limit((int)fps);
 }
 
 JNIEXPORT jstring JNICALL

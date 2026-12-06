@@ -21,6 +21,7 @@
 #define D3D_POOL_DEFAULT 0u
 #define D3D_POOL_SYSTEMMEM 2u
 #define D3D_LOCK_READONLY 0x10u
+#define D3D_LOCK_NOOVERWRITE 0x1000u
 #define D3D_LOCK_DISCARD 0x2000u
 #define D3D_X8R8G8B8 22u
 #define D3D_STAGES 8
@@ -92,7 +93,7 @@ typedef struct {
     uint32_t device, priority, type, usage, format, pool, length, fvf;
     uint32_t data, lock_flags, lock_offset, lock_size;
     uint32_t dirty_begin, dirty_end;
-    bool locked, discard;
+    bool locked, discard, nooverwrite;
     GLuint name;
 } D3dBuffer;
 
@@ -163,6 +164,15 @@ struct D3dDevice {
     D3dPrograms *programs;
     D3dCompositor *compositor;
     int64_t last_present_ns;
+    int64_t pace_deadline_ns;
+    uint32_t ep_world, ep_view, ep_proj, ep_texmat;
+    uint32_t ep_viewport, ep_material, ep_lights, ep_fog;
+    uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;
+    uint32_t cached_normal_ep, cached_eye_ep, cached_lights_ep;
+    float cached_normal_mat[9];
+    float cached_eye[3];
+    float cached_lights[D3D_LIGHTS][7][4];
+    int cached_light_count;
 };
 
 extern pthread_mutex_t d3d_lock;
@@ -250,6 +260,7 @@ uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst);
 uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
 uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
 void d3d_present_destroy(D3dDevice *dev);
+void d3d_set_fps_limit(int fps);
 GLuint d3d_link_program(const char *vertex, const char *fragment);
 uint32_t d3d_rect(uint32_t address, const D3dLevel *level, D3dRect *rect);
 uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,

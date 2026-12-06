@@ -20,6 +20,7 @@ bool recomp_touch_enabled(void);
 void recomp_touch_trace(bool enabled);
 void recomp_touch_event(int action, int pointers, float x, float y,
                         float second_x, float second_y, int64_t time_ms);
+void recomp_touch_back(void);
 void recomp_touch_cancel(void);
 void recomp_touch_frame(struct Cpu *cpu);
 TouchGroupBar recomp_touch_group_bar(GlesRect safe);

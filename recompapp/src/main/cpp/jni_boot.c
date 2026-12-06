@@ -51,6 +51,12 @@ Java_org_battlerealms_recomp_BootActivity_nativeTouch(
     recomp_touch_event(action, count, x, y, x2, y2, time_ms);
 }
 
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeBack(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    recomp_touch_back();
+}
+
 JNIEXPORT jboolean JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeHasGuestFrame(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;

@@ -23,6 +23,7 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -53,6 +54,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static final String GAME_ASSETS = "assets/game/";
     private static volatile String sessionReport;
     private static volatile boolean filesReady;
+    private static volatile boolean firstBoot;
     private static boolean guestStarted;
 
     static {
@@ -65,6 +67,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                                                     float density);
     private static native void nativeTouch(int action, int count, float x, float y,
                                            float x2, float y2, long timeMs);
+    private static native void nativeBack();
     private static native boolean nativeHasGuestFrame();
     private static native String nativeBoot(String exePath, String installDir,
                                               boolean profileBoot, boolean auditDraws,
@@ -94,8 +97,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
-            } else if (filesReady && loadingLabel.getText().equals("Preparing game files…")) {
-                loadingLabel.setText("Loading Battle Realms…");
+            } else if (filesReady) {
+                String target = firstBoot
+                    ? "Loading Battle Realms…\nFirst launch may take a moment"
+                    : "Loading Battle Realms…";
+                if (!target.equals(loadingLabel.getText().toString())) {
+                    loadingLabel.setText(target);
+                }
             }
             status.postDelayed(this, 250);
         }
@@ -136,6 +144,24 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         applySafeInsets(root);
         setContentView(root);
         hideSystemBars();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBack);
+        }
+    }
+
+    private void handleBack() {
+        if (sessionReport != null) {
+            finish();
+        } else if (nativeHasGuestFrame()) {
+            nativeBack();
+        }
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        handleBack();
     }
 
     private int dp(int amount) {
@@ -165,7 +191,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         loadingLabel = new TextView(this);
         loadingLabel.setTextColor(Color.WHITE);
         loadingLabel.setGravity(Gravity.CENTER);
-        loadingLabel.setText(filesReady ? "Loading Battle Realms…" : "Preparing game files…");
+        loadingLabel.setText(filesReady ? "Loading Battle Realms…"
+            : "Preparing game files…\nFirst launch may take a moment");
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
@@ -326,8 +353,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (apkUpdated != 0 && files.getLong("__apk_last_update__", 0) == apkUpdated
                 && new File(installDir, GUEST_EXE).isFile()
                 && new File(installDir, STEAM_DLL).isFile()) {
+            firstBoot = !new File(installDir, "workbook.cache").isFile();
             return installDir;
         }
+        firstBoot = true;
         String root = installDir.getCanonicalPath() + File.separator;
         SharedPreferences.Editor metadata = files.edit();
         int count = 0;

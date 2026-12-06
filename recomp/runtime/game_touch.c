@@ -61,6 +61,7 @@ static pthread_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
 static TouchEvent events[QUEUE_SIZE];
 static unsigned event_count;
 static _Atomic bool touch_enabled;
+static _Atomic bool back_pending;
 static _Atomic float dp_scale = 1.0f;
 static bool trace_touch;
 // Zero means hidden; the low nine bits mark occupied slots.
@@ -95,6 +96,11 @@ bool recomp_touch_enabled(void) {
 
 void recomp_touch_trace(bool enabled) {
     trace_touch = enabled;
+}
+
+void recomp_touch_back(void) {
+    if (!recomp_touch_enabled()) return;
+    atomic_store(&back_pending, true);
 }
 
 void recomp_touch_cancel(void) {
@@ -452,7 +458,7 @@ static bool cutscene_skippable(Cpu *cpu) {
 }
 
 static void trigger_cutscene_skip(Cpu *cpu) {
-    const uint32_t args[] = { 1u, 0u, 0u, 0u }; // DIK_ESCAPE
+    const uint32_t args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE
     call(cpu, 0x52c50d, 0, 4, args);
 }
 
@@ -617,6 +623,12 @@ void recomp_touch_frame(Cpu *cpu) {
     if (count) {
         GlesFrame frame = gles_presented_frame();
         for (unsigned i = 0; i < count; ++i) process(cpu, frame, batch[i]);
+        sample_groups(cpu);
+    }
+    if (atomic_exchange(&back_pending, false)) {
+        cancel_gesture(cpu);
+        const uint32_t args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE -> DeskManager
+        call(cpu, 0x52c50d, 0, 4, args);
         sample_groups(cpu);
     }
     if (gesture.mode == CutsceneSkip) {

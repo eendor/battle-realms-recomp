@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v04-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v05-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -20,13 +20,15 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[Download BattleRealmsRecomp-v0.4-launcher.apk (~89 MB) — GitHub Releases](https://github.com/eendor/battle-realms-recomp/releases/latest)**
+- **[Direct Download: BattleRealmsRecomp-v0.5-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.5-recomp/BattleRealmsRecomp-v0.5-launcher.apk)**
+- [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.4-launcher.apk` or open the APK on your phone). Future
-updates are delivered automatically via the built-in in-app updater (keeping
-your game data and saves intact).
+BattleRealmsRecomp-v0.5-launcher.apk` or open the APK on your phone). Updating
+in-place—or choosing **"Keep app data"** on Android 10+ when uninstalling—keeps
+all your downloaded game data and saves with zero re-downloading. Future updates
+are also delivered automatically via the built-in in-app updater.
 
 > **First launch note:** The Launcher APK contains zero game assets (~89 MB).
 > On first launch, it automatically downloads the game data archive (~1.84 GB)
@@ -35,7 +37,16 @@ your game data and saves intact).
 > archive automatically so your phone never wastes double storage. Subsequent
 > launches boot straight into *Battle Realms* in seconds.
 
-## What's new in v0.4-recomp
+## What's new in v0.5-recomp
+
+- **4-mirror high-speed auto-downloader & data preservation:** Upgraded the
+  launcher's mirror pool with fast global CDN + Dropbox + Google Drive +
+  Pixeldrain failover (full HTTP Range resume across mirrors), added
+  `android:hasFragileUserData="true"` so Android 10+ offers to keep your
+  downloaded game data and saves if you ever uninstall/reinstall, and made the
+  README download link a direct 1-tap APK download.
+
+## Highlights from v0.4-recomp
 
 - **Major FPS & rendering optimizations for big battles:**
   - Eliminated per-draw FBO re-attachments and `glCheckFramebufferStatus()`

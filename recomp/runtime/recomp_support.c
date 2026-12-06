@@ -654,9 +654,15 @@ int recomp_boot(const char *exe_path) {
 
     LOGI("recompiled image: %zu functions", kRecompDispatchCount);
 
+    extern const char *recomp_pe_last_error(void);
     if (recomp_load_pe(exe_path) != 0) {
-        snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
-                 "could not load %s", exe_path);
+        const char *err = recomp_pe_last_error();
+        if (err && err[0]) {
+            snprintf(recomp_stop_detail, sizeof(recomp_stop_detail), "%s", err);
+        } else {
+            snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
+                     "could not load %s", exe_path);
+        }
         return 1;
     }
     LOGI("loaded %s at %#010x, entry %#010x",
@@ -670,8 +676,13 @@ int recomp_boot(const char *exe_path) {
     }
     recomp_boot_mark("exe-loaded");
     if (recomp_load_guest_modules(exe_path) != 0) {
-        snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
-                 "could not load the recompiled DLLs next to %s", exe_path);
+        const char *err = recomp_pe_last_error();
+        if (err && err[0]) {
+            snprintf(recomp_stop_detail, sizeof(recomp_stop_detail), "%s", err);
+        } else {
+            snprintf(recomp_stop_detail, sizeof(recomp_stop_detail),
+                     "could not load the recompiled DLLs next to %s", exe_path);
+        }
         return 1;
     }
     recomp_boot_mark("dll-images-loaded");

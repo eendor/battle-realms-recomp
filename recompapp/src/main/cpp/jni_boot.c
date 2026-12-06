@@ -91,6 +91,24 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetRenderScale(JNIEnv *env, jcla
     gles_set_render_scale((int)percent);
 }
 
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetGlesBar(JNIEnv *env, jclass clazz, jboolean enabled) {
+    (void)env; (void)clazz;
+    recomp_touch_set_gles_bar(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetOrderMods(JNIEnv *env, jclass clazz, jint mods) {
+    (void)env; (void)clazz;
+    recomp_touch_set_order_mods((uint32_t)mods);
+}
+
+JNIEXPORT jint JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeGetHudState(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return (jint)recomp_touch_hud_state();
+}
+
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
         JNIEnv *env, jclass clazz, jstring exePath, jstring installDir, jstring runtimeDir,

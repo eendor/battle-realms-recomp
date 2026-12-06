@@ -73,8 +73,11 @@ static _Atomic bool back_pending;
 static _Atomic uint32_t text_input_serial;
 static _Atomic float dp_scale = 1.0f;
 static bool trace_touch;
-// Zero means hidden; the low nine bits mark occupied slots.
+// Zero means hidden; bits 0..9 mark occupied slots, bits 12..15 selected+1,
+// bit 16 has_selection, bit 17 targeting, bits 18..20 order modifiers, bit 31 active.
 static _Atomic unsigned group_snapshot;
+static _Atomic bool gles_bar_enabled = false;
+static _Atomic uint32_t order_mods = 0;
 static int64_t next_group_sample;
 
 typedef enum { Idle, Desk, World, Group, Camera, CutsceneSkip, WaitForUp } GestureMode;
@@ -130,6 +133,23 @@ void recomp_touch_key(int kind, uint32_t ch) {
 
 uint32_t recomp_touch_text_input_serial(void) {
     return atomic_load(&text_input_serial);
+}
+
+void recomp_touch_set_gles_bar(bool enabled) {
+    atomic_store(&gles_bar_enabled, enabled);
+}
+
+void recomp_touch_set_order_mods(uint32_t mods) {
+    atomic_store(&order_mods, mods & (TOUCH_MOD_SHIFT | TOUCH_MOD_CTRL | TOUCH_MOD_ALT));
+}
+
+uint32_t recomp_touch_hud_state(void) {
+    uint32_t snap = atomic_load(&group_snapshot);
+    uint32_t mods = atomic_load(&order_mods);
+    if (mods & TOUCH_MOD_CTRL)  snap |= (1u << 18);
+    if (mods & TOUCH_MOD_ALT)   snap |= (1u << 19);
+    if (mods & TOUCH_MOD_SHIFT) snap |= (1u << 20);
+    return snap;
 }
 
 void recomp_touch_cancel(void) {
@@ -318,8 +338,9 @@ static void clear_box(void) {
 static void smart_order(Cpu *cpu) {
     const uint32_t hover[] = { 0, 0 };
     call(cpu, 0x533509, WorldInput, 2, hover);
+    uint32_t raw_mods = atomic_load(&order_mods);
     cpu->edx = 0;
-    const uint32_t modifiers = call(cpu, 0x530ef1, 0, 0, NULL);
+    const uint32_t modifiers = call(cpu, 0x530ef1, raw_mods, 0, NULL);
     call(cpu, 0x533571, WorldInput, 1, &modifiers);
 }
 
@@ -401,10 +422,13 @@ static void sample_groups(Cpu *cpu) {
     cpu->esp += 4;
     uint32_t selected = call(cpu, 0x5a7bfd, 0, 0, NULL);
     if (selected < TOUCH_GROUP_COUNT) occupied |= (selected + 1u) << 12;
+    if (has_selection()) occupied |= (1u << 16);
+    if (recomp_read32(Targeting)) occupied |= (1u << 17);
     atomic_store(&group_snapshot, (1u << 31) | occupied);
 }
 
 TouchGroupBar recomp_touch_group_bar(GlesRect safe) {
+    if (!atomic_load(&gles_bar_enabled)) return (TouchGroupBar){0};
     unsigned snapshot = atomic_load(&group_snapshot);
     if (!snapshot) return (TouchGroupBar){0};
     float density = atomic_load(&dp_scale);
@@ -974,6 +998,97 @@ void recomp_touch_frame(Cpu *cpu) {
             const uint32_t up[]   = { 0x1cu, 0u, 0u, 0x844510u };
             call(cpu, 0x52f1f2, 0, 4, down);
             call(cpu, 0x52f238, 0, 4, up);
+            break;
+        }
+        case TOUCH_KEY_GROUP_TAP:
+        case TOUCH_KEY_GROUP_HOLD: {
+            int slot = (int)k.ch;
+            if (slot < 0 || slot >= TOUCH_GROUP_COUNT) break;
+            if (!world_ready(top_panel(active_desk())) || recomp_read32(GroupLocked)) break;
+            next_group_sample = 0;
+            sample_groups(cpu);
+            unsigned snap = atomic_load(&group_snapshot);
+            bool occupied = (snap & (1u << slot)) != 0;
+            int selected = (int)((snap >> 12) & 15u) - 1;
+            int64_t now_ms = monotonic_ms();
+            if (k.kind == TOUCH_KEY_GROUP_HOLD) {
+                // When control group is unselected, holding removes/clears it;
+                // if empty and units are selected, assigns them.
+                if (occupied && selected != slot) {
+                    clear_control_group(cpu, slot);
+                } else if (!occupied && has_selection()) {
+                    group_command(cpu, 0x5a793e, slot);
+                }
+                last_group = -1;
+            } else if (!occupied) {
+                // Empty control group: tap assigns selected units.
+                if (has_selection()) {
+                    group_command(cpu, 0x5a793e, slot);
+                }
+                last_group = -1;
+            } else if (has_selection() && selected != slot) {
+                // Occupied group + other units selected: tap adds them to the group.
+                group_command(cpu, 0x5a7a3d, slot);
+                last_group = -1;
+            } else if (selected == slot) {
+                // Already selected: rapid second tap after selecting centers camera,
+                // otherwise tapping the selected group again deselects it.
+                if (slot == last_group && now_ms - last_group_ms <= 380) {
+                    call(cpu, 0x515208, 0, 0, NULL);
+                    last_group = -1;
+                } else {
+                    clear_selection(cpu);
+                    last_group = -1;
+                }
+            } else {
+                // Occupied group with nothing selected: tap selects it (next tap within 380ms centers).
+                group_command(cpu, 0x5a7ab5, slot);
+                last_group = slot;
+                last_group_ms = now_ms;
+            }
+            next_group_sample = 0;
+            sample_groups(cpu);
+            break;
+        }
+        case TOUCH_KEY_HOTKEY: {
+            if (!world_ready(top_panel(active_desk()))) break;
+            static const uint32_t kHotkeyVa[] = {
+                0x000000u,
+                0x519fc0u, //  1: B        - Toggle Battle Gear
+                0x51a659u, //  2: F        - Force Attack
+                0x51a695u, //  3: G        - Guard
+                0x51a989u, //  4: S        - Stop
+                0x51a7afu, //  5: N        - Stand Ground
+                0x51a7e1u, //  6: O        - Make Passive
+                0x51a635u, //  7: D        - Dismount
+                0x51a925u, //  8: R        - Repair Cursor
+                0x51a9d6u, //  9: W        - Water Rice Cursor
+                0x51a727u, // 10: I        - Cycle Idle Peasants
+                0x51af7au, // 11: Ctrl+I   - Select All Idle Peasants
+                0x51a6d1u, // 12: H        - Cycle Peasant Huts
+                0x51aedcu, // 13: Shift+A  - Select All Units on Screen
+                0x51af69u, // 14: Shift+C  - Select All Combat Units on Screen
+                0x51a78au, // 15: M        - Cycle Combat Alerts
+                0x51a648u, // 16: E        - Cycle Fire Alerts
+                0x51ab91u, // 17: Space    - Cycle Recent Message Locations
+                0x51aba2u, // 18: Bksp     - Center on Selected Object
+                0x51a9bbu, // 19: T        - Tech Tree
+                0x51a81cu, // 20: P        - Pause
+                0x51a440u, // 21: V        - Toggle Auto Peasant Creation
+                0x51a58au, // 22: U        - Cancel Training
+                0x51a5efu, // 23: Shift+D  - Demolish Building
+                0x51b1c8u, // 24: Shift+S  - Quick Save
+                0x51b288u, // 25: Shift+L  - Quick Load
+                0x51a538u, // 26: Q        - Buy Technique 1
+                0x51a54cu, // 27: A        - Buy Technique 2
+                0x51a560u, // 28: Z        - Buy Technique 3
+            };
+            if (k.ch >= 1 && k.ch < (uint32_t)(sizeof(kHotkeyVa) / sizeof(kHotkeyVa[0]))) {
+                const uint32_t args[4] = { 0u, 0u, 0u, 0u };
+                call(cpu, kHotkeyVa[k.ch], 0, 4, args);
+                next_group_sample = 0;
+                sample_groups(cpu);
+            }
             break;
         }
         default: break;

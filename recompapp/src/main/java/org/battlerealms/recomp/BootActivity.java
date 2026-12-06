@@ -95,6 +95,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static final int KEY_BACKSPACE = 2;
     private static final int KEY_DELETE = 3;
     private static final int KEY_ENTER = 4;
+    private static final int KEY_GROUP_TAP = 5;
+    private static final int KEY_GROUP_HOLD = 6;
+    private static final int KEY_HOTKEY = 7;
 
     private static native void nativeSetSurface(Surface surface);
     private static native void nativeSetActive(boolean active);
@@ -108,6 +111,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
     private static native void nativeSetRenderScale(int percent);
+    private static native void nativeSetGlesBar(boolean enabled);
+    private static native void nativeSetOrderMods(int mods);
+    private static native int nativeGetHudState();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
@@ -132,6 +138,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean readyToBoot;
     private File selectedGameDir;
     private WifiManager.MulticastLock lanLock;
+    private ShortcutHudOverlay hudOverlay;
 
     private final Runnable refreshStatus = new Runnable() {
         @Override
@@ -143,6 +150,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                     System.exit(0);
                     return;
                 }
+                if (hudOverlay != null) hudOverlay.updateState(0);
                 hideSoftKeyboard();
                 loading.setVisibility(View.GONE);
                 launcher.setVisibility(View.GONE);
@@ -155,12 +163,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 loading.setVisibility(View.GONE);
                 launcher.setVisibility(View.GONE);
                 syncSoftKeyboard();
-            } else if (readyToBoot && filesReady) {
+                if (hudOverlay != null) hudOverlay.updateState(nativeGetHudState());
+            } else {
+                if (hudOverlay != null) hudOverlay.updateState(0);
+                if (readyToBoot && filesReady) {
                 String target = firstBoot
                     ? "Loading Battle Realms…\nBuilding first-launch cache (one-time, ~1 min)"
                     : "Loading Battle Realms…";
-                if (!target.equals(loadingLabel.getText().toString())) {
-                    loadingLabel.setText(target);
+                    if (!target.equals(loadingLabel.getText().toString())) {
+                        loadingLabel.setText(target);
+                    }
                 }
             }
             status.postDelayed(this, 100);
@@ -190,6 +202,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
+        hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
+            @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
+            @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
+            @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
+            @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
+        });
         addLoadingScreen(root);
         addLauncherScreen(root);
 
@@ -340,6 +358,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         int fps = getSavedFpsLimit();
         nativeSetFpsLimit(fps);
         nativeSetRenderScale(100);
+        nativeSetGlesBar(false);
     }
 
     private void updateFpsButtonLabels(int fps) {
@@ -383,7 +402,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (savedPath != null && !savedPath.isEmpty()) {
             File candidate = resolveGameSubfolder(new File(savedPath));
             selectedGameDir = candidate;
-            if (!forceLauncher && canAccessDirectory(candidate) && validateGameDir(candidate) == null) {
+            if (getIntent().getBooleanExtra("auto_play", false) && !forceLauncher && canAccessDirectory(candidate) && validateGameDir(candidate) == null) {
                 if (extraDir != null) {
                     prefs.edit().putString(PREF_GAME_DIR, candidate.getPath()).apply();
                 }
@@ -741,7 +760,15 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
         extraBtns.addView(diagBtn);
 
-        // Clean BYO launcher: Folder Picker + Play only.
+        Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
+        hudBtn.setOnClickListener(v -> { if (hudOverlay != null) hudOverlay.showCustomizeDialog(); });
+        LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-2, -2);
+        hbLp.leftMargin = dp(8);
+        extraBtns.addView(hudBtn, hbLp);
+        extraBtns.removeView(launcherScaleButton);
+        LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(-2, -2);
+        ebLp.topMargin = dp(10);
+        card.addView(extraBtns, ebLp);
         launcher.addView(wrapper, new ScrollView.LayoutParams(-1, -2));
         root.addView(launcher, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -979,7 +1006,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         for (String sub : REQUIRED_DIRS) {
             if (findChildIgnoreCase(dir, sub, true) == null) missing.add(sub + "/");
         }
-        if (missing.isEmpty()) return null;
+        if (missing.isEmpty()) {
+            String exeCheck = LocalFolderBrowser.validateFolder(dir);
+            return exeCheck;
+        }
         StringBuilder sb = new StringBuilder("missing: ");
         for (int i = 0; i < missing.size(); ++i) {
             if (i > 0) sb.append(", ");
@@ -1116,6 +1146,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             status.setPadding(left + 16, top + 16, right + 16, bottom + 16);
             loading.setPadding(left, top, right, bottom);
             launcher.setPadding(left, top, right, bottom);
+            if (hudOverlay != null) hudOverlay.setSafeInsets(left, top, right, bottom);
             nativeSetTouchLayout(left, top, right, bottom,
                     getResources().getDisplayMetrics().density);
             return insets;

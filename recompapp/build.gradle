@@ -48,22 +48,7 @@ android {
         minSdk 24
         targetSdk 35
         versionCode 6
-        versionName '0.6-recomp'
-        // Optional pipe-separated mirror URLs for Launcher auto-downloader,
-        // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
-        // (gitignored, never committed to source control).
-        def mirrorsProp = providers.gradleProperty('dataPackUrls').orNull
-        if (!mirrorsProp) {
-            def mirrorsFile = file('../build/recomp/data_mirrors.txt')
-            if (mirrorsFile.isFile()) {
-                mirrorsProp = mirrorsFile.readLines('UTF-8')
-                    .collect { it.trim() }
-                    .findAll { it && !it.startsWith('#') }
-                    .join('|')
-            }
-        }
-        def escapedMirrors = (mirrorsProp ?: '').replace('&', '&amp;').replace('<', '&lt;').replace('"', '\\"')
-        resValue 'string', 'data_pack_urls', escapedMirrors
+        versionName '0.6-recomp-byo'
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {

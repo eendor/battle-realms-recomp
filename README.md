@@ -1,11 +1,13 @@
-# Battle Realms static recompilation for ARM64 Android
+# Battle Realms static recompilation for ARM64 Android — Bring-Your-Own-Folder Edition
 
 [![Release](https://img.shields.io/github/v/release/eendor/battle-realms-recomp?include_prereleases&style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
-[![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v06-recomp)
+
+> **Branch note:** This is the **Bring-Your-Own-Folder (in-place, zero-download, zero-copy)**
+> branch of `battle-realms-recomp`. Looking for the 1-tap auto-downloading edition?
+> See the [`master`](https://github.com/eendor/battle-realms-recomp/tree/master) branch.
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -13,107 +15,68 @@ DLLs from x86 to C, then builds them for ARM64 Android. It runs the original
 game logic. The host runtime provides Win32, COM, Direct3D 9, DirectSound and
 ACM. Direct3D 9 is translated to OpenGL ES 3.
 
-**No copyrighted game files are included in this source repository or in the
-Launcher APK.** IDA databases, generated C, compiled game binaries, pre-built
-workbook caches and game data archives are built or staged locally under
-`build/` from your own installation.
+**Zero copyrighted game files and zero download URLs are included in this branch
+or in the BYO-Folder APK.** You supply your own PC *Battle Realms: Zen Edition*
+folder on your phone and the launcher runs it directly in-place without copying
+or modifying your game files.
 
-## Download
+## Download (Bring-Your-Own-Folder Edition)
 
-- **[Direct Download: BattleRealmsRecomp-v0.6-launcher.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.6-recomp/BattleRealmsRecomp-v0.6-launcher.apk)**
+- **[Direct Download: BattleRealmsRecomp-v0.6-byo-folder.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.6-byo-folder/BattleRealmsRecomp-v0.6-byo-folder.apk)**
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
-Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
-Install the ~89 MB Launcher APK directly on your device (`adb install -r
-BattleRealmsRecomp-v0.6-launcher.apk` or open the APK on your phone). Updating
-in-place—or choosing **"Keep app data"** on Android 10+ when uninstalling—keeps
-all your downloaded game data and saves with zero re-downloading. Future updates
-are also delivered automatically via the built-in in-app updater.
+## How to use (In-Place, Zero Copy, Zero Download)
 
-> **First launch note:** The Launcher APK contains zero game assets (~89 MB).
-> On first launch, it automatically downloads the game data archive (~1.84 GB)
-> with mirror failover and HTTP resume support, extracts it into app-private
-> storage (including pre-built fast-boot caches), and deletes the temporary
-> archive automatically so your phone never wastes double storage. Subsequent
-> launches boot straight into *Battle Realms* in seconds.
+1. Copy your PC **Battle Realms: Zen Edition** installation folder onto your
+   Android phone (for example, `/storage/emulated/0/BattleRealms` or anywhere on
+   internal storage).
+2. Install and open **`BattleRealmsRecomp-v0.6-byo-folder.apk`**.
+3. Tap **"1. Grant Storage"** to grant All Files Access (required on Android 11+
+   so native code can read your game folder directly in-place without copying).
+4. Tap **"2. Browse Folder"** to pick your folder using the built-in in-app
+   folder browser (avoids Android SAF's *"Can't use this folder"* restriction),
+   or let it auto-detect `BattleRealms` / `Battle Realms` / `Games/BattleRealms`
+   / `Download/BattleRealms`.
+5. Tap **"Play"**!
+   - Runs directly in-place from your folder — zero copying, zero downloads,
+     zero modifications to your Steam/PC files.
+   - Only the open-source Goldberg `steam_api.dll` runtime and one-time
+     first-launch workbook caches (`workbook.cache`, `scriptcmd.cache`) are
+     stored in app-private storage.
+   - First launch takes ~1 minute to build the workbook cache; every launch
+     after that boots straight to the Main Menu in ~16 seconds.
 
-## What's new in v0.6-recomp
+## Required files in your PC folder
 
-- **Chaotic-battle anti-stutter pass:**
-  - **Zero-stall dynamic vertex/index buffer uploads** (`D3DLOCK_NOOVERWRITE` + `glMapBufferRange` unsynchronized streaming + proper buffer orphaning) and reusable texture decode scratch buffer (eliminates Mali/Adreno pipeline stalls during heavy particles, fire, arrows, and minimap updates).
-  - **Persistent GLES 3.0 program binary shader cache (`shader.cache`):** Saves compiled FFP GLSL binaries via `glGetProgramBinary` and preloads them via `glProgramBinary`, eliminating repeat mid-battle shader compilation hitches.
-  - **Per-program uniform dirty tracking:** Epoch-tracked uniform uploads + cached CPU `normal_mat3`, `eye`, and compacted light arrays cut ~18 redundant `glUniform*` calls per unit draw down to 2.
-  - **Faster lock-light DirectSound mixer:** O(1) silent/out-of-range 3D voice skip, specialized 16-bit PCM inner loop (~5× faster mix, much shorter `audio_lock` hold time), and triple-buffered OpenSL ES output.
-- **Smooth frame pacer & selectable FPS limit (`Auto / 30 / 60 / 90 / 120`):** Hybrid `clock_nanosleep` + yield-spin pacer with dynamic ADPF target updates and a subtle loading-screen **"FPS Limit"** picker (eliminates VSync 60↔30 judder and reduces thermal throttling).
-- **5-mirror high-speed auto-downloader:** Hugging Face CDN + Internet Archive + Dropbox + Google Drive + Pixeldrain failover.
-- **Developer Playbook (`docs/playbook/`):** Documents our bare-metal Direct3D 9 → OpenGL ES 3.0 graphics layer and all proven static recompilation & Android optimization tricks.
+- `Battle_Realms_F.exe`
+- `Battle Realms.xlsx`
+- `Interface/`, `Levels/`, `Models/`, `Sound/`, `Terrain/`, `Textures/`, `Scripts/`
 
-## Earlier highlights (v0.5-recomp / v0.4-recomp)
+## What's new in v0.6-byo-folder
 
-- **4-mirror high-speed auto-downloader & data preservation:** Upgraded the
-  launcher's mirror pool with fast global CDN + Dropbox + Google Drive +
-  Pixeldrain failover (full HTTP Range resume across mirrors), added
-  `android:hasFragileUserData="true"` so Android 10+ offers to keep your
-  downloaded game data and saves if you ever uninstall/reinstall, and made the
-  README download link a direct 1-tap APK download.
+- **Chaotic-battle anti-stutter pass:** Zero-stall dynamic VB/IB uploads (`D3DLOCK_NOOVERWRITE` + `glMapBufferRange`), persistent GLES3 program binary shader cache (`shader.cache`), per-program uniform dirty tracking, reusable texture decode scratch buffer, and faster lock-light DirectSound mixer.
+- **Smooth frame pacer & FPS Limit (`Auto / 30 / 60 / 90 / 120`):** Built right into both the launcher and loading screen with dynamic ADPF CPU target updates.
+- **Developer Playbook (`docs/playbook/`):** Full breakdown of the custom Direct3D 9 → OpenGL ES 3.0 graphics layer and proven static recompilation tricks.
 
-## Highlights from v0.4-recomp
+## Highlights (v0.6-recomp / v0.4-recomp engine)
 
-- **Major FPS & rendering optimizations for big battles:**
-  - Eliminated per-draw FBO re-attachments and `glCheckFramebufferStatus()`
-    checks in `d3d9_resource.c` (preventing tiled-GPU render-pass splits on
-    Mali/Adreno).
-  - Removed per-draw `glGetError()` pipeline stalls and per-vertex
-    `inverse(mat3)` / `inverse(mat4)` shader math (precomputed once on CPU per
-    draw with compacted active light loops).
-  - Added GLES3 state caching (programs, uniforms, textures, samplers, raster
-    state, vertex attribute masks) plus 4 MiB / 1 MiB `glMapBufferRange`
-    streaming ring buffers for `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`.
-  - Added Android **ADPF Performance Hints** (`android_perfhint.c`) and
-    upgraded runtime compilation to **`-O3`** to keep big CPU cores boosted
-    during heavy battles.
-- **Refined touch controls:**
-  - **1-finger swipe** pans the camera smoothly across the entire map.
-  - **Press & hold (~0.24 s) + drag** box-selects units.
-  - **Two-finger quick tap anywhere** immediately deselects all selected units
-    and buildings (double-tapping a selected unit/building also works).
-  - **Building placement rotation:** Touch & hold to lock position, drag to
-    rotate facing direction live in 360°, release to build when valid.
-- **In-app launcher auto-updater:** Automatically checks for newer releases on
-  startup and downloads + installs updates in-place (preserving downloaded game
-  data and saved games).
-- **Post-Skirmish ultrawide menu fix:** Keeps *Multiplayer* and *Load Game*
-  clear of the Yin Yang medallion even after returning from a Skirmish or
-  Campaign match.
-- **Lightweight ~89 MB Launcher APK + fast startup:** First-launch automatic
-  game data downloader with temp-ZIP cleanup, ~16 s cold boot to Main Menu via
-  pre-built workbook caches, soft keyboard for Save Game / text boxes,
-  hold-to-skip cutscenes, Android Back → Escape, clean quit, and all **67**
-  campaign DLLs + Goldberg offline LAN.
+- **Big-battle FPS optimizations:** Cached FBO attachments, zero per-draw
+  `glGetError()` stalls, CPU-side normal/eye matrix precompute, GLES3 state
+  caching, `glMapBufferRange` streaming vertex/index ring buffers, Android ADPF
+  Performance Hints, and `-O3` runtime builds.
+- **Refined touch controls:** 1-finger swipe camera pan, hold (~0.24 s) + drag
+  box-select, 2-finger quick tap anywhere (or double-tap) to deselect, and
+  hold-and-drag 360° building placement rotation.
+- **All 67 campaign DLLs + Goldberg offline LAN.**
 
 Thanks to [@shietgrupe-cpu13](https://github.com/shietgrupe-cpu13) for the
-launcher architecture, building rotation, and double-tap deselect suggestions!
-
-## Layout
-
-| Path | What it is |
-| --- | --- |
-| `tools/ida_make_db.py`, `tools/recomp_export.py`, `tools/rebase_pe.py` | IDA database creation, code export and PE rebasing |
-| `recomp/gen_entrypoints.py` | Mid-function entries from relocations, chunk starts and cross-function branches |
-| `recomp/recompile.py`, `recomp/lift.py`, `recomp/emit*.py` | Capstone-based x86-to-C lifter: lazy flags, x87, SSE/SSE2 and string operations |
-| `recomp/gen_dispatch.py`, `gen_imports.py`, `gen_modules.py`, `gen_nls.py` | Shared dispatch, import stubs, guest modules and code-page data |
-| `recomp/runtime/` | Guest memory, workbook snapshot cache, PE loading, threads, Win32, COM, D3D9-to-GLES3 and DirectSound on OpenSL ES |
-| `recomp/build_recomp.ps1`, `recomp/run_on_device.ps1` | ARM64 build with NDK r28c and device harness |
-| `recompapp/` | Android app shell & auto-downloading launcher (`org.battlerealms.recomp`) |
-| `tools/prepare_recomp_scripts.py`, `tools/prepare_recomp_artwork.py` | Local campaign lifting and optional launcher/loading artwork |
-| `tools/stage_recomp_assets.py`, `tools/pack_game_data.py`, `tools/verify_recomp_apk.py` | Asset/runtime staging, game data archive packager, and APK audit |
-| `tests/test_recomp_*.py` | Recompiler regression tests |
+bring-your-own-folder launcher idea, building rotation, and double-tap deselect
+suggestions!
 
 See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT.md), and the [Static Recompilation & Graphics Playbook](docs/playbook/README.md).
 
-## Requirements
+## Building the BYO-Folder APK from source
 
-- Your own copy of Battle Realms: Zen Edition
-- IDA Pro with idalib (`import idapro`)
-- Python 3 with `pefile` and `capstone` (Pillow for optional artwork)
-- Android NDK r28c
+```powershell
+.\recompapp\gradlew.bat -p recompapp assembleDebug -PbundleGameData=launcher -PrecompLib=D:\path\to\librecomp.a
+```

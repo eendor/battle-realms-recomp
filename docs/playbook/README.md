@@ -18,6 +18,10 @@ static recompilation projects.
    Heap/data snapshot caching (100+ s → ~16 s cold boot), `-O3` + ADPF CPU
    boosting, lock-light DirectSound on OpenSL ES, frame pacing / FPS caps,
    touch UX injection, and Android APK packaging patterns.
+3. [`03_REFERENCES.md`](03_REFERENCES.md) — **Dependencies & Reference Repos**:
+   What is written from scratch here, the exact open-source libraries we use
+   (Capstone, `pefile`, Goldberg Steam Emulator), and community reference repos
+   (DXVK, WineD3D, gl4es, ANGLE, N64Recomp, XenonRecomp).
 
 ## High-Level Stack Summary
 

@@ -47,12 +47,21 @@ want to keep local files.
   ~0.75 s during any skippable in-engine cutscene to skip it. Android Back
   (gesture or button) now maps to Escape in-game—going back in menus, closing
   dialogs, skipping cutscenes, or opening/closing the pause menu.
-- **Map-edge camera fix:** Added camera target clamping (`game_camera.c/h`) to
-  keep the view constrained inside terrain bounds near map edges.
-- **Touch & dialogs:** Main menu, Skirmish, settings dialogs, and the compact
-  **1–9** top-left group chips all route directly to original game commands.
-  With units selected, tap a friendly building to issue the contextual order or
-  double-tap to select it; two-finger pan/pinch/twist controls the camera.
+- **Soft keyboard & text input:** Editable in-game text fields (Save Game name,
+  multiplayer player name, chat) automatically open Android's soft keyboard and
+  route characters, Backspace, Delete, and Enter directly to the focused UI
+  control.
+- **Full-map camera panning:** Removed the viewport-frustum pan restriction in
+  `game_camera.c` so two-finger panning and minimap jumps reach 100% of the map,
+  including edge and corner Skirmish spawns. (Just like on PC *Battle Realms*,
+  panning all the way to a map border shows the black off-map void past the
+  terrain edge.)
+- **Ultrawide main menu layout fix:** Keeps the *Multiplayer* and *Load Game*
+  labels clear of the central Yin Yang medallion on >16:9 phone displays.
+- **Touch & dialogs:** Main menu, Skirmish, and settings dialogs all route
+  directly to original game commands. With units selected, tap a friendly
+  building to issue the contextual order or double-tap to select it; two-finger
+  pan/pinch/twist controls the camera.
 - **Campaign & LAN bundle:** Includes the supplied Goldberg `steam_api.dll` for
   offline LAN and all **67** campaign script DLLs. Full campaign progression,
   save/load after relaunch, and a complete LAN match with Windows still need a

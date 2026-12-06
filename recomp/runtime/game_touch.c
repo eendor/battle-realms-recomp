@@ -56,12 +56,20 @@ typedef struct {
     int64_t time_ms;
 } TouchEvent;
 
-enum { QUEUE_SIZE = 64 };
+typedef struct {
+    int kind;
+    uint32_t ch;
+} TouchKey;
+
+enum { QUEUE_SIZE = 64, KEY_QUEUE_SIZE = 64 };
 static pthread_mutex_t event_lock = PTHREAD_MUTEX_INITIALIZER;
 static TouchEvent events[QUEUE_SIZE];
 static unsigned event_count;
+static TouchKey key_events[KEY_QUEUE_SIZE];
+static unsigned key_event_count;
 static _Atomic bool touch_enabled;
 static _Atomic bool back_pending;
+static _Atomic uint32_t text_input_serial;
 static _Atomic float dp_scale = 1.0f;
 static bool trace_touch;
 // Zero means hidden; the low nine bits mark occupied slots.
@@ -101,6 +109,19 @@ void recomp_touch_trace(bool enabled) {
 void recomp_touch_back(void) {
     if (!recomp_touch_enabled()) return;
     atomic_store(&back_pending, true);
+}
+
+void recomp_touch_key(int kind, uint32_t ch) {
+    if (!recomp_touch_enabled()) return;
+    pthread_mutex_lock(&event_lock);
+    if (key_event_count < KEY_QUEUE_SIZE) {
+        key_events[key_event_count++] = (TouchKey){ kind, ch };
+    }
+    pthread_mutex_unlock(&event_lock);
+}
+
+uint32_t recomp_touch_text_input_serial(void) {
+    return atomic_load(&text_input_serial);
 }
 
 void recomp_touch_cancel(void) {
@@ -291,55 +312,13 @@ static int64_t monotonic_ms(void) {
 }
 
 static void sample_groups(Cpu *cpu) {
-    if (!world_ready(top_panel(active_desk())) || recomp_read32(GroupLocked)) {
-        atomic_store(&group_snapshot, 0);
-        next_group_sample = 0;
-        return;
-    }
-    int64_t now = monotonic_ms();
-    if (now < next_group_sample) return;
-    next_group_sample = now + 200;
-
-    unsigned occupied = 0;
-    const uint32_t args[] = { recomp_read32(Player), cpu->esp - 4 };
-    cpu->esp -= 4;
-    recomp_write32(cpu->esp, 0);
-    for (uint32_t unit = call(cpu, 0x5d5ae6, 0, 2, args); unit;
-         unit = call(cpu, 0x5d5aff, 0, 2, args)) {
-        uint32_t slot = recomp_read32(unit + 0x36c);
-        if (slot < TOUCH_GROUP_COUNT && !recomp_read32(unit + 0x3bc))
-            occupied |= 1u << slot;
-    }
-    for (uint32_t building = call(cpu, 0x4db3b7, 0, 2, args); building;
-         building = call(cpu, 0x4db3d0, 0, 2, args)) {
-        uint32_t slot = recomp_read32(building + 0x25c);
-        if (slot < TOUCH_GROUP_COUNT) occupied |= 1u << slot;
-    }
-    cpu->esp += 4;
-    uint32_t selected = call(cpu, 0x5a7bfd, 0, 0, NULL);
-    if (selected < TOUCH_GROUP_COUNT) occupied |= (selected + 1u) << 10;
-    atomic_store(&group_snapshot, (1u << 31) | occupied);
+    (void)cpu;
+    atomic_store(&group_snapshot, 0);
 }
 
 TouchGroupBar recomp_touch_group_bar(GlesRect safe) {
-    unsigned snapshot = atomic_load(&group_snapshot);
-    if (!snapshot) return (TouchGroupBar){0};
-    float density = atomic_load(&dp_scale);
-    int cell = (int)ceilf(24 * density);
-    int height = (int)ceilf(36 * density); // forgiving vertical hit area
-    int margin = (int)ceilf(4 * density);
-    int space = safe.right - safe.left - margin;
-    // Keep all nine compact slots in one row without clipping.
-    if (cell * TOUCH_GROUP_COUNT > space) cell = space / TOUCH_GROUP_COUNT;
-    if (cell <= 0 || safe.bottom - safe.top < height + margin) return (TouchGroupBar){0};
-    int left = safe.left + margin; // top-left corner
-    int top = safe.top + margin;
-    return (TouchGroupBar){
-        .rect = {left, top, left + cell * TOUCH_GROUP_COUNT, top + height},
-        .occupied = snapshot & ((1u << TOUCH_GROUP_COUNT) - 1u),
-        .selected = (int)((snapshot >> 10) & 15u) - 1,
-        .cell_size = cell,
-    };
+    (void)safe;
+    return (TouchGroupBar){0};
 }
 
 static int group_at(TouchGroupBar bar, Point position) {
@@ -607,23 +586,188 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
     }
 }
 
+static uint32_t focused_edit_box(Cpu *cpu) {
+    uint32_t desk = active_desk();
+    if (!desk) return 0;
+    uint32_t panel = call(cpu, 0x650e82, desk, 0, NULL);
+    if (panel < 0x10000u) return 0;
+    uint32_t ctrl = recomp_read32(panel + 0x100);
+    if (ctrl < 0x10000u) return 0;
+    uint32_t vtable = recomp_read32(ctrl);
+    uint32_t get_type = vtable >= 0x10000u ? recomp_read32(vtable + 4) : 0;
+    if (get_type < 0x10000u) return 0;
+    if (call(cpu, get_type, ctrl, 0, NULL) != 3u) return 0;
+    if (recomp_read32(ctrl + 0x170) != 0) return 0; // read-only
+    if (recomp_read32(ctrl + 0x358) == 0) return 0; // inactive / no font
+    return ctrl;
+}
+
+static uint32_t last_edit_ctrl;
+static uint32_t next_text_serial = 1;
+
+static void update_text_input(Cpu *cpu, bool tapped_edit_area) {
+    uint32_t edit = focused_edit_box(cpu);
+    if (!edit) {
+        last_edit_ctrl = 0;
+        atomic_store(&text_input_serial, 0);
+        return;
+    }
+    if (edit != last_edit_ctrl || tapped_edit_area) {
+        last_edit_ctrl = edit;
+        uint32_t s = next_text_serial++;
+        if (next_text_serial == 0) next_text_serial = 1;
+        atomic_store(&text_input_serial, s);
+    }
+}
+
+static bool point_near_control(uint32_t ctrl, GlesFrame frame, Pixel p) {
+    int sw = frame.source.right - frame.source.left;
+    int sh = frame.source.bottom - frame.source.top;
+    if (sw <= 0 || sh <= 0) return true;
+    float ex = guest_float(ctrl + 0x1c);
+    float ey = guest_float(ctrl + 0x20);
+    float ew = guest_float(ctrl + 0x74);
+    float eh = guest_float(ctrl + 0x78);
+    if (!(isfinite(ex) && isfinite(ey) && isfinite(ew) && isfinite(eh) &&
+          ew > 0.01f && ew <= 1.0f && eh > 0.005f && eh <= 1.0f)) {
+        return true;
+    }
+    float nx = (float)(p.x - frame.source.left) / (float)sw;
+    float ny = (float)(p.y - frame.source.top) / (float)sh;
+    return nx >= ex - 0.02f && nx <= ex + ew + 0.02f &&
+           ny >= ey - 0.02f && ny <= ey + eh + 0.02f;
+}
+
+static uint32_t fixed_menu_panel_id;
+
+static void fix_main_menu_labels(Cpu *cpu) {
+    // On displays wider than 16:9, Battle Realms's fn_00545fb1 scales the 5 main
+    // menu labels' left edge toward 0.5 by (16/9)/aspect, pushing "Multiplayer"
+    // and "Load Game" into the central Yin Yang medallion. Nudge those two side
+    // labels clear of the Yin Yang once per main-menu instance.
+    uint32_t menu_id = recomp_read32(0x7ddcb8);
+    if (!menu_id) {
+        fixed_menu_panel_id = 0;
+        return;
+    }
+    if (menu_id == fixed_menu_panel_id) return;
+    if (!call(cpu, 0x651628, 0, 1, &menu_id)) return;
+
+    uint32_t width = 0, height = 0;
+    gles_display_size(&width, &height);
+    if (!width || !height) return;
+    float aspect = (float)width / (float)height;
+    if (aspect <= 1.78f) {
+        fixed_menu_panel_id = menu_id;
+        return;
+    }
+
+    // The Yin Yang gear radius is ~0.240 of screen height; reserve 0.252/aspect
+    // from screen center x = 0.5 on each side so the labels have clean margin.
+    const float half_gap = 0.252f / aspect;
+    const uint32_t label_globals[5] = {
+        0x7ddd54u, 0x7ddd58u, 0x7ddd50u, 0x7ddd48u, 0x7ddd4cu
+    };
+    int seen = 0;
+    for (int i = 0; i < 5; ++i) {
+        uint32_t wrapper = recomp_read32(label_globals[i]);
+        uint32_t ctrl = wrapper ? recomp_read32(wrapper + 8) : 0;
+        if (!ctrl) continue;
+        ++seen;
+        float x = guest_float(ctrl + 0x1c);
+        float y = guest_float(ctrl + 0x20);
+        float w = guest_float(ctrl + 0x74);
+        if (!(isfinite(x) && isfinite(y) && isfinite(w) && w > 0.0f && w < 0.5f)) continue;
+        if (y < 0.42f || y > 0.62f) continue; // only middle-row Multiplayer & Load Game
+        float new_x = x;
+        float center = x + w * 0.5f;
+        if (center < 0.5f) {
+            float max_right = 0.5f - half_gap;
+            if (x + w > max_right) new_x = max_right - w;
+        } else {
+            float min_left = 0.5f + half_gap;
+            if (x < min_left) new_x = min_left;
+        }
+        if (new_x != x) {
+            uint32_t vt = recomp_read32(ctrl);
+            uint32_t set_pos = vt ? recomp_read32(vt + 0x18) : 0;
+            if (set_pos) {
+                uint32_t xb, yb;
+                memcpy(&xb, &new_x, sizeof(xb));
+                memcpy(&yb, &y, sizeof(yb));
+                const uint32_t args[] = { xb, yb };
+                call(cpu, set_pos, ctrl, 2, args);
+                __android_log_print(ANDROID_LOG_INFO, "recomp-ui",
+                                    "main-menu label[%d] x %.4f -> %.4f (w=%.4f y=%.4f gap=%.4f)",
+                                    i, x, new_x, w, y, half_gap);
+            }
+        }
+    }
+    if (seen == 5) fixed_menu_panel_id = menu_id;
+}
+
 void recomp_touch_frame(Cpu *cpu) {
     if (!recomp_touch_enabled()) return;
     TouchEvent batch[QUEUE_SIZE];
+    TouchKey key_batch[KEY_QUEUE_SIZE];
     pthread_mutex_lock(&event_lock);
     unsigned count = event_count;
     memcpy(batch, events, count * sizeof(*events));
     event_count = 0;
+    unsigned kcount = key_event_count;
+    memcpy(key_batch, key_events, kcount * sizeof(*key_events));
+    key_event_count = 0;
     pthread_mutex_unlock(&event_lock);
 
     // Inserted between guest instructions. Keep the caller's whole register
     // file, including the lazy flags, just as it was before the touch tick.
     Cpu saved = *cpu;
+    fix_main_menu_labels(cpu);
     sample_groups(cpu);
+    bool tapped_edit = false;
     if (count) {
         GlesFrame frame = gles_presented_frame();
-        for (unsigned i = 0; i < count; ++i) process(cpu, frame, batch[i]);
+        for (unsigned i = 0; i < count; ++i) {
+            bool was_desk_up = (batch[i].action == AMOTION_EVENT_ACTION_UP &&
+                                gesture.mode == Desk);
+            process(cpu, frame, batch[i]);
+            if (was_desk_up) {
+                uint32_t edit = focused_edit_box(cpu);
+                if (edit && contains(frame.destination, batch[i].first)) {
+                    Pixel p = map_point(frame, batch[i].first);
+                    if (point_near_control(edit, frame, p)) tapped_edit = true;
+                }
+            }
+        }
         sample_groups(cpu);
+    }
+    for (unsigned i = 0; i < kcount; ++i) {
+        TouchKey k = key_batch[i];
+        switch (k.kind) {
+        case TOUCH_KEY_CHAR: {
+            const uint32_t args[] = { k.ch, 0x844510u };
+            call(cpu, 0x52f079, 0, 2, args);
+            break;
+        }
+        case TOUCH_KEY_BACKSPACE: {
+            const uint32_t args[] = { 0u, 0u, 0u, 0x844510u };
+            call(cpu, 0x52f0c1, 0, 4, args);
+            break;
+        }
+        case TOUCH_KEY_DELETE: {
+            const uint32_t args[] = { 0u, 0u, 0u, 0x844510u };
+            call(cpu, 0x52f0fe, 0, 4, args);
+            break;
+        }
+        case TOUCH_KEY_ENTER: {
+            const uint32_t down[] = { 0x1cu, 1u, 0u, 0x844510u };
+            const uint32_t up[]   = { 0x1cu, 0u, 0u, 0x844510u };
+            call(cpu, 0x52f1f2, 0, 4, down);
+            call(cpu, 0x52f238, 0, 4, up);
+            break;
+        }
+        default: break;
+        }
     }
     if (atomic_exchange(&back_pending, false)) {
         cancel_gesture(cpu);
@@ -631,6 +775,7 @@ void recomp_touch_frame(Cpu *cpu) {
         call(cpu, 0x52c50d, 0, 4, args);
         sample_groups(cpu);
     }
+    update_text_input(cpu, tapped_edit);
     if (gesture.mode == CutsceneSkip) {
         if (!cutscene_skippable(cpu)) {
             gesture.mode = Idle;

@@ -12,8 +12,10 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
 import android.view.Surface;
@@ -23,6 +25,10 @@ import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.view.inputmethod.BaseInputConnection;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.window.OnBackInvokedDispatcher;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -61,6 +67,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         System.loadLibrary("recompjni");
     }
 
+    private static final int KEY_CHAR = 1;
+    private static final int KEY_BACKSPACE = 2;
+    private static final int KEY_DELETE = 3;
+    private static final int KEY_ENTER = 4;
+
     private static native void nativeSetSurface(Surface surface);
     private static native void nativeSetActive(boolean active);
     private static native void nativeSetTouchLayout(int left, int top, int right, int bottom,
@@ -68,6 +79,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeTouch(int action, int count, float x, float y,
                                            float x2, float y2, long timeMs);
     private static native void nativeBack();
+    private static native void nativeKey(int kind, int ch);
+    private static native int nativeTextInputSerial();
     private static native boolean nativeHasGuestFrame();
     private static native String nativeBoot(String exePath, String installDir,
                                               boolean profileBoot, boolean auditDraws,
@@ -77,6 +90,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private TextView loadingLabel;
     private FrameLayout loading;
     private ScrollView status;
+    private TextInputSink textInputSink;
+    private int lastTextSerial;
     private boolean surfaceReady;
     private boolean resumed;
     private WifiManager.MulticastLock lanLock;
@@ -91,6 +106,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                     System.exit(0);
                     return;
                 }
+                hideSoftKeyboard();
                 loading.setVisibility(View.GONE);
                 output.setText(report);
                 status.setVisibility(View.VISIBLE);
@@ -98,6 +114,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
+                syncSoftKeyboard();
             } else if (filesReady) {
                 String target = firstBoot
                     ? "Loading Battle Realms…\nFirst launch may take a moment"
@@ -106,7 +123,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                     loadingLabel.setText(target);
                 }
             }
-            status.postDelayed(this, 250);
+            status.postDelayed(this, 100);
         }
     };
 
@@ -131,6 +148,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         surface.getHolder().addCallback(this);
         surface.setOnTouchListener(this::onSurfaceTouch);
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        textInputSink = new TextInputSink(this);
+        root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
         addLoadingScreen(root);
 
         output = new TextView(this);
@@ -163,6 +182,173 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         handleBack();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (lastTextSerial != 0 && forwardKeyEvent(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    private void syncSoftKeyboard() {
+        int serial = nativeTextInputSerial();
+        if (serial == 0) {
+            if (lastTextSerial != 0) {
+                lastTextSerial = 0;
+                hideSoftKeyboard();
+            }
+        } else if (serial != lastTextSerial) {
+            lastTextSerial = serial;
+            showSoftKeyboard();
+        }
+    }
+
+    private void showSoftKeyboard() {
+        if (textInputSink == null) return;
+        textInputSink.requestFocus();
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.showSoftInput(textInputSink, InputMethodManager.SHOW_IMPLICIT);
+        }
+    }
+
+    private void hideSoftKeyboard() {
+        if (textInputSink == null) return;
+        InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) {
+            imm.hideSoftInputFromWindow(textInputSink.getWindowToken(), 0);
+        }
+        textInputSink.clearFocus();
+        hideSystemBars();
+    }
+
+    private boolean forwardKeyEvent(KeyEvent event) {
+        int code = event.getKeyCode();
+        if (code == KeyEvent.KEYCODE_BACK) return false;
+        if (event.getAction() == KeyEvent.ACTION_MULTIPLE && event.getCharacters() != null) {
+            sendChars(event.getCharacters());
+            return true;
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN) {
+            return code == KeyEvent.KEYCODE_DEL
+                || code == KeyEvent.KEYCODE_FORWARD_DEL
+                || code == KeyEvent.KEYCODE_ENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER;
+        }
+        if (code == KeyEvent.KEYCODE_DEL) {
+            nativeKey(KEY_BACKSPACE, 0);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_FORWARD_DEL) {
+            nativeKey(KEY_DELETE, 0);
+            return true;
+        }
+        if (code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            nativeKey(KEY_ENTER, 0);
+            hideSoftKeyboard();
+            return true;
+        }
+        int unicode = event.getUnicodeChar();
+        if (unicode >= 32 && unicode < 0x10000) {
+            nativeKey(KEY_CHAR, unicode);
+            return true;
+        }
+        return false;
+    }
+
+    private void sendChars(CharSequence text) {
+        if (text == null) return;
+        for (int i = 0; i < text.length(); ++i) {
+            char c = text.charAt(i);
+            if (c == '\n' || c == '\r') {
+                nativeKey(KEY_ENTER, 0);
+                hideSoftKeyboard();
+            } else if (c >= 32) {
+                nativeKey(KEY_CHAR, c);
+            }
+        }
+    }
+
+    private final class TextInputSink extends View {
+        TextInputSink(Context context) {
+            super(context);
+            setFocusable(true);
+            setFocusableInTouchMode(true);
+        }
+
+        @Override
+        public boolean onCheckIsTextEditor() {
+            return true;
+        }
+
+        @Override
+        public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
+            outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_ACTION_DONE;
+            return new BaseInputConnection(this, false) {
+                private int composingLen;
+
+                private void clearComposing() {
+                    for (int i = 0; i < composingLen; ++i) {
+                        nativeKey(KEY_BACKSPACE, 0);
+                    }
+                    composingLen = 0;
+                }
+
+                @Override
+                public boolean commitText(CharSequence text, int newCursorPosition) {
+                    clearComposing();
+                    sendChars(text);
+                    return true;
+                }
+
+                @Override
+                public boolean setComposingText(CharSequence text, int newCursorPosition) {
+                    clearComposing();
+                    if (text != null) {
+                        sendChars(text);
+                        composingLen = text.length();
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean finishComposingText() {
+                    composingLen = 0;
+                    return true;
+                }
+
+                @Override
+                public boolean deleteSurroundingText(int beforeLength, int afterLength) {
+                    clearComposing();
+                    for (int i = 0; i < beforeLength; ++i) {
+                        nativeKey(KEY_BACKSPACE, 0);
+                    }
+                    for (int i = 0; i < afterLength; ++i) {
+                        nativeKey(KEY_DELETE, 0);
+                    }
+                    return true;
+                }
+
+                @Override
+                public boolean sendKeyEvent(KeyEvent event) {
+                    if (forwardKeyEvent(event)) return true;
+                    return super.sendKeyEvent(event);
+                }
+
+                @Override
+                public boolean performEditorAction(int editorAction) {
+                    composingLen = 0;
+                    hideSoftKeyboard();
+                    return true;
+                }
+            };
+        }
     }
 
     private int dp(int amount) {
@@ -215,6 +401,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onPause() {
         resumed = false;
+        hideSoftKeyboard();
+        lastTextSerial = 0;
         if (lanLock != null) {
             lanLock.release();
             lanLock = null;

@@ -76,23 +76,53 @@ Java_org_battlerealms_recomp_BootActivity_nativeHardwareKey(
     recomp_hardware_key((unsigned)dik, down == JNI_TRUE, (uint32_t)time_ms);
 }
 
+// Mouse primary-button state. Only touched from the Android UI thread.
+static bool mouse_left_down;
+
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     recomp_hardware_reset();
+    if (mouse_left_down) {
+        recomp_touch_cancel();
+        mouse_left_down = false;
+    }
 }
 
-// Mouse input is not wired to the guest yet; these accept and drop events so
-// the Android side can call them safely.
+// Mouse input. The primary button drives the same pointer path as a finger:
+// press is a touch down, motion while held is a touch move, release is a touch
+// up. That reuses the touch gesture rules (tap, drag, box select, orders).
+// Hover without a button, the secondary button, and the wheel are not wired yet.
+// Android MotionEvent action values, as game_touch.c expects them.
+enum { MOUSE_ACTION_DOWN = 0, MOUSE_ACTION_UP = 1, MOUSE_ACTION_MOVE = 2, MOUSE_ACTION_CANCEL = 3 };
+enum { MOUSE_BUTTON_PRIMARY = 1 };
+
+static void mouse_pointer(int action, float x, float y, int64_t time_ms) {
+    recomp_touch_event(action, 1, x, y, 0, 0, time_ms);
+}
+
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeMouse(
         JNIEnv *env, jclass clazz, jfloat x, jfloat y, jint buttons, jfloat wheel, jlong time_ms) {
-    (void)env; (void)clazz; (void)x; (void)y; (void)buttons; (void)wheel; (void)time_ms;
+    (void)env; (void)clazz; (void)wheel;
+    bool left = (buttons & MOUSE_BUTTON_PRIMARY) != 0;
+    if (left && !mouse_left_down) {
+        mouse_pointer(MOUSE_ACTION_DOWN, x, y, time_ms);
+    } else if (left) {
+        mouse_pointer(MOUSE_ACTION_MOVE, x, y, time_ms);
+    } else if (mouse_left_down) {
+        mouse_pointer(MOUSE_ACTION_UP, x, y, time_ms);
+    }
+    mouse_left_down = left;
 }
 
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeMouseLeave(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
+    if (mouse_left_down) {
+        mouse_pointer(MOUSE_ACTION_CANCEL, 0, 0, 0);
+        mouse_left_down = false;
+    }
 }
 
 JNIEXPORT jint JNICALL

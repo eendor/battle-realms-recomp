@@ -123,6 +123,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSetRenderScale(int percent);
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
+    private static native void nativeSetMapRotation(boolean enabled);
     private static native int nativeGetHudState();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
@@ -236,6 +237,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
                 @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
                 @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
+                @Override public void onMapRotationChanged(boolean enabled) { nativeSetMapRotation(enabled); }
             });
         }
         addLoadingScreen(root);
@@ -302,6 +304,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetFpsLimit(fps);
         nativeSetRenderScale(100);
         nativeSetGlesBar(false);
+        nativeSetMapRotation(ShortcutHudOverlay.loadMapRotationEnabled(this));
     }
 
     private void openLocalFolderPicker() {
@@ -1869,11 +1872,15 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 installDir = stageAssetPrefix(context, GAME_ASSETS, installDir, "bundled-files",
                     new String[]{GUEST_EXE, STEAM_DLL, "steam_settings/configs.main.ini"});
                 runtimeDir = null;
+                // The bundled workbook snapshot is validated by the native loader
+                // against the XLSX and executable fingerprints on every boot.
                 firstBoot = !new File(installDir, "workbook.cache").isFile();
             } else {
                 runtimeDir = stageAssetPrefix(context, RUNTIME_ASSETS,
                     new File(context.getFilesDir(), "runtime"), "runtime-files",
                     new String[]{STEAM_DLL, "steam_settings/configs.main.ini"});
+                // A bundled snapshot in runtime assets also avoids workbook parsing
+                // on first launch, subject to native fingerprint validation.
                 firstBoot = !new File(runtimeDir, "workbook.cache").isFile()
                     && !new File(installDir, "workbook.cache").isFile();
             }

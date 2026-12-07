@@ -34,6 +34,7 @@ final class ShortcutHudOverlay {
         void onGroupHold(int slot);
         void onHotkey(int hotkeyId);
         void onOrderModsChanged(int mods);
+        void onMapRotationChanged(boolean enabled);
     }
 
     static final int MOD_SHIFT = 0x03; // Run / Walk override
@@ -49,6 +50,12 @@ final class ShortcutHudOverlay {
     private static final String KEY_FLOAT_X = "float_x";
     private static final String KEY_FLOAT_Y = "float_y";
     private static final String KEY_COLLAPSED = "collapsed";
+    private static final String KEY_MAP_ROTATION = "map_rotation";
+    private static final String KEY_MIGRATED_ESC = "migrated_esc_v1";
+
+    static boolean loadMapRotationEnabled(Context ctx) {
+        return ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_MAP_ROTATION, true);
+    }
 
     private static final int KIND_GROUP = 1;
     private static final int KIND_MOD = 2;
@@ -76,6 +83,9 @@ final class ShortcutHudOverlay {
     }
 
     private static final ShortcutDef[] ALL_SHORTCUTS = {
+        // Quick Menu
+        new ShortcutDef("hk_esc", "ESC", "MENU", "ESC — Open In-Game Menu", KIND_HOTKEY, 29, true),
+
         // Smart Control Groups C1..C9, C0
         new ShortcutDef("c1", "C1", "GRP", "C1 — Control Group 1", KIND_GROUP, 0, true),
         new ShortcutDef("c2", "C2", "GRP", "C2 — Control Group 2", KIND_GROUP, 1, true),
@@ -147,6 +157,7 @@ final class ShortcutHudOverlay {
     private float floatX = -1f;
     private float floatY = -1f;
     private boolean collapsed;
+    private boolean mapRotationEnabled = true;
     private int activeMods;
     private int lastHudState = Integer.MIN_VALUE;
     private boolean worldVisible;
@@ -162,12 +173,13 @@ final class ShortcutHudOverlay {
 
         panel = new LinearLayout(activity);
         panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setGravity(Gravity.CENTER_HORIZONTAL);
         panel.setVisibility(View.GONE);
         panel.setPadding(dp(3), dp(3), dp(3), dp(3));
 
         headerRow = new LinearLayout(activity);
-        headerRow.setOrientation(LinearLayout.HORIZONTAL);
-        headerRow.setGravity(Gravity.CENTER);
+        headerRow.setOrientation(LinearLayout.VERTICAL);
+        headerRow.setGravity(Gravity.CENTER_HORIZONTAL);
 
         scrollView = new ScrollView(activity);
         scrollView.setVerticalScrollBarEnabled(false);
@@ -176,8 +188,11 @@ final class ShortcutHudOverlay {
         buttonGrid = new GridLayout(activity);
         scrollView.addView(buttonGrid, new FrameLayout.LayoutParams(-2, -2));
 
-        panel.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout.LayoutParams hdrLp = new LinearLayout.LayoutParams(-2, -2);
+        hdrLp.gravity = Gravity.CENTER_HORIZONTAL;
+        panel.addView(headerRow, hdrLp);
         LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(-2, -2);
+        scrollLp.gravity = Gravity.CENTER_HORIZONTAL;
         scrollLp.topMargin = dp(3);
         panel.addView(scrollView, scrollLp);
 
@@ -198,6 +213,7 @@ final class ShortcutHudOverlay {
         root.addView(collapseTab, new FrameLayout.LayoutParams(dp(24), dp(48)));
 
         rebuildUi();
+        actions.onMapRotationChanged(mapRotationEnabled);
     }
 
     void setSafeInsets(int left, int top, int right, int bottom) {
@@ -210,6 +226,11 @@ final class ShortcutHudOverlay {
 
     void updateState(int hudState) {
         boolean inWorld = (hudState & (1 << 31)) != 0;
+        boolean paused = inWorld && (hudState & (1 << 21)) != 0;
+        if (paused && collapsed) {
+            collapsed = false;
+            applyVisibility();
+        }
         if (inWorld != worldVisible) {
             worldVisible = inWorld;
             if (!inWorld && activeMods != 0) {
@@ -261,28 +282,45 @@ final class ShortcutHudOverlay {
         tabBg.setStroke(dp(1), 0xAAC8A252);
         collapseTab.setBackground(tabBg);
 
+        int colCount = floatingMode ? Math.max(1, Math.min(3, columns)) : 1;
+
         headerRow.removeAllViews();
-        int hdrBtnSize = dp(24);
-        headerRow.addView(makeHeaderButton("◀", v -> {
+        int hdrBtnSize = dp(sizeIdx == 0 ? 20 : 23);
+        int hdrGap = dp(2);
+
+        LinearLayout topHdr = new LinearLayout(activity);
+        topHdr.setOrientation(LinearLayout.HORIZONTAL);
+        topHdr.setGravity(Gravity.CENTER);
+
+        topHdr.addView(makeHeaderButton("◀", v -> {
             collapsed = true;
             savePrefs();
             applyVisibility();
-        }), makeHeaderLp(hdrBtnSize, dp(2)));
+        }), makeHeaderLp(hdrBtnSize, hdrGap));
 
-        if (floatingMode) {
+        if (floatingMode && colCount >= 2) {
             TextView dragHandle = makeHeaderButton("✥", null);
             attachDragListener(dragHandle);
-            headerRow.addView(dragHandle, makeHeaderLp(hdrBtnSize, dp(2)));
+            topHdr.addView(dragHandle, makeHeaderLp(hdrBtnSize, hdrGap));
         }
 
-        headerRow.addView(makeHeaderButton("⚙", v -> showCustomizeDialog()), makeHeaderLp(hdrBtnSize, 0));
+        topHdr.addView(makeHeaderButton("⚙", v -> showCustomizeDialog()), makeHeaderLp(hdrBtnSize, 0));
+        headerRow.addView(topHdr, new LinearLayout.LayoutParams(-2, -2));
+
+        if (floatingMode && colCount == 1) {
+            TextView dragHandle = makeHeaderButton("✥", null);
+            attachDragListener(dragHandle);
+            LinearLayout.LayoutParams dragLp = new LinearLayout.LayoutParams(hdrBtnSize * 2 + hdrGap, dp(20));
+            dragLp.topMargin = dp(2);
+            dragLp.gravity = Gravity.CENTER_HORIZONTAL;
+            headerRow.addView(dragHandle, dragLp);
+        }
 
         buttonGrid.removeAllViews();
         buttonViews.clear();
         keyTextViews.clear();
         subTextViews.clear();
 
-        int colCount = floatingMode ? Math.max(1, Math.min(3, columns)) : 1;
         buttonGrid.setColumnCount(colCount);
 
         int btnW = dp(sizeIdx == 0 ? 36 : (sizeIdx == 2 ? 50 : 42));
@@ -394,6 +432,7 @@ final class ShortcutHudOverlay {
     private void refreshButtonStyles(int hudState) {
         int occupied = hudState & 0x3FF;
         int selected = ((hudState >> 12) & 0xF) - 1;
+        boolean paused = (hudState & (1 << 21)) != 0;
         for (ShortcutDef def : ALL_SHORTCUTS) {
             View box = buttonViews.get(def.id);
             if (box == null) continue;
@@ -406,6 +445,10 @@ final class ShortcutHudOverlay {
             } else if (def.kind == KIND_MOD) {
                 boolean active = (activeMods & def.code) != 0;
                 styleButton(box, keyTv, subTv, def, false, false, active);
+            } else if (def.kind == KIND_HOTKEY && def.code == 20) {
+                if (keyTv != null) keyTv.setText(paused ? "▶" : def.keyLabel);
+                if (subTv != null) subTv.setText(paused ? "RESM" : def.subLabel);
+                styleButton(box, keyTv, subTv, def, false, false, paused);
             } else {
                 styleButton(box, keyTv, subTv, def, false, false, false);
             }
@@ -448,7 +491,7 @@ final class ShortcutHudOverlay {
     private void applyLayoutPosition() {
         int screenW = root.getWidth() > 0 ? root.getWidth() : activity.getResources().getDisplayMetrics().widthPixels;
         int screenH = root.getHeight() > 0 ? root.getHeight() : activity.getResources().getDisplayMetrics().heightPixels;
-        int maxScrollH = Math.max(dp(120), (int) ((screenH - safeTop - safeBottom) * 0.72f));
+        int maxScrollH = Math.max(dp(120), (int) ((screenH - safeTop - safeBottom) * 0.62f));
         LinearLayout.LayoutParams slp = (LinearLayout.LayoutParams) scrollView.getLayoutParams();
         if (slp != null) {
             slp.height = LinearLayout.LayoutParams.WRAP_CONTENT;
@@ -543,6 +586,7 @@ final class ShortcutHudOverlay {
             "Mode: " + (floatingMode ? "Floating Draggable (" + columns + " col)" : "Left Scrollable Rail"),
             "Button Size: " + sizeNames[sizeIdx],
             "Opacity: " + opNames[opacityIdx],
+            "Two-Finger Map Rotation: " + (mapRotationEnabled ? "ON" : "OFF"),
             "Reset HUD to Defaults"
         };
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -579,6 +623,12 @@ final class ShortcutHudOverlay {
                         showCustomizeDialog();
                         break;
                     case 4:
+                        mapRotationEnabled = !mapRotationEnabled;
+                        savePrefs();
+                        actions.onMapRotationChanged(mapRotationEnabled);
+                        showCustomizeDialog();
+                        break;
+                    case 5:
                         resetDefaults();
                         rebuildUi();
                         break;
@@ -626,7 +676,9 @@ final class ShortcutHudOverlay {
         floatX = -1f;
         floatY = -1f;
         collapsed = false;
+        mapRotationEnabled = true;
         savePrefs();
+        actions.onMapRotationChanged(mapRotationEnabled);
     }
 
     private void loadPrefs() {
@@ -638,6 +690,13 @@ final class ShortcutHudOverlay {
             }
         } else {
             enabledIds.addAll(saved);
+            if (!prefs.getBoolean(KEY_MIGRATED_ESC, false)) {
+                enabledIds.add("hk_esc");
+                prefs.edit()
+                    .putStringSet(KEY_ENABLED_IDS, new HashSet<>(enabledIds))
+                    .putBoolean(KEY_MIGRATED_ESC, true)
+                    .apply();
+            }
         }
         floatingMode = prefs.getBoolean(KEY_FLOATING, false);
         columns = prefs.getInt(KEY_COLUMNS, 1);
@@ -646,6 +705,7 @@ final class ShortcutHudOverlay {
         floatX = prefs.getFloat(KEY_FLOAT_X, -1f);
         floatY = prefs.getFloat(KEY_FLOAT_Y, -1f);
         collapsed = prefs.getBoolean(KEY_COLLAPSED, false);
+        mapRotationEnabled = prefs.getBoolean(KEY_MAP_ROTATION, true);
     }
 
     private void savePrefs() {
@@ -658,6 +718,8 @@ final class ShortcutHudOverlay {
             .putFloat(KEY_FLOAT_X, floatX)
             .putFloat(KEY_FLOAT_Y, floatY)
             .putBoolean(KEY_COLLAPSED, collapsed)
+            .putBoolean(KEY_MAP_ROTATION, mapRotationEnabled)
+            .putBoolean(KEY_MIGRATED_ESC, true)
             .apply();
     }
 

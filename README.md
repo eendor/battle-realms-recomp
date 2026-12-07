@@ -5,7 +5,7 @@
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Issues](https://img.shields.io/github/issues/eendor/battle-realms-recomp?style=flat-square)](https://github.com/eendor/battle-realms-recomp/issues)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v08-recomp)
+[![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v09-recomp)
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -24,8 +24,8 @@ workbook caches and game data archives are built or staged locally under
 
 ## Download
 
-- **[BattleRealmsRecomp-v0.8-clean.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.8-recomp/BattleRealmsRecomp-v0.8-clean.apk)** — default: boots straight into the game, no launcher popup, no HUD buttons
-- **[BattleRealmsRecomp-v0.8-launcher-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.8-recomp/BattleRealmsRecomp-v0.8-launcher-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.9-clean.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.9-recomp/BattleRealmsRecomp-v0.9-clean.apk)** — default: boots straight into the game, no launcher popup, no HUD buttons
+- **[BattleRealmsRecomp-v0.9-launcher-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.9-recomp/BattleRealmsRecomp-v0.9-launcher-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -44,25 +44,13 @@ edition you installed.
 > automatically so your phone never wastes double storage. Later launches
 > restore those caches and boot straight into *Battle Realms*.
 
-## What's new in v0.8-recomp
+## What's new in v0.9-recomp
 
-- **Two APK editions, one package name (`org.battlerealms.recomp`)**, so you can
-  switch between them without losing saves or downloaded game data:
-  - **`clean`** boots directly into *Battle Realms* with zero launcher popup and
-    zero on-screen HUD buttons (full-screen touch controls only).
-  - **`launcher-hud`** adds the Launcher Hub (Play, 📁 Local Folder, 📊
-    Diagnostics, ⚙ HUD) and a customizable in-game shortcut HUD: left scrollable
-    rail or floating draggable pad, collapsible ◀/▶ edge tab, adjustable size,
-    opacity and visibility, 28 PC shortcuts with CTRL / ALT / SHIFT order
-    modifiers, and *Battle Realms* control-group handling (`C1`–`C0`).
-- **Boot cache fix:** a stale archive link made `Battle Realms.xlsx` re-parse
-  from scratch (~44 s) on every launch. The workbook loader now restores its
-  snapshot in tens of milliseconds instead of re-running the importer (see
-  [Startup and boot caches](#startup-and-boot-caches)).
-- **Exact 1.60.1 (DX9) validator:** choosing a newer DirectX 11 Steam folder now
-  fails with a clear, actionable message instead of a PE loader error.
-- 100% native resolution, the Mali-G76 FPS boost, and the chaotic-battle
-  anti-stutter pass are included in both APKs.
+- **Fixed Game Speed, Settings sliders & scrollable menus (#8):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping, so Game Speed, Scroll Speed, audio sliders, Settings scrollbars/scroll arrows, and Skirmish list scrollbars all respond smoothly to taps and drags.
+- **Fixed Pause & Resume from HUD (#11):** The HUD stays visible while paused via `P` (switching to `▶ RESM`) and tapping `P` or pressing Android Back now cleanly unpauses the match.
+- **Added In-Game `ESC` Menu button to HUD (#12):** New `ESC` button on the customizable HUD (and Android Back during a match) invokes the in-game System/Options Menu (`fn_0051ab58`), and closes open menus or skips cutscenes when a menu/cutscene is active.
+- **Map Rotation Toggle (#10):** Added a toggle in the HUD settings dialog (`⚙`) to enable or disable two-finger map rotation when zooming.
+- **Fixed Floating 1-Column HUD Header Layout:** Prevented `◀` and `⚙` from clipping off the sides in 1-column Floating mode by placing the `✥` drag bar cleanly underneath and tightening max scroll height clear of the bottom-left game HUD.
 
 ## Startup and boot caches
 
@@ -87,73 +75,6 @@ A restore takes milliseconds; the parse takes tens of seconds. Total cold-start
 time is still dominated by asset loading and engine initialisation, and the
 remaining work is tracked in
 [issue #1](https://github.com/eendor/battle-realms-recomp/issues/1).
-
-## Earlier highlights (v0.7-recomp)
-
-- **Smart Control Groups (`1`–`9`, `0`) restored & upgraded (native GLES bar, zero Android View overlay):**
-  - Tap an empty slot with units selected to assign (`C1`–`C0`).
-  - Tap an occupied slot while other units are selected to **add** them to the group.
-  - Tap an occupied slot to select (double-tap to center camera).
-  - **Hold** an unselected occupied slot to remove/clear the control group.
-- **Chained Building Rally Points:** Selecting a training building (e.g., Hut / Dojo) and tapping another friendly building now sets a rally point directly onto it (double-tap the second building to select it), restoring Battle Realms's chained unit production workflow.
-- **100% Native Resolution & Clean Instant Boot:** Runs directly at crisp native display resolution with zero extra boot buttons or overlays.
-
-## Earlier highlights (v0.6-recomp)
-
-- **Chaotic-battle anti-stutter pass:**
-  - **Mali-safe dynamic buffer uploads:** Uses exact-size `glBufferData(..., GL_STREAM_DRAW)` for `DrawPrimitiveUP` and `glBufferSubData` + `D3DLOCK_DISCARD` orphaning for dynamic VBs/IBs (avoids Mali per-unmap `glMapBufferRange` DMA-BUF stalls), plus a reusable texture decode scratch buffer.
-  - **Native OS shader caching:** Relies on Android's asynchronous `EGL_ANDROID_blob_cache` with zero synchronous render-thread disk I/O.
-  - **Per-program uniform dirty tracking:** Epoch-tracked uniform uploads + cached CPU `normal_mat3`, `eye`, and compacted light arrays cut ~18 redundant `glUniform*` calls per unit draw down to 2.
-  - **Faster lock-light DirectSound mixer:** O(1) silent/out-of-range 3D voice skip, specialized 16-bit PCM inner loop (~5× faster mix, much shorter `audio_lock` hold time), and triple-buffered OpenSL ES output.
-- **Smooth frame pacer & selectable FPS limit (`Auto / 30 / 60 / 90 / 120`):** Hybrid `clock_nanosleep` + yield-spin pacer with dynamic ADPF target updates and a subtle loading-screen **"FPS Limit"** picker (eliminates VSync 60↔30 judder and reduces thermal throttling).
-- **5-mirror high-speed auto-downloader:** Hugging Face CDN + Internet Archive + Dropbox + Google Drive + Pixeldrain failover.
-- **Developer Playbook (`docs/playbook/`):** Documents our bare-metal Direct3D 9 → OpenGL ES 3.0 graphics layer and all proven static recompilation & Android optimization tricks.
-
-## Earlier highlights (v0.5-recomp / v0.4-recomp)
-
-- **4-mirror high-speed auto-downloader & data preservation:** Upgraded the
-  launcher's mirror pool with fast global CDN + Dropbox + Google Drive +
-  Pixeldrain failover (full HTTP Range resume across mirrors), added
-  `android:hasFragileUserData="true"` so Android 10+ offers to keep your
-  downloaded game data and saves if you ever uninstall/reinstall, and made the
-  README download link a direct 1-tap APK download.
-
-## Highlights from v0.4-recomp
-
-- **Major FPS & rendering optimizations for big battles:**
-  - Eliminated per-draw FBO re-attachments and `glCheckFramebufferStatus()`
-    checks in `d3d9_resource.c` (preventing tiled-GPU render-pass splits on
-    Mali/Adreno).
-  - Removed per-draw `glGetError()` pipeline stalls and per-vertex
-    `inverse(mat3)` / `inverse(mat4)` shader math (precomputed once on CPU per
-    draw with compacted active light loops).
-  - Added GLES3 state caching (programs, uniforms, textures, samplers, raster
-    state, vertex attribute masks) plus 4 MiB / 1 MiB `glMapBufferRange`
-    streaming ring buffers for `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`.
-  - Added Android **ADPF Performance Hints** (`android_perfhint.c`) and
-    upgraded runtime compilation to **`-O3`** to keep big CPU cores boosted
-    during heavy battles.
-- **Refined touch controls:**
-  - **1-finger swipe** pans the camera smoothly across the entire map.
-  - **Press & hold (~0.24 s) + drag** box-selects units.
-  - **Two-finger quick tap anywhere** immediately deselects all selected units
-    and buildings (double-tapping a selected unit/building also works).
-  - **Building placement rotation:** Touch & hold to lock position, drag to
-    rotate facing direction live in 360°, release to build when valid.
-- **In-app launcher auto-updater:** Automatically checks for newer releases on
-  startup and downloads + installs updates in-place (preserving downloaded game
-  data and saved games).
-- **Post-Skirmish ultrawide menu fix:** Keeps *Multiplayer* and *Load Game*
-  clear of the Yin Yang medallion even after returning from a Skirmish or
-  Campaign match.
-- **Lightweight ~89 MB Launcher APK + fast startup:** First-launch automatic
-  game data downloader with temp-ZIP cleanup, ~16 s cold boot to Main Menu via
-  pre-built workbook caches, soft keyboard for Save Game / text boxes,
-  hold-to-skip cutscenes, Android Back → Escape, clean quit, and all **67**
-  campaign DLLs + Goldberg offline LAN.
-
-Thanks to [@shietgrupe-cpu13](https://github.com/shietgrupe-cpu13) for the
-launcher architecture, building rotation, and double-tap deselect suggestions!
 
 ## Layout
 

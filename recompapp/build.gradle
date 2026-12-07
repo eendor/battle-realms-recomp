@@ -32,7 +32,8 @@ def modeTag = isLauncher ? 'launcher' : (bundleGameData ? 'full' : 'lean')
 def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${modeTag}")
 def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
     def targetSub = isLauncher ? 'runtime' : 'game'
-    def args = ['python', file('../tools/stage_recomp_assets.py'), '--game-dir', gameDir,
+    def args = [providers.gradleProperty('pythonExecutable').getOrElse('python'),
+                file('../tools/stage_recomp_assets.py'), '--game-dir', gameDir,
                 '--output-dir', new File(guestAssets.get().asFile, targetSub)]
     if (isLauncher) {
         args += '--runtime-only'
@@ -52,8 +53,8 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 8
-        versionName '0.8-recomp'
+        versionCode 9
+        versionName '0.9-recomp'
         // Optional pipe-separated mirror URLs for Launcher auto-downloader,
         // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
         // (gitignored, never committed to source control).

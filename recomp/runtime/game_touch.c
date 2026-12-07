@@ -74,9 +74,11 @@ static _Atomic uint32_t text_input_serial;
 static _Atomic float dp_scale = 1.0f;
 static bool trace_touch;
 // Zero means hidden; bits 0..9 mark occupied slots, bits 12..15 selected+1,
-// bit 16 has_selection, bit 17 targeting, bits 18..20 order modifiers, bit 31 active.
+// bit 16 has_selection, bit 17 targeting, bits 18..20 order modifiers,
+// bit 21 paused, bit 31 active.
 static _Atomic unsigned group_snapshot;
 static _Atomic bool gles_bar_enabled = false;
+static _Atomic bool map_rotation_enabled = true;
 static _Atomic uint32_t order_mods = 0;
 static int64_t next_group_sample;
 
@@ -141,6 +143,10 @@ void recomp_touch_set_gles_bar(bool enabled) {
 
 void recomp_touch_set_order_mods(uint32_t mods) {
     atomic_store(&order_mods, mods & (TOUCH_MOD_SHIFT | TOUCH_MOD_CTRL | TOUCH_MOD_ALT));
+}
+
+void recomp_touch_set_map_rotation(bool enabled) {
+    atomic_store(&map_rotation_enabled, enabled);
 }
 
 uint32_t recomp_touch_hud_state(void) {
@@ -217,8 +223,39 @@ static bool message_dialog(uint32_t panel) {
     return panel && panel == recomp_read32(MessageDialog);
 }
 
-enum { DeskPress = 0x650ead, DeskRelease = 0x650f15, DeskMove = 0x651159 };
+enum {
+    DeskPress = 0x650ead,
+    DeskRelease = 0x650f15,
+    DeskMove = 0x651159,
+    DeskTick = 0x64d827,
+    UiViewportX = 0x82bf94,
+    UiViewportW = 0x82bf98,
+};
 static const Pixel off_desk = {-10000, -10000};
+
+void win32_set_cursor_pos(int32_t x, int32_t y);
+void win32_clear_cursor_pos(void);
+static float guest_float(uint32_t address);
+
+// Panel per-frame tick (0x64d827) normalizes GetCursorPos by full backbuffer
+// width, whereas DeskPress/DeskRelease normalize X via 0x650aee using the
+// pillarboxed 4:3 menu viewport (UiViewportX/UiViewportW) when active.
+// Remapping cursor X here ensures sliders, scrollbars, and hover hit-tests in
+// 0x64d827 see the exact same normalized coordinates as DeskPress.
+static void desk_set_cursor(GlesFrame frame, Pixel p) {
+    if (p.x != off_desk.x || p.y != off_desk.y) {
+        float ow = guest_float(UiViewportW);
+        if (ow > 0.0f && isfinite(ow)) {
+            float ox = guest_float(UiViewportX);
+            int w = frame.source.right - frame.source.left;
+            if (w > 0 && isfinite(ox)) {
+                float norm_x = ((float)p.x - ox) / ow;
+                p.x = (int)lroundf(norm_x * (float)w);
+            }
+        }
+    }
+    win32_set_cursor_pos(p.x, p.y);
+}
 
 static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
     if (gesture.desk && gesture.desk == active_desk() &&
@@ -228,9 +265,25 @@ static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
     }
 }
 
+static void desk_tick(Cpu *cpu) {
+    if (gesture.desk && gesture.desk == active_desk() &&
+        gesture.panel == top_panel(gesture.desk)) {
+        uint32_t panel = call(cpu, 0x650e82, gesture.desk, 0, NULL);
+        if (panel >= 0x10000u) {
+            call(cpu, DeskTick, panel, 0, NULL);
+        }
+    }
+}
+
 static bool world_ready(uint32_t panel) {
     return recomp_read32(WorldInteractive) && recomp_read32(WorldInput) &&
            recomp_read32(Terrain) && !recomp_read32(ModalDesk) && !message_dialog(panel);
+}
+
+static bool world_paused(uint32_t panel) {
+    return recomp_read32(Terrain) && recomp_read32(GroupLocked) &&
+           recomp_read32(WorldInteractive) &&
+           !recomp_read32(ModalDesk) && !message_dialog(panel);
 }
 
 static bool hud_hit(Cpu *cpu, Pixel p) {
@@ -395,7 +448,14 @@ static void clear_control_group(Cpu *cpu, int slot) {
 }
 
 static void sample_groups(Cpu *cpu) {
-    if (!world_ready(top_panel(active_desk())) || recomp_read32(GroupLocked)) {
+    uint32_t panel = top_panel(active_desk());
+    if (world_paused(panel)) {
+        // Keep the HUD visible while paused via P so the user can resume or open ESC Menu.
+        atomic_store(&group_snapshot, (1u << 31) | (1u << 21));
+        next_group_sample = 0;
+        return;
+    }
+    if (!world_ready(panel) || recomp_read32(GroupLocked)) {
         atomic_store(&group_snapshot, 0);
         next_group_sample = 0;
         return;
@@ -551,22 +611,24 @@ static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
     Point new_span = { now.second.x - now.first.x, now.second.y - now.first.y };
     float old_dist = hypotf(old_span.x, old_span.y), new_dist = hypotf(new_span.x, new_span.y);
     if (old_dist < 16 || new_dist < 16) return;
-    float angle = remainderf(atan2f(new_span.y, new_span.x) - atan2f(old_span.y, old_span.x),
-                             6.2831853f);
-    // Ignore small changes in finger spacing angle while pinching or panning.
-    if (!gesture.twisting) {
-        gesture.twist_pending += angle;
-        if (fabsf(gesture.twist_pending) >= 0.14f) { // about 8 degrees
-            gesture.twisting = true;
-            angle = gesture.twist_pending;
+    if (atomic_load(&map_rotation_enabled)) {
+        float angle = remainderf(atan2f(new_span.y, new_span.x) - atan2f(old_span.y, old_span.x),
+                                 6.2831853f);
+        // Ignore small changes in finger spacing angle while pinching or panning.
+        if (!gesture.twisting) {
+            gesture.twist_pending += angle;
+            if (fabsf(gesture.twist_pending) >= 0.24f) { // about 14 degrees
+                gesture.twisting = true;
+                angle = gesture.twist_pending;
+            }
         }
-    }
-    if (gesture.twisting && angle != 0) {
-        float rotation = guest_float(recomp_read32(CameraRotatePending) ?
-                                     CameraNextRotation : CameraRotation);
-        rotation = remainderf(rotation + angle * 57.29578f, 360);
-        memcpy(guest_ptr(CameraNextRotation), &rotation, sizeof(rotation));
-        recomp_write32(CameraRotatePending, 1);
+        if (gesture.twisting && angle != 0) {
+            float rotation = guest_float(recomp_read32(CameraRotatePending) ?
+                                         CameraNextRotation : CameraRotation);
+            rotation = remainderf(rotation + angle * 57.29578f, 360);
+            memcpy(guest_ptr(CameraNextRotation), &rotation, sizeof(rotation));
+            recomp_write32(CameraRotatePending, 1);
+        }
     }
     if (old_dist != new_dist) {
         // Stay within the game's own zoom range (the one the wheel handler at
@@ -597,6 +659,7 @@ static void trigger_cutscene_skip(Cpu *cpu) {
 static void cancel_gesture(Cpu *cpu) {
     if (gesture.mode == Desk && !gesture.deferred_press)
         desk_event(cpu, DeskRelease, off_desk);
+    win32_clear_cursor_pos();
     clear_box();
     gesture.panning = false;
     gesture.placing = false;
@@ -681,13 +744,16 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 gesture.mode = Desk;
                 gesture.desk = desk;
                 gesture.panel = panel;
-                // Dispatch an atomic click on lift for prompts, no matter
-                // which desk is showing them. Keep normal menu drags intact.
-                // Desk 0 already ignores motion in the desktop dispatcher.
-                gesture.deferred_press = popup || desk == DeskFirst;
+                // Only defer press until lift on modal yes/no popups; normal menus
+                // (Settings, Skirmish, Main Menu, Options) need immediate press + live
+                // motion so sliders (Game Speed, audio) and scrollbars drag & jump properly.
+                gesture.deferred_press = popup;
                 if (!gesture.deferred_press) {
+                    desk_set_cursor(frame, p);
                     desk_event(cpu, DeskMove, p);
                     desk_event(cpu, DeskPress, p);
+                    desk_tick(cpu);
+                    if (world) win32_clear_cursor_pos();
                 }
             } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
                 gesture.mode = World;
@@ -742,18 +808,32 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.dragged |= fabsf(event.first.x - gesture.start.x) > slop ||
                            fabsf(event.first.y - gesture.start.y) > slop;
         switch (gesture.mode) {
-        case Desk:
+        case Desk: {
+            Pixel target = on_frame ? p : off_desk;
             if (gesture.deferred_press) {
                 if (ended && on_frame) {
+                    desk_set_cursor(frame, gesture.start_pixel);
+                    desk_event(cpu, DeskMove, gesture.start_pixel);
                     desk_event(cpu, DeskPress, gesture.start_pixel);
+                    desk_tick(cpu);
+                    desk_set_cursor(frame, p);
                     desk_event(cpu, DeskRelease, p);
                 }
+                if (ended) win32_clear_cursor_pos();
             } else if (ended) {
-                desk_event(cpu, DeskRelease, on_frame ? p : off_desk);
+                desk_set_cursor(frame, target);
+                desk_event(cpu, DeskMove, target);
+                desk_tick(cpu);
+                desk_event(cpu, DeskRelease, target);
+                win32_clear_cursor_pos();
             } else {
-                desk_event(cpu, DeskMove, on_frame ? p : off_desk);
+                desk_set_cursor(frame, target);
+                desk_event(cpu, DeskMove, target);
+                desk_tick(cpu);
+                if (world) win32_clear_cursor_pos();
             }
             break;
+        }
         case World:
             if (!world) break;
             if (gesture.placing && recomp_read32(Placing)) {
@@ -1051,7 +1131,29 @@ void recomp_touch_frame(Cpu *cpu) {
             break;
         }
         case TOUCH_KEY_HOTKEY: {
-            if (!world_ready(top_panel(active_desk()))) break;
+            uint32_t panel = top_panel(active_desk());
+            bool paused = world_paused(panel);
+            if (k.ch == 29u) { // ESC - Open In-Game Menu (or close active modal menu)
+                cancel_gesture(cpu);
+                if (world_ready(panel) || paused) {
+                    const uint32_t args[4] = { 0u, 0u, 0u, 0u };
+                    call(cpu, 0x51ab58u, 0, 4, args); // PC in-game ESC -> System/Options Menu
+                } else {
+                    const uint32_t esc_args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE -> DeskManager
+                    call(cpu, 0x52c50d, 0, 4, esc_args);
+                }
+                next_group_sample = 0;
+                sample_groups(cpu);
+                break;
+            }
+            if (k.ch == 20u && paused) { // P - Resume from Pause
+                const uint32_t pargs[4] = { 0u, 0u, 0u, 0u };
+                call(cpu, 0x51a81cu, 0, 4, pargs);
+                next_group_sample = 0;
+                sample_groups(cpu);
+                break;
+            }
+            if (!world_ready(panel)) break;
             static const uint32_t kHotkeyVa[] = {
                 0x000000u,
                 0x519fc0u, //  1: B        - Toggle Battle Gear
@@ -1096,8 +1198,21 @@ void recomp_touch_frame(Cpu *cpu) {
     }
     if (atomic_exchange(&back_pending, false)) {
         cancel_gesture(cpu);
-        const uint32_t args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE -> DeskManager
-        call(cpu, 0x52c50d, 0, 4, args);
+        uint32_t panel = top_panel(active_desk());
+        if (cutscene_skippable(cpu)) {
+            const uint32_t args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE -> skip cutscene
+            call(cpu, 0x52c50d, 0, 4, args);
+        } else if (world_paused(panel)) {
+            const uint32_t pargs[4] = { 0u, 0u, 0u, 0u };
+            call(cpu, 0x51a81cu, 0, 4, pargs);
+        } else if (world_ready(panel)) {
+            const uint32_t args[4] = { 0u, 0u, 0u, 0u };
+            call(cpu, 0x51ab58u, 0, 4, args); // Open In-Game Menu
+        } else {
+            const uint32_t args[] = { 1u, 0u, 0u, 0x844510u }; // DIK_ESCAPE -> DeskManager
+            call(cpu, 0x52c50d, 0, 4, args);
+        }
+        next_group_sample = 0;
         sample_groups(cpu);
     }
     update_text_input(cpu, tapped_edit);

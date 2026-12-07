@@ -1,5 +1,6 @@
 // Waitable Win32 objects and worker threads share the same handle lifetime.
 #include "recomp_runtime.h"
+#include "android_perfhint.h"
 #include "guest_thread.h"
 #include "win32_abi.h"
 #include "win32_sync.h"
@@ -381,6 +382,7 @@ static uint32_t cleanup_worker(Cpu *cpu, void *unused) {
 
 static void *worker_main(void *arg) {
     Win32Waitable *w = arg;
+    recomp_cpu_allow_all();
     Cpu cpu;
     bool ready = recomp_init_thread(&cpu, w->thread.stack, false) == 0;
     pthread_mutex_lock(&w->lock);

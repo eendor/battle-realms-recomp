@@ -10,6 +10,8 @@
 // All GL objects are created and used on a single host thread. Calls from
 // different guest threads can therefore share textures, fences and framebuffers.
 int gles_run(void (*task)(void *), void *arg);
+// Thread id of the most recent gles_run caller (0 before the first call).
+int gles_last_submitter_tid(void);
 int gles_initialize(void);
 void gles_shutdown(void);
 void gles_set_window(ANativeWindow *window);

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define LOGE(...) recomp_android_log(ANDROID_LOG_ERROR, "recomp", __VA_ARGS__)
 #define LOGI(...) recomp_android_log(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
@@ -55,6 +56,12 @@ static bool spin_until(_Atomic uint32_t *seq, uint32_t want) {
 static pthread_t worker;
 static int worker_started;
 static _Thread_local int on_worker;
+static _Thread_local int submitter_tid;
+static _Atomic int last_submitter_tid;
+
+int gles_last_submitter_tid(void) {
+    return atomic_load_explicit(&last_submitter_tid, memory_order_relaxed);
+}
 
 static EGLDisplay display = EGL_NO_DISPLAY;
 static EGLConfig config;
@@ -107,7 +114,10 @@ int gles_run(void (*task)(void *), void *arg) {
         task(arg);
         return 1;
     }
+    if (!submitter_tid) submitter_tid = gettid();
     pthread_mutex_lock(&submit_lock);
+    // Published by the seq_cst store below, so the task can read it.
+    atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
     if (!worker_started) {
         if (pthread_create(&worker, NULL, render_thread, NULL) != 0) {
             pthread_mutex_unlock(&submit_lock);

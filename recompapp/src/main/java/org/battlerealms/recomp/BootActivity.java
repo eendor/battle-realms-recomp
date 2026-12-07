@@ -68,8 +68,7 @@ import java.util.zip.ZipFile;
  */
 public final class BootActivity extends Activity implements SurfaceHolder.Callback {
     private static final String TAG = "recomp";
-    private static final String GUEST_EXE = "Battle_Realms_F.exe";
-    private static final String WORKBOOK = "Battle Realms.xlsx";
+    private static final String GUEST_EXE = GameFolder.EXE_NAME;
     private static final String STEAM_DLL = "steam_api.dll";
     private static final String GAME_ASSETS = "assets/game/";
     private static final String RUNTIME_ASSETS = "assets/runtime/";
@@ -77,10 +76,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static final String PREF_GAME_DIR = "game_dir";
 
     private static final int REQ_STORAGE_PERM = 1001;
-
-    private static final String[] REQUIRED_DIRS = {
-        "Interface", "Levels", "Models", "Sound", "Terrain", "Textures", "Scripts"
-    };
 
     private static volatile String sessionReport;
     private static volatile boolean filesReady;
@@ -375,7 +370,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             File candidate = resolveGameSubfolder(new File(savedPath));
             selectedGameDir = candidate;
             boolean autoPlay = !BuildConfig.ENABLE_LAUNCHER_HUB || getIntent().getBooleanExtra("auto_play", false);
-            if (autoPlay && !forceLauncher && canAccessDirectory(candidate) && validateGameDir(candidate) == null) {
+            if (autoPlay && !forceLauncher && hasGameFolderAccess(candidate) && GameFolder.validate(candidate) == null) {
                 if (extraDir != null) {
                     prefs.edit().putString(PREF_GAME_DIR, candidate.getPath()).apply();
                 }
@@ -756,9 +751,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             || (ext != null && path.startsWith(ext.getAbsolutePath()));
     }
 
-    private boolean canAccessDirectory(File dir) {
-        if (dir == null) return false;
-        return (isAppPrivatePath(dir) || hasStorageAccess()) && dir.isDirectory() && dir.canRead();
+    private boolean hasGameFolderAccess(File dir) {
+        return dir != null && (isAppPrivatePath(dir) || hasStorageAccess());
     }
 
     private void requestStorageAccess() {
@@ -806,12 +800,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             targets.add(parent);
         }
         for (File sub : subdirs) {
-            boolean hasExe = findChildIgnoreCase(sub, GUEST_EXE, false) != null;
+            boolean hasExe = GameFolder.findExecutable(sub) != null;
             labels.add((hasExe ? "🎮  " : "📁  ") + sub.getName());
             targets.add(sub);
         }
 
-        boolean validHere = validateGameDir(current) == null;
+        boolean validHere = GameFolder.validate(current) == null;
         AlertDialog.Builder builder = new AlertDialog.Builder(
                 this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(current.getPath())
@@ -839,8 +833,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void onPlayClicked() {
-        if (selectedGameDir == null || !canAccessDirectory(selectedGameDir)) return;
-        if (validateGameDir(selectedGameDir) != null) return;
+        if (!hasGameFolderAccess(selectedGameDir) || GameFolder.validate(selectedGameDir) != null) {
+            refreshLauncherUi();
+            return;
+        }
         getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE)
             .edit()
             .putString(PREF_GAME_DIR, selectedGameDir.getPath())
@@ -892,7 +888,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             return;
         }
 
-        if (!canAccessDirectory(selectedGameDir)) {
+        if (!storageOk && !isAppPrivatePath(selectedGameDir)) {
             launcherPath.setText("Folder: " + selectedGameDir.getPath());
             launcherStatus.setText("Storage permission required to read this folder. Tap \"1. Grant Storage\".");
             launcherStatus.setTextColor(0xFFFFCA66);
@@ -903,14 +899,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         selectedGameDir = resolveGameSubfolder(selectedGameDir);
         launcherPath.setText("Folder: " + selectedGameDir.getPath());
-        String error = validateGameDir(selectedGameDir);
+        String error = GameFolder.validate(selectedGameDir);
         if (error == null) {
             launcherStatus.setText("✓ Valid Battle Realms: Zen Edition folder ready (in-place, zero copy).");
             launcherStatus.setTextColor(0xFF7CE88B);
             playButton.setEnabled(true);
             playButton.setAlpha(1.0f);
         } else {
-            launcherStatus.setText("Incomplete game folder — " + error);
+            launcherStatus.setText("Cannot use game folder — " + error);
             launcherStatus.setTextColor(0xFFFF7A7A);
             playButton.setEnabled(false);
             playButton.setAlpha(0.4f);
@@ -931,7 +927,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             new File(getFilesDir(), "game")
         };
         for (File dir : candidates) {
-            if (canAccessDirectory(dir) && validateGameDir(dir) == null) {
+            if (hasGameFolderAccess(dir) && GameFolder.validate(dir) == null) {
                 return dir;
             }
         }
@@ -940,48 +936,15 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private static File resolveGameSubfolder(File dir) {
         if (dir == null || !dir.isDirectory()) return dir;
-        if (findChildIgnoreCase(dir, GUEST_EXE, false) != null) return dir;
+        if (GameFolder.findExecutable(dir) != null) return dir;
         File[] children = dir.listFiles();
         if (children == null) return dir;
         for (File child : children) {
-            if (child.isDirectory() && findChildIgnoreCase(child, GUEST_EXE, false) != null) {
+            if (child.isDirectory() && GameFolder.findExecutable(child) != null) {
                 return child;
             }
         }
         return dir;
-    }
-
-    private static File findChildIgnoreCase(File dir, String name, boolean wantDir) {
-        File direct = new File(dir, name);
-        if (wantDir ? direct.isDirectory() : direct.isFile()) return direct;
-        File[] entries = dir.listFiles();
-        if (entries == null) return null;
-        for (File f : entries) {
-            if (f.getName().equalsIgnoreCase(name) && (wantDir ? f.isDirectory() : f.isFile())) {
-                return f;
-            }
-        }
-        return null;
-    }
-
-    private static String validateGameDir(File dir) {
-        if (dir == null || !dir.isDirectory()) return "folder not found";
-        List<String> missing = new ArrayList<>();
-        if (findChildIgnoreCase(dir, GUEST_EXE, false) == null) missing.add(GUEST_EXE);
-        if (findChildIgnoreCase(dir, WORKBOOK, false) == null) missing.add(WORKBOOK);
-        for (String sub : REQUIRED_DIRS) {
-            if (findChildIgnoreCase(dir, sub, true) == null) missing.add(sub + "/");
-        }
-        if (missing.isEmpty()) {
-            String exeCheck = LocalFolderBrowser.validateFolder(dir);
-            return exeCheck;
-        }
-        StringBuilder sb = new StringBuilder("missing: ");
-        for (int i = 0; i < missing.size(); ++i) {
-            if (i > 0) sb.append(", ");
-            sb.append(missing.get(i));
-        }
-        return sb.toString();
     }
 
     @Override
@@ -1154,7 +1117,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 firstBoot = !new File(runtimeDir, "workbook.cache").isFile()
                     && !new File(installDir, "workbook.cache").isFile();
             }
-            File exeFile = findChildIgnoreCase(installDir, GUEST_EXE, false);
+            File exeFile = GameFolder.findExecutable(installDir);
             if (exeFile == null) {
                 throw new IOException("Missing " + GUEST_EXE + " in " + installDir);
             }

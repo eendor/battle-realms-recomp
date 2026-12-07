@@ -39,14 +39,24 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 ## How to use (Bring Your Own Folder)
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
-   - Your folder should contain `Battle_Realms_F.exe`, `Battle Realms.xlsx`, `Terrain`, `Models`, `Sound`, `Scripts`, `Levels`, `Textures`, `Interface`, `Effects`, and `Data`.
+   - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
 2. Install one of the `BattleRealmsRecomp-v0.9-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
-   - Your game files are read directly in-place — **zero copying, zero extra storage used**.
+   - Your game files are read directly in-place, without a second copy.
    - Writes (saves, profiles, settings, `workbook.cache`) go cleanly into app-private storage so your PC folder is never modified.
    - First boot builds the one-time `workbook.cache`; subsequent launches restore it in milliseconds.
+
+### If the folder is rejected
+
+The version label alone is not enough. The executable must match the build
+the port was compiled against: `4,523,008` bytes and CRC32 `6f1745ed`. You can
+also compare its SHA-256 against the one above. Changing `steam_api.dll` does
+not change this check. BYO uses its own runtime DLL from app-private storage;
+leave the Windows installation files alone. If your folder is still rejected,
+share the exact launcher error (including the size or checksum it reports),
+not your game files.
 
 ## What's new in v0.9-byo-folder
 

@@ -354,7 +354,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private void showShareDiagnosticsDialog() {
         StringBuilder sb = new StringBuilder();
-        String ver = "0.9-byo-folder";
+        String ver = "0.10-byo-folder";
         try {
             PackageInfo pkg = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pkg.versionName != null) ver = pkg.versionName;

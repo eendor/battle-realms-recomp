@@ -263,6 +263,7 @@ uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
 uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
 void d3d_present_destroy(D3dDevice *dev);
 void d3d_set_fps_limit(int fps);
+void d3d_set_stretch_to_fill(bool stretch);
 GLuint d3d_link_program(const char *vertex, const char *fragment);
 uint32_t d3d_rect(uint32_t address, const D3dLevel *level, D3dRect *rect);
 uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,

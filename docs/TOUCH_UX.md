@@ -26,9 +26,12 @@ simulation or copy of the command state. The original cursor compositor is
 skipped on mobile.
 
 The backbuffer uses the phone's usable aspect ratio at startup. The original
-projection and picking code read the same game mode. Presentation fits the
-game and its HUD inside the cutout and rounded-corner insets without stretching;
-touch uses the inverse of that presentation transform.
+projection and picking code read the same game mode. **Fit** (the default)
+keeps the game inside the cutout and rounded-corner insets. **Stretch to fill**
+scales the existing game image to the whole Android surface without cropping;
+this can distort the image and put game controls behind a physical cutout.
+The shortcut HUD stays inside the safe area in either mode, and touch uses
+the inverse of the displayed image's transform.
 
 See [the input bindings](RECOMP_INPUT.md) for native/guest entry points and the
 scope of verification.

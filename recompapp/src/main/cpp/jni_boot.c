@@ -18,6 +18,7 @@ void        win32_set_runtime_dir(const char *path);
 void        win32_set_module_path(const char *path);
 void        win32_set_window_active(bool active);
 void        d3d_set_fps_limit(int fps);
+void        d3d_set_stretch_to_fill(bool stretch);
 void        guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use);
 extern const size_t kRecompDispatchCount;
 
@@ -89,6 +90,12 @@ JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeSetRenderScale(JNIEnv *env, jclass clazz, jint percent) {
     (void)env; (void)clazz;
     gles_set_render_scale((int)percent);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetStretchToFill(JNIEnv *env, jclass clazz, jboolean stretch) {
+    (void)env; (void)clazz;
+    d3d_set_stretch_to_fill(stretch == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

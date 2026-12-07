@@ -10,6 +10,11 @@
 #include <time.h>
 
 static _Atomic int g_fps_limit;
+static atomic_bool g_stretch_to_fill;
+
+void d3d_set_stretch_to_fill(bool stretch) {
+    atomic_store_explicit(&g_stretch_to_fill, stretch, memory_order_relaxed);
+}
 
 void d3d_set_fps_limit(int fps) {
     if (fps < 0) fps = 0;
@@ -205,18 +210,6 @@ static void composite(D3dDevice *dev, D3dCompositor *c, const D3dSurface *surfac
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-static GlesRect fit_to_safe_area(GlesRect safe, unsigned width, unsigned height) {
-    int w = safe.right - safe.left, h = safe.bottom - safe.top;
-    int shown_w = w, shown_h = h;
-    if ((int64_t)w * height > (int64_t)h * width)
-        shown_w = (int)((int64_t)h * width / height);
-    else
-        shown_h = (int)((int64_t)w * height / width);
-    int left = safe.left + (w - shown_w) / 2;
-    int top = safe.top + (h - shown_h) / 2;
-    return (GlesRect){left, top, left + shown_w, top + shown_h};
-}
-
 uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst) {
     const D3dPresent *p = d3d_swapchain_params(chain);
     D3dSurface *surface = d3d_surface(d3d_backbuffer(chain, 0));
@@ -235,15 +228,18 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
                             (const char *)glGetString(GL_VERSION));
     }
     GlesRect safe = gles_safe_rect(width, height);
-    GlesRect to = fit_to_safe_area(safe, from.right - from.left, from.bottom - from.top);
+    // An explicit guest destination still takes precedence.
+    bool stretch = !dst && atomic_load_explicit(&g_stretch_to_fill, memory_order_relaxed);
+    GlesFrame frame = gles_frame_layout((GlesRect){from.left, from.top, from.right, from.bottom},
+                                        safe, width, height, stretch);
     if (dst) {
         D3dRect requested;
         memcpy(&requested, guest_ptr(dst), sizeof(requested));
-        to = (GlesRect){ safe.left + requested.left, safe.top + requested.top,
-                         safe.left + requested.right, safe.top + requested.bottom };
+        frame.destination = (GlesRect){ safe.left + requested.left, safe.top + requested.top,
+                                        safe.left + requested.right, safe.top + requested.bottom };
     }
+    GlesRect to = frame.destination;
     if (to.right <= to.left || to.bottom <= to.top) return D3D_INVALIDCALL;
-    GlesFrame frame = { {from.left, from.top, from.right, from.bottom}, to, safe };
     TouchGroupBar bar = recomp_touch_group_bar(safe);
     uint16_t ramp[3][256];
     bool gamma = gles_get_gamma(ramp);
@@ -284,7 +280,9 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
                             "First present: source %d,%d–%d,%d -> %d,%d–%d,%d (%dx%d surface)",
                             from.left, from.top, from.right, from.bottom, to.left, to.top,
                             to.right, to.bottom, width, height);
-    gles_set_presented_frame(frame);
+    // Cancel gestures that started in the previous mode, only once the new
+    // geometry has actually been presented.
+    if (gles_set_presented_frame(frame)) recomp_touch_cancel();
     recomp_boot_presented();
     return S_OK;
 }

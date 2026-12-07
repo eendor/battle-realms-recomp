@@ -121,6 +121,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
     private static native void nativeSetRenderScale(int percent);
+    private static native void nativeSetStretchToFill(boolean stretch);
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
     private static native void nativeSetMapRotation(boolean enabled);
@@ -212,12 +213,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         super.onCreate(state);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams layout = getWindow().getAttributes();
-            layout.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(layout);
-        }
+        applyDisplayMode();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
         }
@@ -238,6 +234,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
                 @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
                 @Override public void onMapRotationChanged(boolean enabled) { nativeSetMapRotation(enabled); }
+                @Override public void onDisplaySettings() { showDisplaySettings(); }
             });
         }
         addLoadingScreen(root);
@@ -305,6 +302,25 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetRenderScale(100);
         nativeSetGlesBar(false);
         nativeSetMapRotation(ShortcutHudOverlay.loadMapRotationEnabled(this));
+    }
+
+    private void applyDisplayMode() {
+        boolean stretch = DisplaySettingsActivity.stretchEnabled(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams layout = getWindow().getAttributes();
+            int cutoutMode = stretch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            if (layout.layoutInDisplayCutoutMode != cutoutMode) {
+                layout.layoutInDisplayCutoutMode = cutoutMode;
+                getWindow().setAttributes(layout);
+            }
+        }
+        nativeSetStretchToFill(stretch);
+    }
+
+    private void showDisplaySettings() {
+        DisplaySettingsActivity.showModePicker(this, this::applyDisplayMode);
     }
 
     private void openLocalFolderPicker() {
@@ -818,6 +834,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             : "Preparing game files…\nFirst launch may take a moment");
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
+        Button displayButton = makeStyledButton(getString(R.string.recomp_display_settings),
+                0xFF2A2A34, 0xFFFFFFFF);
+        displayButton.setOnClickListener(v -> showDisplaySettings());
+        LinearLayout.LayoutParams displayLp = new LinearLayout.LayoutParams(-2, -2);
+        displayLp.topMargin = dp(12);
+        content.addView(displayButton, displayLp);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -1709,6 +1731,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        applyDisplayMode();
         resumed = true;
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
         if (wifi != null) {

@@ -155,10 +155,12 @@ GlesRect gles_safe_rect(int width, int height) {
     return r;
 }
 
-void gles_set_presented_frame(GlesFrame frame) {
+bool gles_set_presented_frame(GlesFrame frame) {
     pthread_mutex_lock(&layout_lock);
+    bool mode_changed = frame.stretched != presented_frame.stretched;
     presented_frame = frame;
     pthread_mutex_unlock(&layout_lock);
+    return mode_changed;
 }
 
 GlesFrame gles_presented_frame(void) {

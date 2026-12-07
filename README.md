@@ -48,6 +48,16 @@ edition you installed.
 > automatically so your phone never wastes double storage. Later launches
 > restore those caches and boot straight into *Battle Realms*.
 
+## Display mode
+
+**Fit** is the default. To remove the port's display padding
+([#14](https://github.com/eendor/battle-realms-recomp/issues/14)), choose
+**Stretch to fill** from **Display settings** on the loading screen or from
+**⚙ HUD → Display mode** in Launcher+HUD. On supported Android launchers
+(7.1+), you can also long-press the app icon and open **Display settings**.
+Stretch fills the window without cropping, but it can distort the image.
+A physical notch or rounded corners may still cover the edges.
+
 ## What's new in v0.9-recomp
 
 - **Fixed Game Speed, Settings sliders & scrollable menus ([#8](https://github.com/eendor/battle-realms-recomp/issues/8)):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping, so Game Speed, Scroll Speed, audio sliders, Settings scrollbars/scroll arrows, and Skirmish list scrollbars all respond smoothly to taps and drags.

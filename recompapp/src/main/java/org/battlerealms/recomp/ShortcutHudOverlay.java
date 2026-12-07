@@ -35,6 +35,7 @@ final class ShortcutHudOverlay {
         void onHotkey(int hotkeyId);
         void onOrderModsChanged(int mods);
         void onMapRotationChanged(boolean enabled);
+        void onDisplaySettings();
     }
 
     static final int MOD_SHIFT = 0x03; // Run / Walk override
@@ -587,6 +588,7 @@ final class ShortcutHudOverlay {
             "Button Size: " + sizeNames[sizeIdx],
             "Opacity: " + opNames[opacityIdx],
             "Two-Finger Map Rotation: " + (mapRotationEnabled ? "ON" : "OFF"),
+            "Display mode",
             "Reset HUD to Defaults"
         };
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -629,6 +631,9 @@ final class ShortcutHudOverlay {
                         showCustomizeDialog();
                         break;
                     case 5:
+                        actions.onDisplaySettings();
+                        break;
+                    case 6:
                         resetDefaults();
                         rebuildUi();
                         break;

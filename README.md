@@ -47,12 +47,12 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 ## What's new in v0.9-byo-folder
 
 - **Clean vs Launcher+HUD Editions:** Choose between the Clean APK (boots straight into the game once your folder is configured) and the Launcher+HUD APK (Launcher Hub + customizable shortcut HUD).
-- **Fixed One-Time Boot Cache Rebuild (#9):** Rebuilt against the updated guest runtime archive so `workbook.cache` and `scriptcmd.cache` persist cleanly across launches instead of rebuilding every time.
-- **Fixed Game Speed, Settings sliders & scrollable menus (#8):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping so sliders, Settings scrollbars/scroll arrows, and Skirmish lists respond cleanly to taps and drags.
-- **Fixed Pause & Resume from HUD (#11):** HUD stays visible while paused via `P` (`▶ RESM`) and tapping `P` or Android Back resumes gameplay cleanly.
-- **Added In-Game `ESC` Menu button to HUD (#12):** Opens the in-game System/Options Menu during gameplay (`fn_0051ab58`) and closes active menus/dialogs.
-- **Map Rotation Toggle (#10) & Floating 1-Column HUD Header Fix:** Toggle two-finger map rotation in HUD settings (`⚙`), and fixed `◀`/`⚙` header clipping in 1-column Floating mode.
-- **Native 100% Render Scale & Clean Diagnostics (#4, #7):** Removed stale `75%` render-scale preset from BYO diagnostics and launcher UI.
+- **Fixed One-Time Boot Cache Rebuild ([#9](https://github.com/eendor/battle-realms-recomp/issues/9)):** Rebuilt against the updated guest runtime archive so `workbook.cache` and `scriptcmd.cache` persist cleanly across launches instead of rebuilding every time.
+- **Fixed Game Speed, Settings sliders & scrollable menus ([#8](https://github.com/eendor/battle-realms-recomp/issues/8)):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping so sliders, Settings scrollbars/scroll arrows, and Skirmish lists respond cleanly to taps and drags.
+- **Fixed Pause & Resume from HUD ([#11](https://github.com/eendor/battle-realms-recomp/issues/11)):** HUD stays visible while paused via `P` (`▶ RESM`) and tapping `P` or Android Back resumes gameplay cleanly.
+- **Added In-Game `ESC` Menu button to HUD ([#12](https://github.com/eendor/battle-realms-recomp/issues/12)):** Opens the in-game System/Options Menu during gameplay (`fn_0051ab58`) and closes active menus/dialogs.
+- **Map Rotation Toggle ([#10](https://github.com/eendor/battle-realms-recomp/issues/10)) & Floating 1-Column HUD Header Fix:** Toggle two-finger map rotation in HUD settings (`⚙`), and fixed `◀`/`⚙` header clipping in 1-column Floating mode.
+- **Native 100% Render Scale & Clean Diagnostics ([#4](https://github.com/eendor/battle-realms-recomp/issues/4), [#7](https://github.com/eendor/battle-realms-recomp/issues/7)):** Removed stale `75%` render-scale preset from BYO diagnostics and launcher UI.
 
 ## Building from source
 

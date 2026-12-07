@@ -46,10 +46,10 @@ edition you installed.
 
 ## What's new in v0.9-recomp
 
-- **Fixed Game Speed, Settings sliders & scrollable menus (#8):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping, so Game Speed, Scroll Speed, audio sliders, Settings scrollbars/scroll arrows, and Skirmish list scrollbars all respond smoothly to taps and drags.
-- **Fixed Pause & Resume from HUD (#11):** The HUD stays visible while paused via `P` (switching to `▶ RESM`) and tapping `P` or pressing Android Back now cleanly unpauses the match.
-- **Added In-Game `ESC` Menu button to HUD (#12):** New `ESC` button on the customizable HUD (and Android Back during a match) invokes the in-game System/Options Menu (`fn_0051ab58`), and closes open menus or skips cutscenes when a menu/cutscene is active.
-- **Map Rotation Toggle (#10):** Added a toggle in the HUD settings dialog (`⚙`) to enable or disable two-finger map rotation when zooming.
+- **Fixed Game Speed, Settings sliders & scrollable menus ([#8](https://github.com/eendor/battle-realms-recomp/issues/8)):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping, so Game Speed, Scroll Speed, audio sliders, Settings scrollbars/scroll arrows, and Skirmish list scrollbars all respond smoothly to taps and drags.
+- **Fixed Pause & Resume from HUD ([#11](https://github.com/eendor/battle-realms-recomp/issues/11)):** The HUD stays visible while paused via `P` (switching to `▶ RESM`) and tapping `P` or pressing Android Back now cleanly unpauses the match.
+- **Added In-Game `ESC` Menu button to HUD ([#12](https://github.com/eendor/battle-realms-recomp/issues/12)):** New `ESC` button on the customizable HUD (and Android Back during a match) invokes the in-game System/Options Menu (`fn_0051ab58`), and closes open menus or skips cutscenes when a menu/cutscene is active.
+- **Map Rotation Toggle ([#10](https://github.com/eendor/battle-realms-recomp/issues/10)):** Added a toggle in the HUD settings dialog (`⚙`) to enable or disable two-finger map rotation when zooming.
 - **Fixed Floating 1-Column HUD Header Layout:** Prevented `◀` and `⚙` from clipping off the sides in 1-column Floating mode by placing the `✥` drag bar cleanly underneath and tightening max scroll height clear of the bottom-left game HUD.
 
 ## Startup and boot caches

@@ -21,6 +21,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
@@ -115,6 +116,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                                                     float density);
     private static native void nativeTouch(int action, int count, float x, float y,
                                            float x2, float y2, long timeMs);
+    private static native void nativeMouse(float x, float y, int buttons, float wheel, long timeMs);
+    private static native void nativeMouseLeave();
+    private static native void nativeHardwareKey(int dik, boolean down, long timeMs);
+    private static native void nativeResetHardwareInput();
     private static native void nativeBack();
     private static native void nativeKey(int kind, int ch);
     private static native int nativeTextInputSerial();
@@ -148,8 +153,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private Button retryButton;
     private Button secondaryButton;
     private ScrollView status;
+    private SurfaceView gameSurface;
     private TextInputSink textInputSink;
     private int lastTextSerial;
+    private int gameMouseButtons;
+    private boolean touchingSurface;
     private boolean surfaceReady;
     private boolean resumed;
     private boolean bundledApk;
@@ -220,9 +228,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Color.BLACK);
-        SurfaceView surface = new SurfaceView(this);
+        SurfaceView surface = gameSurface = new SurfaceView(this);
         surface.getHolder().addCallback(this);
         surface.setOnTouchListener(this::onSurfaceTouch);
+        surface.setOnHoverListener((v, e) -> onSurfaceMouse(e, e.getX(), e.getY()));
+        surface.setOnGenericMotionListener((v, e) -> onSurfaceMouse(e, e.getX(), e.getY()));
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
@@ -622,10 +632,81 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (lastTextSerial != 0 && forwardKeyEvent(event)) {
-            return true;
+        if (gameInputReady()) {
+            int action = event.getAction();
+            boolean editing = nativeTextInputSerial() != 0;
+            boolean hardware = event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+                && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0;
+            int dik = hardware ? HardwareKeys.directInputCode(event.getKeyCode()) : 0;
+            // Always let a held game key go, even if a text box opened since its press.
+            if (dik != 0 && action == KeyEvent.ACTION_UP)
+                nativeHardwareKey(dik, false, event.getEventTime());
+            if (editing && forwardKeyEvent(event)) return true;
+            if (dik != 0 && (action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)) {
+                if (action == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0)
+                    nativeHardwareKey(dik, true, event.getEventTime());
+                return true;
+            }
         }
         return super.dispatchKeyEvent(event);
+    }
+
+    private boolean gameInputReady() {
+        return resumed && surfaceReady && readyToBoot && !updateActive
+            && sessionReport == null && hasWindowFocus() && nativeHasGuestFrame();
+    }
+
+    private static boolean isMouse(MotionEvent event) {
+        return event.isFromSource(InputDevice.SOURCE_MOUSE)
+            || event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        // Button release and drag motion belong to the surface if that is where
+        // the press started, even when the pointer is now over the Android HUD.
+        if (gameMouseButtons != 0 && gameSurface != null && isMouse(event)) {
+            int[] location = new int[2];
+            gameSurface.getLocationOnScreen(location);
+            if (onSurfaceMouse(event, event.getRawX() - location[0], event.getRawY() - location[1]))
+                return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private boolean onSurfaceMouse(MotionEvent event, float x, float y) {
+        if (!isMouse(event) || !gameInputReady()) return false;
+        if (touchingSurface) return true;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_HOVER_EXIT) {
+            if (action == MotionEvent.ACTION_CANCEL || gameMouseButtons == 0) {
+                gameMouseButtons = 0;
+                nativeMouseLeave();
+            }
+            return true;
+        }
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_UP
+                && action != MotionEvent.ACTION_MOVE && action != MotionEvent.ACTION_HOVER_ENTER
+                && action != MotionEvent.ACTION_HOVER_MOVE && action != MotionEvent.ACTION_SCROLL
+                && action != MotionEvent.ACTION_BUTTON_PRESS && action != MotionEvent.ACTION_BUTTON_RELEASE)
+            return false;
+
+        final int supported = MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY
+            | MotionEvent.BUTTON_TERTIARY;
+        int buttons = event.getButtonState() & supported;
+        if (action == MotionEvent.ACTION_BUTTON_PRESS) buttons |= event.getActionButton() & supported;
+        if (action == MotionEvent.ACTION_BUTTON_RELEASE) buttons &= ~event.getActionButton();
+        gameMouseButtons = buttons;
+        float wheel = action == MotionEvent.ACTION_SCROLL
+            ? event.getAxisValue(MotionEvent.AXIS_VSCROLL) : 0;
+        nativeMouse(x, y, buttons, wheel, event.getEventTime());
+        return true;
+    }
+
+    private void resetHardwareInput() {
+        gameMouseButtons = 0;
+        touchingSurface = false;
+        nativeResetHardwareInput();
     }
 
     private void syncSoftKeyboard() {
@@ -1749,6 +1830,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onPause() {
         resumed = false;
+        resetHardwareInput();
         hideSoftKeyboard();
         lastTextSerial = 0;
         if (lanLock != null) {
@@ -1764,6 +1846,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (focused) hideSystemBars();
+        else resetHardwareInput();
     }
 
     private void hideSystemBars() {
@@ -1811,14 +1894,24 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
+        resetHardwareInput();
         nativeSetActive(false);
         nativeSetSurface(null);
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {
+        if (isMouse(event)) return onSurfaceMouse(event, event.getX(), event.getY());
         if (!resumed || !surfaceReady || !readyToBoot || updateActive) return false;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            touchingSurface = true;
+            gameMouseButtons = 0;
+            nativeMouseLeave();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            touchingSurface = false;
+        }
         int count = event.getPointerCount();
-        nativeTouch(event.getActionMasked(), count, event.getX(), event.getY(),
+        nativeTouch(action, count, event.getX(), event.getY(),
                 count > 1 ? event.getX(1) : 0, count > 1 ? event.getY(1) : 0,
                 event.getEventTime());
         return true;

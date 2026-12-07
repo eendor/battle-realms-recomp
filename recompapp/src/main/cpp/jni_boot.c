@@ -8,6 +8,7 @@
 #include "recomp_profile.h"
 #include "game_touch.h"
 #include "gles_platform.h"
+#include "hardware_input.h"
 #include <android/native_window_jni.h>
 
 int         recomp_boot(const char *exe_path);
@@ -66,6 +67,32 @@ Java_org_battlerealms_recomp_BootActivity_nativeKey(
         JNIEnv *env, jclass clazz, jint kind, jint ch) {
     (void)env; (void)clazz;
     recomp_touch_key(kind, (uint32_t)ch);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeHardwareKey(
+        JNIEnv *env, jclass clazz, jint dik, jboolean down, jlong time_ms) {
+    (void)env; (void)clazz;
+    recomp_hardware_key((unsigned)dik, down == JNI_TRUE, (uint32_t)time_ms);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    recomp_hardware_reset();
+}
+
+// Mouse input is not wired to the guest yet; these accept and drop events so
+// the Android side can call them safely.
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeMouse(
+        JNIEnv *env, jclass clazz, jfloat x, jfloat y, jint buttons, jfloat wheel, jlong time_ms) {
+    (void)env; (void)clazz; (void)x; (void)y; (void)buttons; (void)wheel; (void)time_ms;
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeMouseLeave(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
 }
 
 JNIEXPORT jint JNICALL

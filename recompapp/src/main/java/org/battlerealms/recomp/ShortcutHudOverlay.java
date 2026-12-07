@@ -151,6 +151,14 @@ final class ShortcutHudOverlay {
     private final Map<String, TextView> subTextViews = new HashMap<>();
 
     private final Set<String> enabledIds = new HashSet<>();
+
+    // Enabled commands are shown in pages so related groups stay together.
+    // Swipe horizontally on the panel, or tap the page label, to move on.
+    private static final int PAGE_SIZE = 8;
+    private int page;
+    private int pageCount = 1;
+    private float swipeStartX;
+    private float swipeStartY;
     private boolean floatingMode;
     private int columns = 1;
     private int sizeIdx = 1;
@@ -210,6 +218,7 @@ final class ShortcutHudOverlay {
             applyVisibility();
         });
 
+        panel.setOnTouchListener(this::onPanelSwipe);
         root.addView(panel, new FrameLayout.LayoutParams(-2, -2));
         root.addView(collapseTab, new FrameLayout.LayoutParams(dp(24), dp(48)));
 
@@ -308,6 +317,20 @@ final class ShortcutHudOverlay {
         topHdr.addView(makeHeaderButton("⚙", v -> showCustomizeDialog()), makeHeaderLp(hdrBtnSize, 0));
         headerRow.addView(topHdr, new LinearLayout.LayoutParams(-2, -2));
 
+        List<ShortcutDef> enabled = new ArrayList<>();
+        for (ShortcutDef def : ALL_SHORTCUTS) {
+            if (enabledIds.contains(def.id)) enabled.add(def);
+        }
+        pageCount = Math.max(1, (enabled.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        page = Math.max(0, Math.min(pageCount - 1, page));
+        if (pageCount > 1) {
+            TextView pageLabel = makeHeaderButton((page + 1) + "/" + pageCount, v -> {
+                page = (page + 1) % pageCount;
+                rebuildUi();
+            });
+            headerRow.addView(pageLabel, new LinearLayout.LayoutParams(-2, dp(16)));
+        }
+
         if (floatingMode && colCount == 1) {
             TextView dragHandle = makeHeaderButton("✥", null);
             attachDragListener(dragHandle);
@@ -328,8 +351,9 @@ final class ShortcutHudOverlay {
         int btnH = dp(sizeIdx == 0 ? 32 : (sizeIdx == 2 ? 44 : 38));
         int gap = dp(3);
 
-        for (ShortcutDef def : ALL_SHORTCUTS) {
-            if (!enabledIds.contains(def.id)) continue;
+        int from = page * PAGE_SIZE;
+        int to = Math.min(enabled.size(), from + PAGE_SIZE);
+        for (ShortcutDef def : enabled.subList(from, to)) {
             View btn = createShortcutButton(def, btnW, btnH);
             GridLayout.LayoutParams glp = new GridLayout.LayoutParams();
             glp.width = btnW;
@@ -343,6 +367,31 @@ final class ShortcutHudOverlay {
         if (lastHudState != Integer.MIN_VALUE) {
             refreshButtonStyles(lastHudState);
         }
+    }
+
+    private boolean onPanelSwipe(View v, MotionEvent e) {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                swipeStartX = e.getX();
+                swipeStartY = e.getY();
+                break;
+            case MotionEvent.ACTION_UP: {
+                float dx = e.getX() - swipeStartX;
+                float dy = e.getY() - swipeStartY;
+                if (Math.abs(dx) > dp(48) && Math.abs(dx) > 2 * Math.abs(dy)) {
+                    int next = Math.max(0, Math.min(pageCount - 1, page + (dx < 0 ? 1 : -1)));
+                    if (next != page) {
+                        page = next;
+                        rebuildUi();
+                    }
+                }
+                break;
+            }
+            default:
+                break;
+        }
+        // Return false so button taps still reach their children.
+        return false;
     }
 
     private LinearLayout.LayoutParams makeHeaderLp(int size, int rightMargin) {

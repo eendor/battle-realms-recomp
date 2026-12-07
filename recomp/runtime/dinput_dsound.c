@@ -7,6 +7,7 @@
 // succeed but must never invent input.
 #include "recomp_runtime.h"
 #include "win32_abi.h"
+#include "hardware_input.h"
 
 #include <string.h>
 
@@ -51,17 +52,37 @@ static void Dev_GetCapabilities(Cpu *cpu) {
     ok(cpu, 2);
 }
 
-// (this, cbData, lpvData): an idle device is all zeroes.
+// (this, cbData, lpvData): a 256-byte keyboard report is the live DIK state
+// that the Android key layer maintains. The mouse stays idle.
 static void Dev_GetDeviceState(Cpu *cpu) {
     uint32_t size = ARG32(1), data = ARG32(2);
-    if (data && size) memset(recomp_ptr(data), 0, size);
+    if (data && size) {
+        memset(recomp_ptr(data), 0, size);
+        if (device_kind(cpu) == DEVICE_KEYBOARD && size >= 256)
+            recomp_hardware_keyboard_state((uint8_t *)recomp_ptr(data));
+    }
     ok(cpu, 3);
 }
 
-// (this, cbObjectData, rgdod, pdwInOut, dwFlags): no buffered events.
+// (this, cbObjectData, rgdod, pdwInOut, dwFlags). Each DIDEVICEOBJECTDATA is
+// {dwOfs, dwData, dwTimeStamp, dwSequence}; dwOfs is the DIK code.
+#define DIGDD_PEEK 0x00000001u
 static void Dev_GetDeviceData(Cpu *cpu) {
-    uint32_t count = ARG32(3);
-    if (count) recomp_write32(count, 0);
+    uint32_t stride = ARG32(1), out = ARG32(2), count_ptr = ARG32(3), flags = ARG32(4);
+    uint32_t wanted = count_ptr ? recomp_read32(count_ptr) : 0;
+    uint32_t delivered = 0;
+    if (device_kind(cpu) == DEVICE_KEYBOARD && out && wanted && stride == 16) {
+        RecompInputEvent events[64];
+        if (wanted > 64) wanted = 64;
+        delivered = recomp_hardware_read(RECOMP_INPUT_KEYBOARD, wanted,
+                                         (flags & DIGDD_PEEK) != 0, events);
+        for (uint32_t i = 0; i < delivered; ++i) {
+            uint32_t record[4] = { events[i].offset, events[i].value,
+                                   events[i].time_ms, events[i].sequence };
+            memcpy(recomp_ptr(out + i * 16), record, sizeof(record));
+        }
+    }
+    if (count_ptr) recomp_write32(count_ptr, delivered);
     ok(cpu, 5);
 }
 

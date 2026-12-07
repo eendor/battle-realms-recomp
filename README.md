@@ -9,7 +9,10 @@
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-If this project is useful to you, you can support its development on [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
+> [!IMPORTANT]
+> **Starting around December 21, 2026, this project will no longer be actively maintained.**
+> It's built with paid development and AI tool subscriptions. If you'd like work to continue,
+> please support it on [Ko-fi](https://ko-fi.com/X0E22BZ8QV). Donations keep those subscriptions running.
 
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest

@@ -7,6 +7,10 @@
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
 [![Status](https://img.shields.io/badge/status-work%20in%20progress-orange?style=flat-square)](#whats-new-in-v09-recomp)
 
+[![Support on Ko-fi](https://img.shields.io/badge/Support%20on-Ko--fi-FF5E5B?style=flat-square&logo=kofi&logoColor=white)](https://ko-fi.com/rodnee)
+
+If this project is useful to you, you can support its development on [Ko-fi](https://ko-fi.com/rodnee).
+
 Work in progress. This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
 DLLs from x86 to C, then builds them for ARM64 Android. It runs the original

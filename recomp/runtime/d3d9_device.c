@@ -18,11 +18,15 @@ typedef struct {
 
 static ComClass block_class;
 
-void d3d_release(Cpu *cpu) {
+uint32_t d3d_release_object(uint32_t object) {
     pthread_mutex_lock(&d3d_lock);
-    uint32_t count = com_release(ARG32(0));
+    uint32_t count = com_release(object);
     pthread_mutex_unlock(&d3d_lock);
-    return_stdcall(cpu, count, 1);
+    return count;
+}
+
+void d3d_release(Cpu *cpu) {
+    return_stdcall(cpu, d3d_release_object(ARG32(0)), 1);
 }
 
 uint32_t d3d_write_ref(uint32_t out, uint32_t object) {

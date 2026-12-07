@@ -1,6 +1,13 @@
 #include "game_native.h"
 #include "win32_abi.h"
 
+#ifdef __ANDROID__
+#include <android/log.h>
+#include "recomp_profile.h"
+#endif
+
+uint32_t d3d_release_object(uint32_t object);
+
 // std::_Fnv1a_append_bytes(unsigned value, const unsigned char *first,
 //                          size_t count) at 0x60693A, cdecl. It hashes every
 // string key of the workbook loader's unordered_maps; profiling put the
@@ -24,4 +31,48 @@ bool recomp_native_fnv1a(Cpu *cpu) {
     cpu->flags_aux = 0;
     return_cdecl(cpu, hash);
     return true;
+}
+
+static void release_slot(uint32_t addr) {
+    uint32_t object = recomp_read32(addr);
+    if (object) {
+        recomp_write32(addr, 0);
+        d3d_release_object(object);
+    }
+}
+
+void recomp_texture_upload_failed(Cpu *cpu, const char *operation, bool have_surfaces) {
+    // In sub_6814AE, EDI points to the reference to the texture record.
+    uint32_t texture = recomp_read32(cpu->edi);
+#ifdef __ANDROID__
+    recomp_android_log(ANDROID_LOG_WARN, "recomp", "Texture upload %ux%u: %s failed (%#010x)",
+                       recomp_read32(texture + 0x38), recomp_read32(texture + 0x3c),
+                       operation, cpu->eax);
+#else
+    (void)operation;
+#endif
+    // These locals aren't initialized until after UnlockRect. Release any
+    // surface views before the two textures they refer to.
+    if (have_surfaces) {
+        release_slot(cpu->ebp - 4u);
+        release_slot(cpu->ebp - 8u);
+    }
+    release_slot(texture + 0x74u);
+    release_slot(texture + 0x70u);
+    // Drop the borrowed pixel buffer just as the successful guest path does.
+    recomp_write32(texture + 0x78u, 0);
+}
+
+void recomp_discard_unpublished_texture(Cpu *cpu) {
+    // The file loader already destroys its failed record. The callback
+    // loader at 0x68116B misses that cleanup; mirror the file loader here.
+    uint32_t slot = cpu->ebp - 4u;
+    uint32_t texture = recomp_read32(slot);
+    Cpu saved = *cpu;
+    cpu->ecx = texture;
+    recomp_call_guest(cpu, 0x681124u, 0, NULL);  // texture record destructor
+    const uint32_t args[] = {texture, 0x88u};
+    recomp_call_guest(cpu, 0x72fe24u, 2, args);  // sized operator delete
+    *cpu = saved;
+    recomp_write32(slot, 0);
 }

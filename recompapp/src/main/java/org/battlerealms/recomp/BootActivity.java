@@ -163,6 +163,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean touchingSurface;
     private boolean surfaceReady;
     private boolean resumed;
+    private boolean exitAfterDestroy;
     private boolean bundledApk;
     private boolean launcherHudEnabled;
     private boolean readyToBoot;
@@ -181,8 +182,17 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             String report = sessionReport;
             if (report != null) {
                 if (report.contains("detail: ExitProcess(0)")) {
-                    finishAndRemoveTask();
-                    System.exit(0);
+                    // Quit from the game menu. Kill the process only once the
+                    // activity is destroyed: exiting while it is still in the
+                    // task makes Android restart the game.
+                    if (!exitAfterDestroy) {
+                        exitAfterDestroy = true;
+                        finishAndRemoveTask();
+                        // Backup in case onDestroy never arrives. The task is
+                        // already removed, so Android has nothing to restart.
+                        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                            () -> android.os.Process.killProcess(android.os.Process.myPid()), 3000);
+                    }
                     return;
                 }
                 if (hudOverlay != null) hudOverlay.updateState(0);
@@ -683,6 +693,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             getSystemService(InputManager.class).unregisterInputDeviceListener(mouseListener);
         mouseListener = null;
         super.onDestroy();
+        // The guest has already returned from ExitProcess and cannot run again
+        // in this process.
+        if (exitAfterDestroy) android.os.Process.killProcess(android.os.Process.myPid());
     }
 
     private boolean gameInputReady() {

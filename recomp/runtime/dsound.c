@@ -242,6 +242,24 @@ static void audio_callback(SLAndroidSimpleBufferQueueItf queue, void *arg) {
     pthread_mutex_unlock(&audio_lock);
 }
 
+// Pausing stops the OpenSL player so nothing is heard while the app is in the
+// background. The guest keeps its own buffers; mixing resumes on return.
+static SLPlayItf player_play;
+static bool sound_paused;
+
+static void apply_play_state_locked(void) {
+    if (player_play)
+        (*player_play)->SetPlayState(player_play,
+                                     sound_paused ? SL_PLAYSTATE_PAUSED : SL_PLAYSTATE_PLAYING);
+}
+
+void win32_set_sound_paused(bool paused) {
+    pthread_mutex_lock(&audio_lock);
+    sound_paused = paused;
+    apply_play_state_locked();
+    pthread_mutex_unlock(&audio_lock);
+}
+
 static void destroy_output(SLObjectItf old_player, SLObjectItf old_mix, SLObjectItf old_engine) {
     if (old_player) (*old_player)->Destroy(old_player);
     if (old_mix) (*old_mix)->Destroy(old_mix);
@@ -288,6 +306,8 @@ static bool start_output(void) {
     output_mix = m;
     player = p;
     audio_queue = queue;
+    player_play = play;
+    apply_play_state_locked();
     next_output = 0;
     reported_samples = false;
     pthread_mutex_unlock(&audio_lock);
@@ -304,6 +324,7 @@ void win32_shutdown_sound(void) {
     pthread_mutex_lock(&audio_lock);
     SLObjectItf p = player, m = output_mix, e = engine;
     audio_queue = NULL;
+    player_play = NULL;
     player = output_mix = engine = NULL;
     pthread_mutex_unlock(&audio_lock);
     destroy_output(p, m, e);

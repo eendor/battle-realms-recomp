@@ -7,8 +7,11 @@
 #include "win32_abi.h"
 #include "gles_platform.h"
 
+#include <android/log.h>
 #include <fcntl.h>
 #include <errno.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,6 +21,8 @@
 #include <unistd.h>
 
 uint32_t guest_alloc_zeroed(uint32_t size);
+const char *win32_get_install_dir(void);
+const char *win32_get_runtime_dir(void);
 
 // ---------------------------------------------------------------------------
 // GDI32
@@ -57,10 +62,11 @@ WIN32_IMPORT(winmm, timeEndPeriod)   { return_stdcall(cpu, 0, 1); }
 // ---------------------------------------------------------------------------
 // ADVAPI32 registry
 // ---------------------------------------------------------------------------
-// An in-memory registry. The shipped game keeps its settings in its own
-// files, and reads the registry only for optional values with defaults, so
-// keys start absent. Values the game writes are kept for the session and read
-// back consistently. Persisting them is a later step.
+// An in-memory registry, saved to registry.txt in the runtime's private
+// directory whenever the game changes it and restored at the next launch.
+// The game keeps its options there: GameSpeed, Difficulty, GlobalLOD,
+// ScrollSpeed, Maturity, the volumes and mute switches, and others.
+// Without the file, every launch started from the defaults.
 #define MAX_REG_VALUES 256
 #define HKEY_BASE      0x00070000u
 
@@ -116,8 +122,135 @@ static RegValue *reg_find(const char *key, const char *name) {
     return NULL;
 }
 
+// registry.txt: a "BRREG 1" header, then one line per key and per value:
+//   K<TAB>key path
+//   V<TAB>key path<TAB>value name<TAB>type<TAB>data as hex
+static pthread_once_t g_reg_loaded = PTHREAD_ONCE_INIT;
+static pthread_mutex_t g_reg_save_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static bool reg_file(char *out, size_t size, const char *suffix) {
+    const char *dir = win32_get_runtime_dir();
+    if (!dir || !dir[0]) dir = win32_get_install_dir();
+    if (!dir || !dir[0]) return false;
+    int n = snprintf(out, size, "%s/registry.txt%s", dir, suffix);
+    return n > 0 && (size_t)n < size;
+}
+
+static bool reg_storable(const char *text) {
+    return !strpbrk(text, "\t\r\n");
+}
+
+// Values kept for the session only. Engine start-up (fn_004c1246) copies
+// LastProfileName into two heap strings before the workbook loads, so
+// restoring it changes the heap that workbook.cache was captured on and turns
+// the next launch into a minute-long workbook rebuild. Without it, start-up
+// takes the same path as it always has, and the options are all numbers.
+static bool reg_session_only(const char *name) {
+    return strcasecmp(name, "LastProfileName") == 0;
+}
+
+static int hex_digit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static void reg_load(void) {
+    char path[512];
+    if (!reg_file(path, sizeof(path), "")) return;
+    FILE *f = fopen(path, "re");
+    if (!f) return;
+    char line[2048];
+    unsigned values = 0;
+    if (!fgets(line, sizeof(line), f) || strncmp(line, "BRREG 1", 7) != 0) {
+        fclose(f);
+        return;
+    }
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        char *field[5];
+        int n = 0;
+        for (char *p = line; p && n < 5;) {
+            field[n++] = p;
+            p = strchr(p, '\t');
+            if (p) *p++ = 0;
+        }
+        if (n == 2 && strcmp(field[0], "K") == 0) {
+            if (strlen(field[1]) < sizeof(g_reg_keys[0])) reg_key_handle(field[1]);
+            continue;
+        }
+        if (n != 5 || strcmp(field[0], "V") != 0 || reg_session_only(field[2])) continue;
+        size_t hex_len = strlen(field[4]);
+        if (hex_len % 2 || hex_len / 2 > sizeof(g_reg[0].data) ||
+            strlen(field[1]) >= sizeof(g_reg[0].key) ||
+            strlen(field[2]) >= sizeof(g_reg[0].name)) continue;
+        uint8_t data[sizeof(g_reg[0].data)];
+        bool ok = true;
+        for (size_t i = 0; i < hex_len / 2 && ok; ++i) {
+            int hi = hex_digit(field[4][2 * i]), lo = hex_digit(field[4][2 * i + 1]);
+            ok = hi >= 0 && lo >= 0;
+            data[i] = (uint8_t)(hi << 4 | lo);
+        }
+        if (!ok) continue;
+        RegValue *value = reg_find(field[1], field[2]);
+        if (!value) {
+            if (g_reg_count >= MAX_REG_VALUES) continue;
+            value = &g_reg[g_reg_count++];
+            snprintf(value->key, sizeof(value->key), "%s", field[1]);
+            snprintf(value->name, sizeof(value->name), "%s", field[2]);
+        }
+        reg_key_handle(field[1]);
+        value->type = (uint32_t)strtoul(field[3], NULL, 10);
+        value->size = (uint32_t)(hex_len / 2);
+        memcpy(value->data, data, value->size);
+        ++values;
+    }
+    fclose(f);
+    __android_log_print(ANDROID_LOG_INFO, "recomp", "Registry: restored %u keys and %u values from %s",
+                        g_reg_key_count, values, path);
+}
+
+static void reg_ensure_loaded(void) {
+    pthread_once(&g_reg_loaded, reg_load);
+}
+
+// Writes a temporary file and renames it over the old one, so a crash or a
+// swipe-away mid-write leaves the previous settings intact.
+static void reg_save(void) {
+    char path[512], temp[520];
+    if (!reg_file(path, sizeof(path), "") || !reg_file(temp, sizeof(temp), ".tmp")) return;
+    pthread_mutex_lock(&g_reg_save_lock);
+    FILE *f = fopen(temp, "we");
+    bool ok = f != NULL;
+    if (f) {
+        fputs("BRREG 1\n", f);
+        for (uint32_t i = 0; i < g_reg_key_count; ++i)
+            if (reg_storable(g_reg_keys[i])) fprintf(f, "K\t%s\n", g_reg_keys[i]);
+        for (uint32_t i = 0; i < g_reg_count; ++i) {
+            const RegValue *value = &g_reg[i];
+            if (!reg_storable(value->key) || !reg_storable(value->name) ||
+                reg_session_only(value->name)) continue;
+            fprintf(f, "V\t%s\t%s\t%u\t", value->key, value->name, value->type);
+            for (uint32_t b = 0; b < value->size; ++b) fprintf(f, "%02x", value->data[b]);
+            fputc('\n', f);
+        }
+        ok = fflush(f) == 0 && !ferror(f);
+        ok = fclose(f) == 0 && ok;
+        ok = ok && rename(temp, path) == 0;
+        if (!ok) unlink(temp);
+    }
+    static bool reported;
+    if (!ok && !reported) {
+        reported = true;
+        __android_log_print(ANDROID_LOG_WARN, "recomp", "Registry: cannot save %s (errno %d)", path, errno);
+    }
+    pthread_mutex_unlock(&g_reg_save_lock);
+}
+
 // (hKey, lpSubKey, ulOptions, samDesired, phkResult)
 WIN32_IMPORT(advapi32, RegOpenKeyExA) {
+    reg_ensure_loaded();
     char path[512];
     reg_full_path(ARG32(0), ARG32(1), path, sizeof(path));
     uint32_t out = ARG32(4);
@@ -133,10 +266,12 @@ WIN32_IMPORT(advapi32, RegOpenKeyExA) {
 // (hKey, lpSubKey, Reserved, lpClass, dwOptions, samDesired, lpSecurityAttributes,
 //  phkResult, lpdwDisposition)
 WIN32_IMPORT(advapi32, RegCreateKeyExA) {
+    reg_ensure_loaded();
     char path[512];
     reg_full_path(ARG32(0), ARG32(1), path, sizeof(path));
     int existed = reg_key_exists(path);
     uint32_t handle = reg_key_handle(path);
+    if (handle && !existed) reg_save();
     if (ARG32(7)) recomp_write32(ARG32(7), handle);
     // REG_CREATED_NEW_KEY = 1, REG_OPENED_EXISTING_KEY = 2
     if (ARG32(8)) recomp_write32(ARG32(8), existed ? 2u : 1u);
@@ -149,6 +284,7 @@ WIN32_IMPORT(advapi32, RegCloseKey) {
 
 // (hKey, lpValueName, Reserved, lpType, lpData, lpcbData)
 static void query_registry(Cpu *cpu, bool wide) {
+    reg_ensure_loaded();
     const char *key = reg_key_path(ARG32(0));
     uint32_t input = ARG32(1);
     const char *name = input ? guest_ptr(input) : "";
@@ -169,7 +305,8 @@ static void query_registry(Cpu *cpu, bool wide) {
     if (type_out) recomp_write32(type_out, value->type);
     if (size_ptr) {
         uint32_t capacity = recomp_read32(size_ptr);
-        bool text = wide && (value->type == 1 || value->type == 2 || value->type == 7);
+        bool string = value->type == 1 || value->type == 2 || value->type == 7;  // SZ, EXPAND_SZ, MULTI_SZ
+        bool text = wide && string;
         uint32_t size = value->size * (text ? 2 : 1);
         recomp_write32(size_ptr, size);
         if (data_out) {
@@ -179,6 +316,15 @@ static void query_registry(Cpu *cpu, bool wide) {
                 for (unsigned i = 0; i < value->size; ++i)
                     recomp_write16(data_out + 2 * i, value->data[i]);
             } else memcpy(recomp_ptr(data_out), value->data, size);
+            // The game stores strings without their terminator and reads them
+            // into an uninitialised buffer. Like Windows, append one when it
+            // fits; the reported size stays the stored size.
+            bool terminated = value->size && !value->data[value->size - 1];
+            uint32_t terminator = text ? 2 : 1;
+            if (string && !terminated && capacity - size >= terminator) {
+                if (text) recomp_write16(data_out + size, 0);
+                else recomp_write8(data_out + size, 0);
+            }
         }
     }
     return_stdcall(cpu, ERROR_SUCCESS, 6);
@@ -189,13 +335,20 @@ WIN32_IMPORT(advapi32, RegQueryValueExW) { query_registry(cpu, true); }
 
 // (hKey, lpValueName, Reserved, dwType, lpData, cbData)
 WIN32_IMPORT(advapi32, RegSetValueExA) {
+    reg_ensure_loaded();
     const char *key = reg_key_path(ARG32(0));
     const char *name = ARG32(1) ? (const char *)recomp_ptr(ARG32(1)) : "";
     uint32_t size = ARG32(5);
     if (!key) { return_stdcall(cpu, ERROR_INVALID_HANDLE, 6); return; }
     if (size > sizeof(g_reg[0].data)) { return_stdcall(cpu, ERROR_NOT_ENOUGH_MEMORY, 6); return; }
 
+    const uint8_t *data = size ? (const uint8_t *)recomp_ptr(ARG32(4)) : NULL;
     RegValue *value = reg_find(key, name);
+    if (value && value->type == ARG32(3) && value->size == size &&
+        (!size || memcmp(value->data, data, size) == 0)) {
+        return_stdcall(cpu, ERROR_SUCCESS, 6);  // unchanged: nothing to save
+        return;
+    }
     if (!value) {
         if (g_reg_count >= MAX_REG_VALUES) {
             return_stdcall(cpu, ERROR_NOT_ENOUGH_MEMORY, 6);
@@ -207,7 +360,8 @@ WIN32_IMPORT(advapi32, RegSetValueExA) {
     }
     value->type = ARG32(3);
     value->size = size;
-    if (size) memcpy(value->data, recomp_ptr(ARG32(4)), size);
+    if (size) memcpy(value->data, data, size);
+    if (!reg_session_only(name)) reg_save();
     return_stdcall(cpu, ERROR_SUCCESS, 6);
 }
 

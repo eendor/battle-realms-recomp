@@ -11,7 +11,7 @@
 
 > [!IMPORTANT]
 > **Starting around December 17, 2026, this project will no longer be actively maintained.**
-> It's built with paid development and AI tool subscriptions. If you'd like work to continue,
+> It's built with paid development tool subscriptions. If you'd like work to continue,
 > please support it on [Ko-fi](https://ko-fi.com/X0E22BZ8QV). Donations keep those subscriptions running.
 
 Work in progress. This project translates the original Windows

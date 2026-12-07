@@ -43,6 +43,12 @@ static _Atomic uint64_t g_frame_work[DIAG_WORK_KINDS];
 static uint64_t g_slow_shader, g_slow_readback, g_slow_upload, g_slow_unexplained;
 static uint64_t g_total_shaders, g_total_readbacks;
 
+static uint64_t g_live_frames;
+static int64_t g_live_ns;
+static _Atomic int g_live_fps_x10;
+
+int recomp_diag_live_fps_x10(void) { return atomic_load(&g_live_fps_x10); }
+
 void recomp_diag_note(unsigned kind, uint64_t amount) {
     if (kind < DIAG_WORK_KINDS) atomic_fetch_add(&g_frame_work[kind], amount);
 }
@@ -134,6 +140,14 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         if (work[DIAG_WORK_READBACK]) { ++g_slow_readback; explained = true; }
         if (work[DIAG_WORK_UPLOAD_BYTES] > UPLOAD_HEAVY_BYTES) { ++g_slow_upload; explained = true; }
         if (!explained) ++g_slow_unexplained;
+    }
+    // Short window for the on-screen FPS counter.
+    ++g_live_frames;
+    g_live_ns += dt_ns;
+    if (g_live_ns >= 500000000LL) {
+        atomic_store(&g_live_fps_x10, (int)((double)g_live_frames * 1e10 / (double)g_live_ns));
+        g_live_frames = 0;
+        g_live_ns = 0;
     }
     ++g_total_frames;
     g_total_draws += draws;

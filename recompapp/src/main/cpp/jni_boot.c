@@ -153,6 +153,12 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetFpsLimit(JNIEnv *env, jclass 
     d3d_set_fps_limit((int)fps);
 }
 
+JNIEXPORT jint JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeGetLiveFpsX10(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    return recomp_diag_live_fps_x10();
+}
+
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeSetRenderScale(JNIEnv *env, jclass clazz, jint percent) {
     (void)env; (void)clazz;

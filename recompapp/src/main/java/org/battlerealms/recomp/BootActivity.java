@@ -377,7 +377,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         tv.setTypeface(Typeface.MONOSPACE);
         tv.setPadding(dp(16), dp(12), dp(16), dp(12));
         scroll.addView(tv);
-        final String fVer = ver;
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Diagnostics Report")
             .setView(scroll)
@@ -387,14 +386,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 share.putExtra(Intent.EXTRA_SUBJECT, "Battle Realms Android Recomp Diagnostics");
                 share.putExtra(Intent.EXTRA_TEXT, report);
                 startActivity(Intent.createChooser(share, "Share Diagnostics"));
-            })
-            .setNeutralButton("Report on GitHub", (d, w) -> {
-                try {
-                    String title = Uri.encode("Diagnostics: " + Build.MODEL + " (v" + fVer + ")");
-                    String body = Uri.encode("```\n" + report + "\n```\n\nDescribe what happened:\n");
-                    Uri uri = Uri.parse("https://github.com/eendor/battle-realms-recomp/issues/new?title=" + title + "&body=" + body);
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                } catch (Exception ignored) {}
             })
             .setNegativeButton("Close", null)
             .show();

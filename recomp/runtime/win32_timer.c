@@ -1,4 +1,5 @@
 #include "recomp_runtime.h"
+#include "android_perfhint.h"
 #include "guest_thread.h"
 #include "win32_abi.h"
 #include "win32_sync.h"
@@ -64,6 +65,7 @@ static uint32_t timer_loop(Cpu *cpu, void *arg) {
 
 static void *timer_thread(void *arg) {
     MultimediaTimer *timer = arg;
+    recomp_cpu_allow_all();
     running_timer = timer;
     Cpu cpu;
     if (recomp_init_thread(&cpu, 0, false) == 0) {

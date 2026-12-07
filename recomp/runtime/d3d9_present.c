@@ -263,6 +263,15 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     }
     d3d_invalidate_gl_cache(dev);
     int64_t now_ns = present_now_ns();
+    // Re-applied every 2 s because Android resets affinity when the app
+    // returns from the background. This runs on the GL thread inside the
+    // presenting guest thread's synchronous call.
+    static int64_t affinity_due_ns;
+    if (now_ns >= affinity_due_ns) {
+        affinity_due_ns = now_ns + 2000000000LL;
+        recomp_cpu_prefer_fast(0);
+        recomp_cpu_prefer_fast(gles_last_submitter_tid());
+    }
     if (dev->last_present_ns > 0) {
         int64_t dt_ns = now_ns - dev->last_present_ns;
         recomp_perfhint_frame_done(dt_ns);

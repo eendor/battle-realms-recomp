@@ -15,6 +15,10 @@ DLLs from x86 to C, then builds them for ARM64 Android. It runs the original
 game logic. The host runtime provides Win32, COM, Direct3D 9, DirectSound and
 ACM. Direct3D 9 is translated to OpenGL ES 3.
 
+**Trademark notice:** Battle Realms and Battle Realms: Zen Edition are
+trademarks of their respective owners. This project is unofficial and
+unaffiliated with Ed Del Castillo or Liquid Entertainment.
+
 **Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
 (`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
 > **Important (Steam DX11 Update):** Newer Steam builds updated to **DirectX 11** are **not** compatible with this DirectX 9 static recompilation. You must supply the **DirectX 9 (`1.60.1`)** PC folder.

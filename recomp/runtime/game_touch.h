@@ -44,6 +44,11 @@ void recomp_touch_set_map_rotation(bool enabled);
 uint32_t recomp_touch_hud_state(void);
 uint32_t recomp_touch_text_input_serial(void);
 void recomp_touch_cancel(void);
+// Mouse-only actions in Android surface pixels, applied on the next frame.
+// Secondary click issues the original contextual order for the selection;
+// wheel steps (positive = away from the user) zoom within the game's range.
+void recomp_touch_mouse_order(float x, float y);
+void recomp_touch_mouse_wheel(float steps);
 void recomp_touch_frame(struct Cpu *cpu);
 TouchGroupBar recomp_touch_group_bar(GlesRect safe);
 

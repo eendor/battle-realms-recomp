@@ -51,6 +51,24 @@ NATIVE_HOOKS = {
     0x60693A: "recomp_native_fnv1a(cpu)",
 }
 
+# The 1.60.1 texture uploader reports failed D3D calls but keeps going, even
+# when LockRect left its pitch and pixel pointer unwritten. Check the HRESULT
+# immediately after each call, before the guest can use its output.
+TEXTURE_UPLOAD = 0x6814AE
+TEXTURE_UPLOAD_EPILOGUE = 0x6817A0
+CALLBACK_TEXTURE_LOADER = 0x68116B
+CALLBACK_UPLOAD_FAILED = 0x6812B4
+TEXTURE_UPLOAD_RESULTS = {
+    # Return address: (operation, have initialized the surface out-params).
+    0x68169B: ("CreateTexture (destination)", False),
+    0x6816C4: ("CreateTexture (staging)", False),
+    0x6816DD: ("LockRect", False),
+    0x68172B: ("UnlockRect", False),
+    0x681741: ("GetSurfaceLevel (destination)", True),
+    0x681758: ("GetSurfaceLevel (staging)", True),
+    0x681772: ("UpdateSurface", True),
+}
+
 # Observational marks only; the original calls and instructions still execute.
 BOOT_PROFILE_HOOKS = {
     0x543793: 'recomp_boot_mark("winmain")',
@@ -359,6 +377,19 @@ class Recompiler(Emitter):
             instructions.extend(self.md.disasm(data, chunk["start"]))
         instructions += self._resync_targets(fn["chunks"], instructions)
         self._decoded = {insn.address for insn in instructions}
+        guard_upload = self.mobile_game and ea == TEXTURE_UPLOAD
+        if guard_upload:
+            call_returns = {insn.address + insn.size for insn in instructions
+                            if insn.mnemonic == "call"}
+            if (not TEXTURE_UPLOAD_RESULTS.keys() <= (self._decoded & call_returns)
+                    or TEXTURE_UPLOAD_EPILOGUE not in self._decoded
+                    or self.code_at(TEXTURE_UPLOAD_EPILOGUE, 5) != bytes.fromhex("5f5e5bc9c3")):
+                raise ValueError("unexpected layout of the 1.60.1 texture uploader")
+        cleanup_callback = self.mobile_game and ea == CALLBACK_TEXTURE_LOADER
+        if cleanup_callback and (CALLBACK_UPLOAD_FAILED not in self._decoded or
+                                 # test eax,eax; jns to the publish path
+                                 self.code_at(CALLBACK_UPLOAD_FAILED - 4, 4) != bytes.fromhex("85c07946")):
+            raise ValueError("unexpected layout of the 1.60.1 callback texture loader")
 
         # Pass 2: translate.
         decoded: list[tuple[int, object, list[str] | None, str | None]] = []
@@ -388,6 +419,17 @@ class Recompiler(Emitter):
                 body.append(f"  if ({NATIVE_HOOKS[addr]}) return;")
             if self.mobile_game and addr in BOOT_PROFILE_HOOKS:
                 body.append(f"  {BOOT_PROFILE_HOOKS[addr]};")
+            if guard_upload and addr in TEXTURE_UPLOAD_RESULTS:
+                operation, have_surfaces = TEXTURE_UPLOAD_RESULTS[addr]
+                body.extend([
+                    "  if (cpu->eax & 0x80000000u) {",
+                    f'    recomp_texture_upload_failed(cpu, "{operation}", '
+                    f'{str(have_surfaces).lower()});',
+                    *self._branch_to(TEXTURE_UPLOAD_EPILOGUE, "    "),
+                    "  }",
+                ])
+            if cleanup_callback and addr == CALLBACK_UPLOAD_FAILED:
+                body.append("  recomp_discard_unpublished_texture(cpu);")
             if stmts is None:
                 body.append(f"  recomp_not_lifted(cpu, {addr:#x}u, \"{text}\");")
             else:
@@ -529,7 +571,8 @@ def main():
                 headers += '#include "game_camera.h"\n'
             if rc.mobile_game and "recomp_mobile_mode_" in body:
                 headers += '#include "game_video.h"\n'
-            if rc.mobile_game and "recomp_native_" in body:
+            if rc.mobile_game and any(hook in body for hook in (
+                    "recomp_native_", "recomp_texture_upload_failed", "recomp_discard_unpublished_texture")):
                 headers += '#include "game_native.h"\n'
             if rc.mobile_game and "recomp_boot_" in body:
                 headers += '#include "recomp_profile.h"\n'

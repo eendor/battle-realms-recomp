@@ -1,5 +1,7 @@
 #include "d3d9_internal.h"
+#include "recomp_profile.h"
 
+#include <android/log.h>
 #include <stdlib.h>
 
 static ComClass surface_class, volume_class, texture_class, cube_class, volume_tex_class;
@@ -362,6 +364,17 @@ static bool block_rect(const D3dRect *rect, const D3dLevel *sub, unsigned block)
            (rect->bottom % block == 0 || (unsigned)rect->bottom == sub->height);
 }
 
+static uint32_t lock_oom(const D3dLevel *sub, const char *allocation, uint64_t bytes) {
+    // All lock_image callers hold d3d_lock. Avoid flooding logcat on retries.
+    static unsigned reports;
+    if (reports < 8) {
+        ++reports;
+        recomp_android_log(ANDROID_LOG_WARN, "recomp", "D3D image lock %ux%ux%u: %s, %llu bytes",
+                           sub->width, sub->height, sub->depth, allocation, (unsigned long long)bytes);
+    }
+    return E_OUTOFMEMORY;
+}
+
 static uint32_t lock_image(D3dSurface *view, uint32_t rect_arg, uint32_t box_arg,
                             uint32_t out, uint32_t flags) {
     if (!out) return D3D_INVALIDCALL;
@@ -383,15 +396,17 @@ static uint32_t lock_image(D3dSurface *view, uint32_t rect_arg, uint32_t box_arg
         ReadShadow readback = { view, false };
         if (!gles_run(read_shadow_task, &readback) || !readback.result)
             return D3D_INVALIDCALL;
-    } else if (!make_shadow(sub)) return E_OUTOFMEMORY;
+    } else if (!make_shadow(sub)) {
+        return lock_oom(sub, "host shadow allocation failed", (uint64_t)sub->slice_pitch * sub->depth);
+    }
 
     unsigned bytes = ((rect.right - rect.left + block - 1) / block) * image->format->bytes;
     unsigned rows = (rect.bottom - rect.top + block - 1) / block;
     unsigned slices = back - front;
     uint64_t total = (uint64_t)bytes * rows * slices;
-    if (total > UINT32_MAX) return E_OUTOFMEMORY;
+    if (total > UINT32_MAX) return lock_oom(sub, "guest staging request too large", total);
     uint32_t memory = guest_alloc_zeroed((uint32_t)total);
-    if (!memory) return E_OUTOFMEMORY;
+    if (!memory) return lock_oom(sub, "guest staging allocation failed", total);
     sub->locked_ptr = memory;
     sub->lock_flags = flags;
     sub->lock_x = (rect.left / block) * image->format->bytes;

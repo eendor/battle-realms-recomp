@@ -213,6 +213,7 @@ extern ComClass d3d_ps_class;
     static const ComGuid name = { a, b, c, { __VA_ARGS__ } }
 
 void d3d_release(Cpu *cpu);
+uint32_t d3d_release_object(uint32_t object);
 uint32_t guest_alloc_zeroed(uint32_t size);
 int guest_free(uint32_t address);
 uint32_t d3d_write_ref(uint32_t out, uint32_t object);

@@ -616,15 +616,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 share.putExtra(Intent.EXTRA_TEXT, report);
                 startActivity(Intent.createChooser(share, "Share Diagnostics"));
             })
-            .setNeutralButton("Report on GitHub", (d, w) -> {
-                try {
-                    String title = Uri.encode("Diagnostics: " + Build.MODEL + " (v" + currentVersionName() + ")");
-                    String body = Uri.encode("```\n" + report + "\n```\n\nDescribe what happened:\n");
-                    Uri uri = Uri.parse("https://github.com/eendor/battle-realms-recomp/issues/new?title="
-                        + title + "&body=" + body);
-                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                } catch (Exception ignored) {}
-            })
             .setNegativeButton("Close", null)
             .show();
     }

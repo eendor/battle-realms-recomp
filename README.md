@@ -20,73 +20,53 @@ ACM. Direct3D 9 is translated to OpenGL ES 3.
 > **Important (Steam DX11 Update):** Newer Steam builds updated to **DirectX 11** are **not** compatible with this DirectX 9 static recompilation. You must supply the **DirectX 9 (`1.60.1`)** PC folder.
 
 **Zero copyrighted game files and zero download URLs are included in this branch
-or in the BYO-Folder APK.** You supply your own PC *Battle Realms: Zen Edition*
+or in the BYO-Folder APKs.** You supply your own PC *Battle Realms: Zen Edition*
 folder on your phone and the launcher runs it directly in-place without copying
 or modifying your game files.
 
 ## Download (Bring-Your-Own-Folder Edition)
 
-- **[Direct Download: BattleRealmsRecomp-v0.7-byo-folder.apk (~89 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.7-byo-folder/BattleRealmsRecomp-v0.7-byo-folder.apk)**
+- **[BattleRealmsRecomp-v0.9-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.9-byo-folder/BattleRealmsRecomp-v0.9-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.9-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.9-byo-folder/BattleRealmsRecomp-v0.9-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
-## How to use (In-Place, Zero Copy, Zero Download)
+Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
-1. Copy your PC **Battle Realms: Zen Edition** installation folder onto your
-   Android phone (for example, `/storage/emulated/0/BattleRealms` or anywhere on
-   internal storage).
-2. Install and open **`BattleRealmsRecomp-v0.7-byo-folder.apk`**.
-3. Tap **"1. Grant Storage"** to grant All Files Access (required on Android 11+
-   so native code can read your game folder directly in-place without copying).
-4. Tap **"2. Browse Folder"** to pick your folder using the built-in in-app
-   folder browser (avoids Android SAF's *"Can't use this folder"* restriction),
-   or let it auto-detect `BattleRealms` / `Battle Realms` / `Games/BattleRealms`
-   / `Download/BattleRealms`.
-5. Tap **"Play"**!
-   - Runs directly in-place from your folder — zero copying, zero downloads,
-     zero modifications to your Steam/PC files.
-   - Only the open-source Goldberg `steam_api.dll` runtime and one-time
-     first-launch workbook caches (`workbook.cache`, `scriptcmd.cache`) are
-     stored in app-private storage.
-   - First launch takes ~1 minute to build the workbook cache; every launch
-     after that boots straight to the Main Menu in ~16 seconds.
+## How to use (Bring Your Own Folder)
 
-## Required files in your PC folder
+1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
+   - Your folder should contain `Battle_Realms_F.exe`, `Battle Realms.xlsx`, `Terrain`, `Models`, `Sound`, `Scripts`, `Levels`, `Textures`, `Interface`, `Effects`, and `Data`.
+2. Install one of the `BattleRealmsRecomp-v0.9-byo-folder*.apk` files and open it.
+3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
+4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
+5. Tap **Play**.
+   - Your game files are read directly in-place — **zero copying, zero extra storage used**.
+   - Writes (saves, profiles, settings, `workbook.cache`) go cleanly into app-private storage so your PC folder is never modified.
+   - First boot builds the one-time `workbook.cache`; subsequent launches restore it in milliseconds.
 
-- `Battle_Realms_F.exe`
-- `Battle Realms.xlsx`
-- `Interface/`, `Levels/`, `Models/`, `Sound/`, `Terrain/`, `Textures/`, `Scripts/`
+## What's new in v0.9-byo-folder
 
-## What's new in v0.7-byo-folder
+- **Clean vs Launcher+HUD Editions:** Choose between the Clean APK (boots straight into the game once your folder is configured) and the Launcher+HUD APK (Launcher Hub + customizable shortcut HUD).
+- **Fixed One-Time Boot Cache Rebuild (#9):** Rebuilt against the updated guest runtime archive so `workbook.cache` and `scriptcmd.cache` persist cleanly across launches instead of rebuilding every time.
+- **Fixed Game Speed, Settings sliders & scrollable menus (#8):** Wired touch cursor updates and panel per-frame ticking (`fn_0064d827`) with pillarboxed 4:3 X-remapping so sliders, Settings scrollbars/scroll arrows, and Skirmish lists respond cleanly to taps and drags.
+- **Fixed Pause & Resume from HUD (#11):** HUD stays visible while paused via `P` (`▶ RESM`) and tapping `P` or Android Back resumes gameplay cleanly.
+- **Added In-Game `ESC` Menu button to HUD (#12):** Opens the in-game System/Options Menu during gameplay (`fn_0051ab58`) and closes active menus/dialogs.
+- **Map Rotation Toggle (#10) & Floating 1-Column HUD Header Fix:** Toggle two-finger map rotation in HUD settings (`⚙`), and fixed `◀`/`⚙` header clipping in 1-column Floating mode.
+- **Native 100% Render Scale & Clean Diagnostics (#4, #7):** Removed stale `75%` render-scale preset from BYO diagnostics and launcher UI.
 
-- **Clean 100% Native Resolution Launcher:** Opens on the Folder Picker + Play screen with zero extra buttons, zero downloads, and full native resolution.
-- **Smart Control Groups (`1`–`9`, `0`) restored & upgraded (native GLES bar, zero overlay):** Tap empty to assign, tap occupied with other units selected to add, tap occupied to select (double-tap center), hold unselected occupied slot to clear/remove group.
-- **Chained Building Rally Points:** With a training building selected, tapping another friendly building sets a rally point directly onto it for continuous unit production (double-tap to select the second building).
-
-## Earlier highlights (v0.6-byo-folder)
-
-- **Mali-safe anti-stutter pass:** Exact-size `glBufferData(GL_STREAM_DRAW)` for `DrawPrimitiveUP` and `glBufferSubData` + `D3DLOCK_DISCARD` orphaning (avoids Mali per-unmap `glMapBufferRange` stalls), per-program uniform dirty tracking, reusable texture decode scratch buffer, and faster lock-light DirectSound mixer.
-- **Smooth frame pacer & FPS Limit (`Auto / 30 / 60 / 90 / 120`):** Built right into both the launcher and loading screen with dynamic ADPF CPU target updates.
-- **Developer Playbook (`docs/playbook/`):** Full breakdown of the custom Direct3D 9 → OpenGL ES 3.0 graphics layer and proven static recompilation tricks.
-
-## Highlights (v0.6-recomp / v0.4-recomp engine)
-
-- **Big-battle FPS optimizations:** Cached FBO attachments, zero per-draw
-  `glGetError()` stalls, CPU-side normal/eye matrix precompute, GLES3 state
-  caching, `glMapBufferRange` streaming vertex/index ring buffers, Android ADPF
-  Performance Hints, and `-O3` runtime builds.
-- **Refined touch controls:** 1-finger swipe camera pan, hold (~0.24 s) + drag
-  box-select, 2-finger quick tap anywhere (or double-tap) to deselect, and
-  hold-and-drag 360° building placement rotation.
-- **All 67 campaign DLLs + Goldberg offline LAN.**
-
-Thanks to [@shietgrupe-cpu13](https://github.com/shietgrupe-cpu13) for the
-bring-your-own-folder launcher idea, building rotation, and double-tap deselect
-suggestions!
-
-See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT.md), and the [Static Recompilation & Graphics Playbook](docs/playbook/README.md).
-
-## Building the BYO-Folder APK from source
+## Building from source
 
 ```powershell
-.\recompapp\gradlew.bat -p recompapp assembleDebug -PbundleGameData=launcher -PrecompLib=D:\path\to\librecomp.a
+# 1. Clean BYO-Folder APK (default)
+.\gradlew.bat assembleRelease -PbundleGameData=launcher -PuiEdition=clean
+
+# 2. Launcher + Shortcut HUD BYO-Folder APK
+.\gradlew.bat assembleRelease -PbundleGameData=launcher -PuiEdition=hud
 ```
+
+## Requirements (for building from source)
+
+- Your own copy of Battle Realms: Zen Edition (`1.60.1`, DirectX 9)
+- IDA Pro with idalib (`import idapro`)
+- Python 3 with `pefile` and `capstone` (Pillow for optional artwork)
+- Android NDK r28c

@@ -103,6 +103,12 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetOrderMods(JNIEnv *env, jclass
     recomp_touch_set_order_mods((uint32_t)mods);
 }
 
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetMapRotation(JNIEnv *env, jclass clazz, jboolean enabled) {
+    (void)env; (void)clazz;
+    recomp_touch_set_map_rotation(enabled == JNI_TRUE);
+}
+
 JNIEXPORT jint JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeGetHudState(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;

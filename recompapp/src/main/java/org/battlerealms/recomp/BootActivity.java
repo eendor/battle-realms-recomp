@@ -113,6 +113,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSetRenderScale(int percent);
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
+    private static native void nativeSetMapRotation(boolean enabled);
     private static native int nativeGetHudState();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
                                               boolean profileBoot, boolean auditDraws,
@@ -120,7 +121,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private TextView output;
     private TextView loadingLabel;
-    private Button launcherScaleButton;
     private FrameLayout loading;
     private ScrollView launcher;
     private TextView launcherPath;
@@ -202,12 +202,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
-        hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
-            @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
-            @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
-            @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
-            @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
-        });
+        if (BuildConfig.ENABLE_HUD) {
+            hudOverlay = new ShortcutHudOverlay(this, root, new ShortcutHudOverlay.Actions() {
+                @Override public void onGroupTap(int slot) { nativeKey(KEY_GROUP_TAP, slot); }
+                @Override public void onGroupHold(int slot) { nativeKey(KEY_GROUP_HOLD, slot); }
+                @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
+                @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
+                @Override public void onMapRotationChanged(boolean enabled) { nativeSetMapRotation(enabled); }
+            });
+        } else {
+            hudOverlay = null;
+        }
+        nativeSetMapRotation(ShortcutHudOverlay.loadMapRotationEnabled(this));
         addLoadingScreen(root);
         addLauncherScreen(root);
 
@@ -260,40 +266,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).getInt(PREF_FPS_LIMIT, 0);
     }
 
-    private static final int[] SCALE_OPTIONS = {55, 65, 75, 85, 100};
-    private static final String[] SCALE_LABELS = {
-        "55% (Fastest / Big Battles)",
-        "65% (Smooth)",
-        "75% (Balanced — Recommended)",
-        "85% (Sharp)",
-        "100% (Native Resolution)"
-    };
-    private static final String PREF_RENDER_SCALE = "render_scale";
-
-    private int getSavedRenderScale() {
-        return getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).getInt(PREF_RENDER_SCALE, 75);
-    }
-
-    private void showRenderScalePicker() {
-        int current = getSavedRenderScale();
-        int checked = 2;
-        for (int i = 0; i < SCALE_OPTIONS.length; ++i) {
-            if (SCALE_OPTIONS[i] == current) { checked = i; break; }
-        }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Render Scale")
-            .setSingleChoiceItems(SCALE_LABELS, checked, (d, which) -> {
-                int pct = SCALE_OPTIONS[which];
-                getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE)
-                    .edit().putInt(PREF_RENDER_SCALE, pct).apply();
-                nativeSetRenderScale(pct);
-                if (launcherScaleButton != null) launcherScaleButton.setText("Render Scale: " + pct + "% ▾");
-                d.dismiss();
-            })
-            .setNegativeButton("Close", null)
-            .show();
-    }
-
     private String readDiagnosticsFile() {
         File f = new File(new File(getFilesDir(), "runtime"), "diagnostics.txt");
         if (!f.isFile()) return "";
@@ -308,15 +280,15 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private void showShareDiagnosticsDialog() {
         StringBuilder sb = new StringBuilder();
-        String ver = "0.7-recomp-byo";
+        String ver = "0.9-byo-folder";
         try {
             PackageInfo pkg = getPackageManager().getPackageInfo(getPackageName(), 0);
             if (pkg.versionName != null) ver = pkg.versionName;
         } catch (Exception ignored) {}
-        sb.append("App Version: ").append(ver).append(" (BYO-Folder Edition)\n");
+        sb.append("App Version: ").append(ver).append(BuildConfig.ENABLE_HUD ? " (BYO-Folder HUD)\n" : " (BYO-Folder Clean)\n");
         sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("Configured Render Scale: ").append(getSavedRenderScale()).append("%\n\n");
+        sb.append("Render Scale: 100% (Native)\n\n");
         String runtimeDiag = readDiagnosticsFile();
         sb.append(runtimeDiag.isEmpty() ? "No runtime metrics recorded yet (launch a session first).\n" : runtimeDiag);
         if (sessionReport != null && !sessionReport.isEmpty()) {
@@ -358,7 +330,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         int fps = getSavedFpsLimit();
         nativeSetFpsLimit(fps);
         nativeSetRenderScale(100);
-        nativeSetGlesBar(false);
+        nativeSetGlesBar(!BuildConfig.ENABLE_HUD);
     }
 
     private void updateFpsButtonLabels(int fps) {
@@ -402,7 +374,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (savedPath != null && !savedPath.isEmpty()) {
             File candidate = resolveGameSubfolder(new File(savedPath));
             selectedGameDir = candidate;
-            if (getIntent().getBooleanExtra("auto_play", false) && !forceLauncher && canAccessDirectory(candidate) && validateGameDir(candidate) == null) {
+            boolean autoPlay = !BuildConfig.ENABLE_LAUNCHER_HUB || getIntent().getBooleanExtra("auto_play", false);
+            if (autoPlay && !forceLauncher && canAccessDirectory(candidate) && validateGameDir(candidate) == null) {
                 if (extraDir != null) {
                     prefs.edit().putString(PREF_GAME_DIR, candidate.getPath()).apply();
                 }
@@ -746,26 +719,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout.LayoutParams extraLp = new LinearLayout.LayoutParams(-2, -2);
         extraLp.topMargin = dp(10);
 
-        launcherScaleButton = makeStyledButton("Render Scale: " + getSavedRenderScale() + "% ▾", 0xFF1F1F26, 0xFFD9B26F);
-        launcherScaleButton.setTextSize(12f);
-        launcherScaleButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-        launcherScaleButton.setOnClickListener(v -> showRenderScalePicker());
-        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(-2, -2);
-        lsLp.rightMargin = dp(10);
-        extraBtns.addView(launcherScaleButton, lsLp);
-
         Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF);
         diagBtn.setTextSize(12f);
         diagBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
         diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
         extraBtns.addView(diagBtn);
 
-        Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
-        hudBtn.setOnClickListener(v -> { if (hudOverlay != null) hudOverlay.showCustomizeDialog(); });
-        LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-2, -2);
-        hbLp.leftMargin = dp(8);
-        extraBtns.addView(hudBtn, hbLp);
-        extraBtns.removeView(launcherScaleButton);
+        if (BuildConfig.ENABLE_HUD) {
+            Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
+            hudBtn.setOnClickListener(v -> { if (hudOverlay != null) hudOverlay.showCustomizeDialog(); });
+            LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-2, -2);
+            hbLp.leftMargin = dp(8);
+            extraBtns.addView(hudBtn, hbLp);
+        }
         LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(-2, -2);
         ebLp.topMargin = dp(10);
         card.addView(extraBtns, ebLp);

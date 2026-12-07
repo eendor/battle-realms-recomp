@@ -22,6 +22,11 @@ def recompLib = file(providers.gradleProperty('recompLib').getOrElse('../build/r
 def bundleMode = providers.gradleProperty('bundleGameData').getOrElse('true').toLowerCase()
 def isLauncher = (bundleMode == 'launcher')
 def bundleGameData = (bundleMode == 'true')
+// UI editions:
+//   -PuiEdition=clean : default — boots straight into the game once folder is set, no HUD buttons
+//   -PuiEdition=hud   : Launcher Hub on startup + customizable shortcut HUD overlay
+def uiEdition = providers.gradleProperty('uiEdition').getOrElse('clean').toLowerCase()
+def isHudEdition = (uiEdition == 'hud')
 def gameDir = file(providers.gradleProperty('gameDir').getOrElse('../..'))
 def modeTag = isLauncher ? 'launcher' : (bundleGameData ? 'full' : 'lean')
 def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${modeTag}")
@@ -47,8 +52,10 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 8
-        versionName '0.8-recomp-byo'
+        versionCode 9
+        versionName '0.9-byo-folder'
+        buildConfigField 'boolean', 'ENABLE_HUD', isHudEdition.toString()
+        buildConfigField 'boolean', 'ENABLE_LAUNCHER_HUB', isHudEdition.toString()
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {
@@ -73,6 +80,10 @@ android {
 
     sourceSets.main.assets.srcDir(guestAssets)
     if (hasArtwork) sourceSets.main.res.srcDir(artwork)
+
+    buildFeatures {
+        buildConfig true
+    }
 
     buildTypes {
         debug { debuggable true }

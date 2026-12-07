@@ -36,6 +36,19 @@ typedef struct {
 
 static Window g_window = { 1920, 1080, 0, 0 };
 static _Atomic bool g_active = true;
+static _Atomic bool g_cursor_override = false;
+static _Atomic int32_t g_cursor_x = 0;
+static _Atomic int32_t g_cursor_y = 0;
+
+void win32_set_cursor_pos(int32_t x, int32_t y) {
+    atomic_store(&g_cursor_x, x);
+    atomic_store(&g_cursor_y, y);
+    atomic_store(&g_cursor_override, true);
+}
+
+void win32_clear_cursor_pos(void) {
+    atomic_store(&g_cursor_override, false);
+}
 
 static void post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam);
 
@@ -354,13 +367,18 @@ WIN32_IMPORT(user32, RegisterWindowMessageA) {
 // ---------------------------------------------------------------------------
 // Cursor and key state
 // ---------------------------------------------------------------------------
-// There is no mouse and no keyboard. These report a neutral device rather than
-// a fake one: the port issues commands directly, so any guest code that still
-// polls here must see "nothing pressed" instead of invented input.
+// There is no mouse and no keyboard. These report a neutral device when idle,
+// while allowing the touch layer to expose the active finger position to the
+// UI panel tick (0x64d827) so sliders, scrollbars, and held scroll buttons work.
 WIN32_IMPORT(user32, GetCursorPos) {
     uint32_t point = ARG32(0);
-    recomp_write32(point, g_window.width / 2u);
-    recomp_write32(point + 4, g_window.height / 2u);
+    if (atomic_load(&g_cursor_override)) {
+        recomp_write32(point, (uint32_t)atomic_load(&g_cursor_x));
+        recomp_write32(point + 4, (uint32_t)atomic_load(&g_cursor_y));
+    } else {
+        recomp_write32(point, g_window.width / 2u);
+        recomp_write32(point + 4, g_window.height / 2u);
+    }
     return_stdcall(cpu, 1, 1);
 }
 

@@ -111,6 +111,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native int nativeTextInputSerial();
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
+    private static native int nativeGetLiveFpsX10();
     private static native void nativeSetRenderScale(int percent);
     private static native void nativeSetStretchToFill(boolean stretch);
     private static native void nativeSetGlesBar(boolean enabled);
@@ -142,6 +143,24 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean surfaceReady;
     private boolean resumed;
     private boolean exitAfterDestroy;
+    private TextView fpsCounter;
+
+    private final Runnable updateFpsCounter = new Runnable() {
+        @Override
+        public void run() {
+            if (fpsCounter == null) return;
+            boolean show = resumed && DisplaySettingsActivity.fpsCounterEnabled(BootActivity.this)
+                && sessionReport == null && nativeHasGuestFrame();
+            if (show) {
+                int x10 = nativeGetLiveFpsX10();
+                fpsCounter.setText(String.format(java.util.Locale.US, "%d.%d FPS", x10 / 10, x10 % 10));
+            }
+            fpsCounter.setVisibility(show ? View.VISIBLE : View.GONE);
+            fpsCounter.removeCallbacks(this);
+            if (resumed && DisplaySettingsActivity.fpsCounterEnabled(BootActivity.this))
+                fpsCounter.postDelayed(this, 500);
+        }
+    };
     private boolean bundledApk;
     private boolean readyToBoot;
     private File selectedGameDir;
@@ -227,6 +246,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
         };
         getSystemService(InputManager.class).registerInputDeviceListener(mouseListener, null);
+        // Optional FPS counter (#23), top centre so it clears the group bar and HUD.
+        fpsCounter = new TextView(this);
+        fpsCounter.setTextColor(Color.WHITE);
+        fpsCounter.setTextSize(12f);
+        fpsCounter.setTypeface(Typeface.MONOSPACE);
+        fpsCounter.setBackgroundColor(0x80000000);
+        fpsCounter.setPadding(12, 4, 12, 4);
+        fpsCounter.setVisibility(View.GONE);
+        root.addView(fpsCounter, new FrameLayout.LayoutParams(-2, -2,
+            android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL));
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
         if (BuildConfig.ENABLE_HUD) {
@@ -237,6 +266,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
                 @Override public void onMapRotationChanged(boolean enabled) { nativeSetMapRotation(enabled); }
                 @Override public void onDisplaySettings() { showDisplaySettings(); }
+                @Override public void onFpsSettingsChanged() { applyFpsSettings(); }
             });
         } else {
             hudOverlay = null;
@@ -278,20 +308,11 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         initStartupMode();
     }
 
-    private static final int[] FPS_OPTIONS = {0, 30, 60, 90, 120};
-    private static final String[] FPS_LABELS = {
-        "Auto (VSync)", "30 FPS (Stable / Low Heat)", "60 FPS (Smooth)", "90 FPS", "120 FPS"
-    };
-    private static final String PREF_FPS_LIMIT = "fps_limit";
-
+    /** One saved FPS limit, shared with the HUD menu (#23). */
     private int getSavedFpsLimit() {
+        // An adb "fps_limit" extra still overrides the saved setting for testing.
         int extra = getIntent().getIntExtra("fps_limit", -1);
-        if (extra >= 0) {
-            getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE)
-                .edit().putInt(PREF_FPS_LIMIT, extra).apply();
-            return extra;
-        }
-        return getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).getInt(PREF_FPS_LIMIT, 0);
+        return extra >= 0 ? extra : DisplaySettingsActivity.fpsLimit(this);
     }
 
     private void applyDisplayMode() {
@@ -307,6 +328,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
         }
         nativeSetStretchToFill(stretch);
+    }
+
+    /** FPS limit and counter from the HUD menu (#23). Only HUD builds change them. */
+    private void applyFpsSettings() {
+        nativeSetFpsLimit(DisplaySettingsActivity.fpsLimit(this));
+        if (fpsCounter != null) updateFpsCounter.run();
     }
 
     private void showDisplaySettings() {
@@ -378,31 +405,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetFpsLimit(fps);
         nativeSetRenderScale(100);
         nativeSetGlesBar(!BuildConfig.ENABLE_HUD);
-    }
-
-    private void updateFpsButtonLabels(int fps) {
-        String label = fps <= 0 ? "FPS Limit: Auto ▾" : ("FPS Limit: " + fps + " ▾");
-        
-    }
-
-    private void showFpsLimitPicker() {
-        int current = getSavedFpsLimit();
-        int checked = 0;
-        for (int i = 0; i < FPS_OPTIONS.length; ++i) {
-            if (FPS_OPTIONS[i] == current) { checked = i; break; }
-        }
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("FPS Limit (Frame Pacing)")
-            .setSingleChoiceItems(FPS_LABELS, checked, (d, which) -> {
-                int fps = FPS_OPTIONS[which];
-                getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE)
-                    .edit().putInt(PREF_FPS_LIMIT, fps).apply();
-                nativeSetFpsLimit(fps);
-                updateFpsButtonLabels(fps);
-                d.dismiss();
-            })
-            .setNegativeButton("Close", null)
-            .show();
     }
 
     private void initStartupMode() {
@@ -1130,6 +1132,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         super.onResume();
         applyDisplayMode();
         resumed = true;
+        updateFpsCounter.run();
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
         if (wifi != null) {
             lanLock = wifi.createMulticastLock("Battle Realms LAN");

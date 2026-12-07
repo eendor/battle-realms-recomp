@@ -36,6 +36,7 @@ final class ShortcutHudOverlay {
         void onOrderModsChanged(int mods);
         void onMapRotationChanged(boolean enabled);
         void onDisplaySettings();
+        void onFpsSettingsChanged();
     }
 
     static final int MOD_SHIFT = 0x03; // Run / Walk override
@@ -638,6 +639,8 @@ final class ShortcutHudOverlay {
             "Opacity: " + opNames[opacityIdx],
             "Two-Finger Map Rotation: " + (mapRotationEnabled ? "ON" : "OFF"),
             "Display mode",
+            "FPS limit: " + DisplaySettingsActivity.fpsLimitLabel(DisplaySettingsActivity.fpsLimit(activity)),
+            "FPS counter: " + (DisplaySettingsActivity.fpsCounterEnabled(activity) ? "ON" : "OFF"),
             "Reset HUD to Defaults"
         };
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -683,6 +686,16 @@ final class ShortcutHudOverlay {
                         actions.onDisplaySettings();
                         break;
                     case 6:
+                        DisplaySettingsActivity.showFpsLimitPicker(activity,
+                            actions::onFpsSettingsChanged, this::showCustomizeDialog);
+                        break;
+                    case 7:
+                        DisplaySettingsActivity.setFpsCounterEnabled(activity,
+                            !DisplaySettingsActivity.fpsCounterEnabled(activity));
+                        actions.onFpsSettingsChanged();
+                        showCustomizeDialog();
+                        break;
+                    case 8:
                         resetDefaults();
                         rebuildUi();
                         break;

@@ -50,6 +50,8 @@ edition you installed.
 
 ## Display mode
 
+This option is in the source and is not included in the published v0.9 APKs.
+
 **Fit** is the default. To remove the port's display padding
 ([#14](https://github.com/eendor/battle-realms-recomp/issues/14)), choose
 **Stretch to fill** from **Display settings** on the loading screen or from

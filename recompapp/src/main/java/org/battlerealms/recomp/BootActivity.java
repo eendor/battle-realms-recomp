@@ -503,7 +503,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean gameInputReady() {
-        return resumed && surfaceReady && readyToBoot && !updateActive
+        return resumed && surfaceReady && readyToBoot
             && sessionReport == null && hasWindowFocus() && nativeHasGuestFrame();
     }
 

@@ -5,8 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-typedef struct { int left, top, right, bottom; } GlesRect;
-typedef struct { GlesRect source, destination, safe; } GlesFrame;
+#include "gles_frame.h"
 
 // All GL objects are created and used on a single host thread. Calls from
 // different guest threads can therefore share textures, fences and framebuffers.
@@ -21,7 +20,8 @@ int  gles_get_render_scale(void);
 void gles_latch_mobile_mode(void);
 void gles_set_insets(GlesRect insets);
 GlesRect gles_safe_rect(int width, int height);
-void gles_set_presented_frame(GlesFrame frame);
+// Returns true when the presented display mode changes.
+bool gles_set_presented_frame(GlesFrame frame);
 GlesFrame gles_presented_frame(void);
 void gles_set_gamma(const uint16_t ramp[3][256]);
 bool gles_get_gamma(uint16_t ramp[3][256]);

@@ -58,6 +58,17 @@ leave the Windows installation files alone. If your folder is still rejected,
 share the exact launcher error (including the size or checksum it reports),
 not your game files.
 
+## Display mode
+
+**Fit** is the default. To remove the port's display padding
+([#14](https://github.com/eendor/battle-realms-recomp/issues/14)), choose
+**Stretch to fill** from **Display settings** in the launcher or on the
+loading screen, or from **⚙ HUD → Display mode** in Launcher+HUD. On supported
+Android launchers (7.1+), you can also long-press the app icon and open
+**Display settings**. Stretch fills the window without cropping, but it can
+distort the image. A physical notch or rounded corners may still cover the
+edges.
+
 ## What's new in v0.9-byo-folder
 
 - **Clean vs Launcher+HUD Editions:** Choose between the Clean APK (boots straight into the game once your folder is configured) and the Launcher+HUD APK (Launcher Hub + customizable shortcut HUD).

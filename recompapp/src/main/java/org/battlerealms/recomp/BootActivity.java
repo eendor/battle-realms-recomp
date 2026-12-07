@@ -106,6 +106,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
     private static native void nativeSetRenderScale(int percent);
+    private static native void nativeSetStretchToFill(boolean stretch);
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
     private static native void nativeSetMapRotation(boolean enabled);
@@ -179,12 +180,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         super.onCreate(state);
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            WindowManager.LayoutParams layout = getWindow().getAttributes();
-            layout.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-            getWindow().setAttributes(layout);
-        }
+        applyDisplayMode();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().setDecorFitsSystemWindows(false);
         }
@@ -204,6 +200,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 @Override public void onHotkey(int hotkeyId) { nativeKey(KEY_HOTKEY, hotkeyId); }
                 @Override public void onOrderModsChanged(int mods) { nativeSetOrderMods(mods); }
                 @Override public void onMapRotationChanged(boolean enabled) { nativeSetMapRotation(enabled); }
+                @Override public void onDisplaySettings() { showDisplaySettings(); }
             });
         } else {
             hudOverlay = null;
@@ -259,6 +256,25 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             return extra;
         }
         return getSharedPreferences(LAUNCHER_PREFS, MODE_PRIVATE).getInt(PREF_FPS_LIMIT, 0);
+    }
+
+    private void applyDisplayMode() {
+        boolean stretch = DisplaySettingsActivity.stretchEnabled(this);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            WindowManager.LayoutParams layout = getWindow().getAttributes();
+            int cutoutMode = stretch && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ? WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                : WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            if (layout.layoutInDisplayCutoutMode != cutoutMode) {
+                layout.layoutInDisplayCutoutMode = cutoutMode;
+                getWindow().setAttributes(layout);
+            }
+        }
+        nativeSetStretchToFill(stretch);
+    }
+
+    private void showDisplaySettings() {
+        DisplaySettingsActivity.showModePicker(this, this::applyDisplayMode);
     }
 
     private String readDiagnosticsFile() {
@@ -593,6 +609,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return button;
     }
 
+    private Button makeDisplaySettingsButton() {
+        Button button = makeStyledButton(getString(R.string.recomp_display_settings),
+                0xFF2A2A34, 0xFFFFFFFF);
+        button.setOnClickListener(v -> showDisplaySettings());
+        return button;
+    }
+
     private void addLoadingScreen(FrameLayout root) {
         loading = new FrameLayout(this);
         loading.setBackgroundColor(Color.BLACK);
@@ -620,6 +643,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         loadingLabel.setPadding(0, dp(8), 0, 0);
         content.addView(loadingLabel);
 
+        LinearLayout.LayoutParams displayLp = new LinearLayout.LayoutParams(-2, -2);
+        displayLp.topMargin = dp(12);
+        content.addView(makeDisplaySettingsButton(), displayLp);
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 
@@ -730,6 +756,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(-2, -2);
         ebLp.topMargin = dp(10);
         card.addView(extraBtns, ebLp);
+
+        Button displayButton = makeDisplaySettingsButton();
+        displayButton.setTextSize(12f);
+        displayButton.setPadding(dp(14), dp(6), dp(14), dp(6));
+        LinearLayout.LayoutParams displayLp = new LinearLayout.LayoutParams(-2, -2);
+        displayLp.topMargin = dp(8);
+        card.addView(displayButton, displayLp);
         launcher.addView(wrapper, new ScrollView.LayoutParams(-1, -2));
         root.addView(launcher, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -958,6 +991,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        applyDisplayMode();
         resumed = true;
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
         if (wifi != null) {

@@ -50,7 +50,7 @@ enum {
 };
 
 typedef struct { float x, y; } Point;
-typedef struct { int x, y; } Pixel;
+typedef GlesPixel Pixel;
 typedef struct {
     int action, count;
     Point first, second;
@@ -184,18 +184,11 @@ void recomp_touch_event(int action, int pointers, float x, float y,
 }
 
 static bool contains(GlesRect rect, Point p) {
-    return p.x >= rect.left && p.x < rect.right && p.y >= rect.top && p.y < rect.bottom;
+    return gles_rect_contains(rect, p.x, p.y);
 }
 
 static Pixel map_point(GlesFrame frame, Point p) {
-    const GlesRect src = frame.source, dst = frame.destination;
-    float x = (p.x - dst.left) / (dst.right - dst.left);
-    float y = (p.y - dst.top) / (dst.bottom - dst.top);
-    int w = src.right - src.left, h = src.bottom - src.top;
-    return (Pixel){
-        src.left + (int)fminf(fmaxf(x, 0) * w, w - 1),
-        src.top + (int)fminf(fmaxf(y, 0) * h, h - 1),
-    };
+    return gles_frame_map_point(frame, p.x, p.y);
 }
 
 static uint32_t call(Cpu *cpu, uint32_t address, uint32_t self,
@@ -723,7 +716,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
     switch (event.action) {
     case AMOTION_EVENT_ACTION_DOWN:
         cancel_gesture(cpu);
-        if (!contains(frame.safe, event.first)) break;
+        if (!gles_frame_accepts_touch(frame, event.first.x, event.first.y)) break;
         gesture.start = event.first;
         gesture.start_pixel = p;
         gesture.start_ms = event.time_ms;

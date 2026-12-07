@@ -24,6 +24,13 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/recomp_shortcuts"/>
         </activity>
+        <!-- Static shortcuts start with CLEAR_TASK. Keep the game task intact. -->
+        <activity
+            android:name=".DisplaySettingsActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:taskAffinity="${applicationId}.displaySettings"/>
     </application>
 </manifest>

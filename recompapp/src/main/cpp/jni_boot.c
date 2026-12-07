@@ -18,6 +18,7 @@ void        win32_set_install_dir(const char *path);
 void        win32_set_runtime_dir(const char *path);
 void        win32_set_module_path(const char *path);
 void        win32_set_window_active(bool active);
+void        win32_set_sound_paused(bool paused);
 void        d3d_set_fps_limit(int fps);
 void        d3d_set_stretch_to_fill(bool stretch);
 void        guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use);
@@ -38,6 +39,8 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetActive(
     (void)env; (void)clazz;
     if (!active) recomp_touch_cancel();
     win32_set_window_active(active == JNI_TRUE);
+    // Silence the game while it is minimized or behind another app (#19).
+    win32_set_sound_paused(active != JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL

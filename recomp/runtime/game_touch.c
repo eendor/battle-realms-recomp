@@ -487,10 +487,13 @@ static void sample_groups(Cpu *cpu) {
         if (slot < TOUCH_GROUP_COUNT && !recomp_read32(unit + 0x3bc))
             occupied |= 1u << slot;
     }
+    // Control groups hold units only (#22). A building put in a group would
+    // take over the group's selection and leave its troops uncontrollable,
+    // so drop any building's group number however it was assigned.
     for (uint32_t building = call(cpu, 0x4db3b7, 0, 2, args); building;
          building = call(cpu, 0x4db3d0, 0, 2, args)) {
-        uint32_t slot = recomp_read32(building + 0x25c);
-        if (slot < TOUCH_GROUP_COUNT) occupied |= 1u << slot;
+        if (recomp_read32(building + 0x25c) < TOUCH_GROUP_COUNT)
+            recomp_write32(building + 0x25c, 0xFFFFFFFFu);
     }
     cpu->esp += 4;
     uint32_t selected = call(cpu, 0x5a7bfd, 0, 0, NULL);
@@ -528,6 +531,8 @@ static int group_at(TouchGroupBar bar, Point position) {
 
 static void group_command(Cpu *cpu, uint32_t command, int slot) {
     if (recomp_read32(GroupLocked)) return;
+    // Assign (0x5a793e) and add (0x5a7a3d) take units only, never a building (#22).
+    if ((command == 0x5a793e || command == 0x5a7a3d) && !recomp_read32(SelectedUnits)) return;
     uint32_t group = (uint32_t)slot;
     call(cpu, command, 0, 1, &group);
     next_group_sample = 0;

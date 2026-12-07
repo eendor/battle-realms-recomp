@@ -23,6 +23,7 @@ import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
+import android.hardware.input.InputManager;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -133,6 +134,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private ScrollView status;
     private SurfaceView gameSurface;
     private TextInputSink textInputSink;
+    private MouseCursorView mouseCursor;
+    private InputManager.InputDeviceListener mouseListener;
     private int lastTextSerial;
     private int gameMouseButtons;
     private boolean touchingSurface;
@@ -201,6 +204,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         surface.setOnHoverListener((v, e) -> onSurfaceMouse(e, e.getX(), e.getY()));
         surface.setOnGenericMotionListener((v, e) -> onSurfaceMouse(e, e.getX(), e.getY()));
         root.addView(surface, new FrameLayout.LayoutParams(-1, -1));
+        // Pointer arrow for a connected mouse only. Hidden until a mouse moves,
+        // and it never takes touches, so finger input reaches the surface.
+        mouseCursor = new MouseCursorView(this);
+        mouseCursor.setVisibility(View.GONE);
+        root.addView(mouseCursor, new FrameLayout.LayoutParams(-1, -1));
+        mouseListener = new InputManager.InputDeviceListener() {
+            @Override public void onInputDeviceAdded(int deviceId) { }
+            @Override public void onInputDeviceChanged(int deviceId) { }
+            @Override public void onInputDeviceRemoved(int deviceId) {
+                if (!mouseConnected()) mouseCursor.hide();
+            }
+        };
+        getSystemService(InputManager.class).registerInputDeviceListener(mouseListener, null);
         textInputSink = new TextInputSink(this);
         root.addView(textInputSink, new FrameLayout.LayoutParams(1, 1));
         if (BuildConfig.ENABLE_HUD) {
@@ -453,6 +469,24 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return super.dispatchKeyEvent(event);
     }
 
+    /** True if Android reports a physical mouse (not a virtual or touch device). */
+    private boolean mouseConnected() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_MOUSE))
+                return true;
+        }
+        return false;
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (mouseListener != null)
+            getSystemService(InputManager.class).unregisterInputDeviceListener(mouseListener);
+        mouseListener = null;
+        super.onDestroy();
+    }
+
     private boolean gameInputReady() {
         return resumed && surfaceReady && readyToBoot && !updateActive
             && sessionReport == null && hasWindowFocus() && nativeHasGuestFrame();
@@ -477,7 +511,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean onSurfaceMouse(MotionEvent event, float x, float y) {
-        if (!isMouse(event) || !gameInputReady()) return false;
+        if (!isMouse(event)) return false;
+        // Show the pointer on any mouse motion, even before the game is ready.
+        if (mouseCursor != null) {
+            int shown = event.getActionMasked();
+            if (shown == MotionEvent.ACTION_HOVER_EXIT || shown == MotionEvent.ACTION_CANCEL)
+                mouseCursor.hide();
+            else if (mouseConnected())
+                mouseCursor.moveTo(x, y);
+        }
+        if (!gameInputReady()) return false;
         if (touchingSurface) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_HOVER_EXIT) {
@@ -1161,6 +1204,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {
         if (isMouse(event)) return onSurfaceMouse(event, event.getX(), event.getY());
+        // A finger takes over from the mouse pointer.
+        if (mouseCursor != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) mouseCursor.hide();
         if (!resumed || !surfaceReady || !readyToBoot) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {

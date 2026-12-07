@@ -68,6 +68,11 @@ static TouchEvent events[QUEUE_SIZE];
 static unsigned event_count;
 static TouchKey key_events[KEY_QUEUE_SIZE];
 static unsigned key_event_count;
+// Mouse secondary clicks; the wheel is accumulated into one value per frame.
+enum { MOUSE_ORDER_QUEUE_SIZE = 8 };
+static Point mouse_orders[MOUSE_ORDER_QUEUE_SIZE];
+static unsigned mouse_order_count;
+static float mouse_wheel_steps;
 static _Atomic bool touch_enabled;
 static _Atomic bool back_pending;
 static _Atomic uint32_t text_input_serial;
@@ -162,6 +167,21 @@ void recomp_touch_cancel(void) {
     pthread_mutex_lock(&event_lock);
     events[0] = (TouchEvent){ .action = AMOTION_EVENT_ACTION_CANCEL };
     event_count = 1;
+    pthread_mutex_unlock(&event_lock);
+}
+
+void recomp_touch_mouse_order(float x, float y) {
+    if (!recomp_touch_enabled()) return;
+    pthread_mutex_lock(&event_lock);
+    if (mouse_order_count < MOUSE_ORDER_QUEUE_SIZE)
+        mouse_orders[mouse_order_count++] = (Point){x, y};
+    pthread_mutex_unlock(&event_lock);
+}
+
+void recomp_touch_mouse_wheel(float steps) {
+    if (!recomp_touch_enabled() || !isfinite(steps)) return;
+    pthread_mutex_lock(&event_lock);
+    mouse_wheel_steps += steps;
     pthread_mutex_unlock(&event_lock);
 }
 
@@ -1013,11 +1033,50 @@ static void fix_main_menu_labels(Cpu *cpu) {
     }
 }
 
+// Zoom by wheel steps inside the same range the pinch gesture uses.
+static void mouse_wheel_zoom(Cpu *cpu, float steps) {
+    uint32_t panel = top_panel(active_desk());
+    if (!steps || !world_ready(panel) || !recomp_read32(CameraEnabled) ||
+        recomp_read32(CameraLocked))
+        return;
+    float a = guest_float(CameraZoomNear), b = guest_float(CameraZoomFar);
+    float lo = fminf(a, b), hi = fmaxf(a, b);
+    if (!(lo > 0 && hi >= lo && isfinite(hi))) return;
+    float current = guest_float(CameraZoom);
+    float zoom = current * powf(0.9f, steps);  // wheel up zooms in
+    zoom = fminf(fmaxf(isfinite(zoom) ? zoom : hi, lo), hi);
+    if (zoom != current) {
+        cpu->xmm[1].f32[0] = zoom;
+        call(cpu, 0x515902, 0, 0, NULL);
+    }
+}
+
+// Right click: the original contextual order for the current selection at the
+// pointer. Ignored over the HUD, during placement, or mid-gesture.
+static void mouse_order(Cpu *cpu, GlesFrame frame, Point at) {
+    uint32_t panel = top_panel(active_desk());
+    if (gesture.mode != Idle || !world_ready(panel) || recomp_read32(Placing)) return;
+    if (!contains(frame.destination, at) || !gles_frame_accepts_touch(frame, at.x, at.y)) return;
+    Pixel p = map_point(frame, at);
+    if (hud_hit(cpu, p)) return;
+    world_point(p);
+    if (has_selection() || recomp_read32(Targeting)) {
+        last_deselect_ptr = 0;
+        smart_order(cpu);
+    }
+}
+
 void recomp_touch_frame(Cpu *cpu) {
     if (!recomp_touch_enabled()) return;
     TouchEvent batch[QUEUE_SIZE];
     TouchKey key_batch[KEY_QUEUE_SIZE];
+    Point order_batch[MOUSE_ORDER_QUEUE_SIZE];
     pthread_mutex_lock(&event_lock);
+    unsigned ocount = mouse_order_count;
+    memcpy(order_batch, mouse_orders, ocount * sizeof(*mouse_orders));
+    mouse_order_count = 0;
+    float wheel = mouse_wheel_steps;
+    mouse_wheel_steps = 0;
     unsigned count = event_count;
     memcpy(batch, events, count * sizeof(*events));
     event_count = 0;
@@ -1048,6 +1107,12 @@ void recomp_touch_frame(Cpu *cpu) {
         }
         sample_groups(cpu);
     }
+    if (ocount) {
+        GlesFrame frame = gles_presented_frame();
+        for (unsigned i = 0; i < ocount; ++i) mouse_order(cpu, frame, order_batch[i]);
+        sample_groups(cpu);
+    }
+    mouse_wheel_zoom(cpu, wheel);
     for (unsigned i = 0; i < kcount; ++i) {
         TouchKey k = key_batch[i];
         switch (k.kind) {

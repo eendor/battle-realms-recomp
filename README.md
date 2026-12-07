@@ -25,8 +25,8 @@ unaffiliated with Ed Del Castillo or Liquid Entertainment.
 
 **Zero copyrighted game files and zero download URLs are included in this branch
 or in the BYO-Folder APKs.** You supply your own PC *Battle Realms: Zen Edition*
-folder on your phone and the launcher runs it directly in-place without copying
-or modifying your game files.
+folder on your phone. The launcher runs the game from that Android copy without
+making a second copy.
 
 ## Download (Bring-Your-Own-Folder Edition)
 
@@ -44,9 +44,10 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
-   - Your game files are read directly in-place, without a second copy.
-   - Writes (saves, profiles, settings, `workbook.cache`) go cleanly into app-private storage so your PC folder is never modified.
-   - First boot builds the one-time `workbook.cache`; subsequent launches restore it in milliseconds.
+   - Folder validation is read-only. The game can still write saves and settings
+     to the Android copy during play, so keep your original PC folder separate.
+   - The bundled Steam runtime and newly written workbook caches are stored in
+     app-private storage.
 
 ### If the folder is rejected
 
@@ -59,6 +60,8 @@ share the exact launcher error (including the size or checksum it reports),
 not your game files.
 
 ## Display mode
+
+This option is in the source and is not included in the published v0.9 BYO APKs.
 
 **Fit** is the default. To remove the port's display padding
 ([#14](https://github.com/eendor/battle-realms-recomp/issues/14)), choose

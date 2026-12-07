@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "recomp_diag.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
@@ -220,6 +221,7 @@ bool d3d_upload_image(D3dImage *image) {
                 size_t slice = (size_t)sub->width * sub->height * 4;
                 uint8_t *rgba = tex_scratch_buf(slice * sub->depth);
                 if (!rgba) return false;
+                recomp_diag_note(DIAG_WORK_UPLOAD_BYTES, slice * sub->depth);
                 for (unsigned z = 0; z < sub->depth; ++z)
                     d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
                                 sub->width, sub->height, rgba + slice * z);
@@ -330,6 +332,7 @@ static bool read_shadow(D3dSurface *view) {
     if (!make_shadow(sub)) return false;
     if (!sub->gpu_written) return true;
     if (view->image->format->block != 1 || view->image->format->depth) return false;
+    recomp_diag_note(DIAG_WORK_READBACK, 1);
     uint8_t *pixels = malloc((size_t)sub->width * sub->height * 4);
     if (!pixels) return false;
     GLuint fbo;

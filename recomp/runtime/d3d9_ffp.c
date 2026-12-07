@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "recomp_diag.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
@@ -384,6 +385,7 @@ static GLuint compile(GLenum type, const char *text) {
 }
 
 GLuint d3d_link_program(const char *vertex, const char *fragment) {
+    recomp_diag_note(DIAG_WORK_SHADER, 1);
     GLuint vs = compile(GL_VERTEX_SHADER, vertex);
     GLuint ps = compile(GL_FRAGMENT_SHADER, fragment);
     GLuint program = 0;

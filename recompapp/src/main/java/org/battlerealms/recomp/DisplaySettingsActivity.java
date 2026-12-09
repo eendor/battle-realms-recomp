@@ -1,22 +1,16 @@
 package org.battlerealms.recomp;
 
 import android.app.Activity;
-import android.app.ActivityManager;
-import android.content.Intent;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import java.util.ArrayList;
-import java.util.Arrays;
-import java.util.List;
 
 /** App-icon entry point for display settings, including builds without a HUD. */
 public final class DisplaySettingsActivity extends Activity {
     private static final String PREFS = "recomp-display";
     private static final String STRETCH = "stretch_to_fill";
-    private static final String SCALE = "render_scale";
-    private static final int[] SCALES = {0, 100, 75, 60};
+    // FPS limit and counter are changed from the in-game HUD menu only (#23).
     private static final String FPS_LIMIT = "fps_limit";
     private static final String FPS_COUNTER = "fps_counter";
     private static final int[] FPS_LIMITS = {0, 30, 45, 60, 90, 120};
@@ -28,15 +22,6 @@ public final class DisplaySettingsActivity extends Activity {
 
     static boolean stretchEnabled(Context context) {
         return preferences(context).getBoolean(STRETCH, false);
-    }
-
-    static int renderScale(Context context) {
-        int saved = preferences(context).getInt(SCALE, 0);
-        if (saved == 60 || saved == 75 || saved == 100) return saved;
-        ActivityManager manager = context.getSystemService(ActivityManager.class);
-        ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
-        manager.getMemoryInfo(memory);
-        return manager.isLowRamDevice() || memory.totalMem <= (4L << 30) ? 75 : 100;
     }
 
     /** 0 means Auto/VSync. */
@@ -95,54 +80,6 @@ public final class DisplaySettingsActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
-        showSettings();
-    }
-
-    private void showSettings() {
-        List<String> options = new ArrayList<>(Arrays.asList(
-            "Display mode: " + (stretchEnabled(this) ? "Stretch to fill" : "Fit"),
-            "Render resolution: " + renderScale(this) + "%",
-            "FPS limit: " + fpsLimitLabel(fpsLimit(this)),
-            "FPS counter: " + (fpsCounterEnabled(this) ? "On" : "Off"),
-            "Test mouse and keyboard",
-            "Share performance diagnostics"
-        ));
-        if (getResources().getBoolean(R.bool.recomp_enable_mods)) options.add("Mods and custom maps");
-        new AlertDialog.Builder(this, THEME)
-            .setTitle(R.string.recomp_display_settings)
-            .setItems(options.toArray(new String[0]), (d, which) -> {
-                switch (which) {
-                    case 0 -> showModePicker(this, null).setOnDismissListener(done -> showSettings());
-                    case 1 -> showResolutionPicker();
-                    case 2 -> showFpsLimitPicker(this, null, this::showSettings);
-                    case 3 -> {
-                        setFpsCounterEnabled(this, !fpsCounterEnabled(this));
-                        showSettings();
-                    }
-                    case 4 -> InputTest.show(this, this::showSettings);
-                    case 5 -> BootActivity.showDiagnostics(this, this::showSettings);
-                    case 6 -> { startActivity(new Intent(this, ModManagerActivity.class)); finish(); }
-                }
-            })
-            .setNegativeButton("Done", (d, w) -> finish())
-            .setOnCancelListener(d -> finish())
-            .show();
-    }
-
-    private void showResolutionPicker() {
-        String[] labels = {"Auto (75% on low-RAM or up to 4 GB)", "100% - Native",
-                           "75% - Balanced", "60% - Lower GPU load"};
-        int saved = preferences(this).getInt(SCALE, 0);
-        int checked = 0;
-        for (int i = 0; i < SCALES.length; ++i) if (SCALES[i] == saved) checked = i;
-        new AlertDialog.Builder(this, THEME)
-            .setTitle("Render resolution (next game start)")
-            .setSingleChoiceItems(labels, checked, (d, which) -> {
-                preferences(this).edit().putInt(SCALE, SCALES[which]).apply();
-                d.dismiss();
-            })
-            .setNegativeButton("Cancel", null)
-            .setOnDismissListener(d -> showSettings())
-            .show();
+        showModePicker(this, null).setOnDismissListener(dialog -> finish());
     }
 }

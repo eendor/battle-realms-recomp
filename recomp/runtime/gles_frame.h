@@ -12,28 +12,6 @@ typedef struct {
     bool stretched;
 } GlesFrame;
 
-// The game needs an even render size and a 600-line minimum for its desktop UI.
-static inline bool gles_scaled_size(uint32_t *width, uint32_t *height, int pct) {
-    uint32_t w = *width, h = *height;
-    if (!w || !h) return false;
-    if (pct < 100) {
-        w = (uint32_t)(((uint64_t)w * (uint64_t)pct + 50u) / 100u);
-        h = (uint32_t)(((uint64_t)h * (uint64_t)pct + 50u) / 100u);
-    }
-    uint32_t max = w > h ? w : h;
-    if (max > 4096) {
-        w = (uint32_t)((uint64_t)w * 4096u / max);
-        h = (uint32_t)((uint64_t)h * 4096u / max);
-    }
-    if (h && h < 600 && w * 600u <= 4096u * h) {
-        w = (w * 600u + h / 2u) / h;
-        h = 600;
-    }
-    *width = w & ~1u;
-    *height = h & ~1u;
-    return *width != 0 && *height != 0;
-}
-
 // Keep the guest backbuffer and the Android HUD's safe area unchanged. Only
 // the destination of the final blit changes when stretching is enabled.
 static inline GlesFrame gles_frame_layout(GlesRect source, GlesRect safe,

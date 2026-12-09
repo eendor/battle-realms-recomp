@@ -29,8 +29,6 @@ uint32_t guest_alloc_zeroed(uint32_t size);
 
 static char g_install_dir[512] = ".";
 static char g_runtime_dir[512] = "";
-// Written once before any guest threads start; the selected pack stays mounted until exit.
-static char g_mod_dir[512], g_mod_cache_dir[512];
 static char g_current_dir[MAX_PATH_LEN];
 static pthread_mutex_t g_path_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -45,20 +43,6 @@ const char *win32_get_install_dir(void) {
 void win32_set_runtime_dir(const char *path) {
     snprintf(g_runtime_dir, sizeof(g_runtime_dir), "%s", path ? path : "");
 }
-
-void win32_set_mod_pack(const char *pack) {
-    g_mod_dir[0] = g_mod_cache_dir[0] = 0;
-    if (!pack || !*pack) return;
-    if (snprintf(g_mod_dir, sizeof(g_mod_dir), "%s/data", pack) >= (int)sizeof(g_mod_dir)) {
-        g_mod_dir[0] = 0;
-        return;
-    }
-    char workbook[MAX_PATH_LEN];
-    snprintf(workbook, sizeof(workbook), "%s/battle realms.xlsx", g_mod_dir);
-    if (access(workbook, F_OK) == 0) snprintf(g_mod_cache_dir, sizeof(g_mod_cache_dir), "%s", pack);
-}
-
-const char *win32_get_mod_cache_dir(void) { return g_mod_cache_dir; }
 
 const char *win32_get_runtime_dir(void) {
     return g_runtime_dir;
@@ -150,7 +134,13 @@ static int resolve_component(const char *dir, const char *name,
 
 // Builds a host path from a guest path. Tries the direct translation first,
 // because that is the common case and costs no directory reads.
-static int translate_base(char *relative, char *out, size_t out_size) {
+static int translate_path(const char *guest, char *out, size_t out_size) {
+    char relative[MAX_PATH_LEN];
+    out[0] = 0;
+    if (!guest || !relative_path(guest, relative, sizeof(relative))) {
+        out[0] = 0;
+        return 0;
+    }
     const char *base_dir = is_runtime_relative(relative) ? g_runtime_dir : g_install_dir;
     if (snprintf(out, out_size, "%s/%s", base_dir, relative) >= (int)out_size) {
         out[0] = 0;
@@ -183,25 +173,6 @@ static int translate_base(char *relative, char *out, size_t out_size) {
     }
     if (snprintf(out, out_size, "%s", built) >= (int)out_size) { out[0] = 0; return 0; }
     return 1;
-}
-
-// The importer stores only game data under ASCII-folded relative paths. A miss
-// costs one lookup, not a case-insensitive directory walk for every base read.
-static int mod_path(const char *root, const char *relative, char *out, size_t size) {
-    if (!root[0] || snprintf(out, size, "%s/%s", root, relative) >= (int)size) return 0;
-    for (char *p = out + strlen(root) + 1; *p; ++p)
-        if (*p >= 'A' && *p <= 'Z') *p += 'a' - 'A';
-    return access(out, F_OK) == 0;
-}
-
-static int translate_path(const char *guest, char *out, size_t out_size) {
-    char relative[MAX_PATH_LEN];
-    if (!guest || !relative_path(guest, relative, sizeof(relative))) {
-        out[0] = 0;
-        return 0;
-    }
-    if (relative[0] && mod_path(g_mod_dir, relative, out, out_size)) return 1;
-    return translate_base(relative, out, out_size);
 }
 
 // Shared entry point for other Win32 files (profile, module) so there is one
@@ -830,12 +801,9 @@ static void set_current_directory(Cpu *cpu, const char *guest) {
     pthread_mutex_lock(&g_path_lock);
     size_t rlen = strlen(g_runtime_dir);
     size_t ilen = strlen(g_install_dir);
-    size_t mlen = strlen(g_mod_dir);
     const char *relative = path;
     if (rlen && strncmp(path, g_runtime_dir, rlen) == 0 && (path[rlen] == '/' || path[rlen] == '\0'))
         relative = path + rlen;
-    else if (mlen && strncmp(path, g_mod_dir, mlen) == 0 && path[mlen] == '/')
-        relative = path + mlen;
     else if (ilen && strncmp(path, g_install_dir, ilen) == 0 && (path[ilen] == '/' || path[ilen] == '\0'))
         relative = path + ilen;
     if (*relative == '/') ++relative;
@@ -934,8 +902,8 @@ WIN32_IMPORT(kernel32, GetVolumeInformationA) {
 // as "everything", including names with no dot. The directory part goes
 // through the same case-insensitive translation as file opens.
 typedef struct {
-    DIR  *dir, *mod;
-    char  path[MAX_PATH_LEN], mod_path[MAX_PATH_LEN];
+    DIR  *dir;
+    char  path[MAX_PATH_LEN];   // host directory
     char  pattern[256];         // wildcard, already normalised
 } FindState;
 
@@ -978,40 +946,22 @@ static int open_find(const char *guest, FindState *state) {
     snprintf(state->pattern, sizeof(state->pattern), "%s",
              strcmp(pattern, "*.*") == 0 ? "*" : pattern);
 
-    char relative[MAX_PATH_LEN];
-    if (!relative_path(split == copy ? "\\" : split ? copy : ".", relative, sizeof(relative))) return 0;
-    if (mod_path(g_mod_dir, relative, state->mod_path, sizeof(state->mod_path)))
-        state->mod = opendir(state->mod_path);
-    translate_base(relative, state->path, sizeof(state->path));
+    translate_path(split == copy ? "\\" : split ? copy : ".", state->path, sizeof(state->path));
     state->dir = opendir(state->path);
-    return state->dir || state->mod;
+    return state->dir != NULL;
 }
 
-static void close_find(FindState *state) {
-    if (!state) return;
-    if (state->dir) closedir(state->dir);
-    if (state->mod) closedir(state->mod);
-    free(state);
-}
-
-// Enumerate mod entries first. Suppress a shadowed base entry even when the
-// names differ in case; new maps and unmodified stock maps must both be listed.
-static int next_match(FindState *state, char *name, size_t name_size, struct stat *st) {
-    for (int layer = 0; layer < 2; ++layer) {
-        DIR *dir = layer == 0 ? state->mod : state->dir;
-        if (!dir) continue;
-        const char *parent = layer == 0 ? state->mod_path : state->path;
-        struct dirent *entry;
-        while ((entry = readdir(dir)) != NULL) {
-            if (!wildcard_match(state->pattern, entry->d_name)) continue;
-            char full[MAX_PATH_LEN * 2];
-            if (layer == 1 && state->mod && mod_path(state->mod_path, entry->d_name, full, sizeof(full)))
-                continue;
-            snprintf(full, sizeof(full), "%s/%s", parent, entry->d_name);
-            if (stat(full, st) != 0) continue;
-            snprintf(name, name_size, "%s", entry->d_name);
-            return 1;
-        }
+// Advances to the next entry matching the pattern; returns 0 at the end.
+static int next_match(FindState *state, char *name, size_t name_size,
+                      struct stat *st) {
+    struct dirent *entry;
+    while ((entry = readdir(state->dir)) != NULL) {
+        if (!wildcard_match(state->pattern, entry->d_name)) continue;
+        char full[MAX_PATH_LEN * 2];
+        snprintf(full, sizeof(full), "%s/%s", state->path, entry->d_name);
+        if (stat(full, st) != 0) continue;
+        snprintf(name, name_size, "%s", entry->d_name);
+        return 1;
     }
     return 0;
 }
@@ -1045,7 +995,8 @@ static void find_first(Cpu *cpu, const char *guest, uint32_t data, int wide,
     struct stat st;
     if (!state || !open_find(guest, state) ||
         !next_match(state, name, sizeof(name), &st)) {
-        close_find(state);
+        if (state && state->dir) closedir(state->dir);
+        free(state);
         win32_set_last_error(ERROR_FILE_NOT_FOUND);
         return_stdcall(cpu, INVALID_HANDLE_VALUE, argc);
         return;
@@ -1054,7 +1005,10 @@ static void find_first(Cpu *cpu, const char *guest, uint32_t data, int wide,
     else      write_find_data_a(data, name, &st);
 
     uint32_t handle = win32_handle_create_find(state);
-    if (handle == INVALID_HANDLE_VALUE) close_find(state);
+    if (handle == INVALID_HANDLE_VALUE) {
+        closedir(state->dir);
+        free(state);
+    }
     win32_set_last_error(handle == INVALID_HANDLE_VALUE
         ? ERROR_NOT_ENOUGH_MEMORY : ERROR_SUCCESS);
     return_stdcall(cpu, handle, argc);
@@ -1113,6 +1067,7 @@ WIN32_IMPORT(kernel32, FindClose) {
         return_stdcall(cpu, 0, 1);
         return;
     }
-    close_find(state);
+    closedir(state->dir);
+    free(state);
     return_stdcall(cpu, 1, 1);
 }

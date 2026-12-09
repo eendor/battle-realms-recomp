@@ -4,13 +4,17 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11-blue?style=flat-square)](#android-v011)
+[![Status](https://img.shields.io/badge/status-last%20development%20release-lightgrey?style=flat-square)](#whats-new-in-v010-recomp)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11:** [Download an APK](#android-downloads) or read [what changed](#android-v011).
-
-The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
+> [!IMPORTANT]
+> **v0.10 is the last development release. Starting around December 17, 2026,
+> this project will no longer be actively maintained.** Issues are closed and locked.
+> Anyone who wants to keep maintaining it can fork the repository.
+>
+> It's built with paid development tool subscriptions. If you'd like work to continue,
+> please support it on [Ko-fi](https://ko-fi.com/X0E22BZ8QV). Donations keep those subscriptions running.
 
 This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -24,49 +28,34 @@ unaffiliated with Ed Del Castillo or Liquid Entertainment.
 
 **Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
 (`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
-**GOG and Steam editions:** [GOG's Battle Realms + Winter of the Wolf](https://www.gog.com/en/game/battle_realms_winter_of_the_wolf) is the classic release. The executable fingerprint above identifies the supported [Zen Edition](https://store.steampowered.com/app/1025600/) build (Steam app ID 1025600). Neither the classic GOG executable nor newer DX11 Zen executables can replace it. Compatibility is determined by the executable and data, not by the folder name.
+> **Note on Steam updates:** Newer Steam builds updated to **DirectX 11** are **not** compatible with this DirectX 9 static recompilation.
 
-The launcher APK contains the ARM64 recompiled runtime and the compatibility files, but not the PC game executable or the downloadable game-data archive. The lift, caches and data pack are staged locally under `build/`.
+**No copyrighted game files are included in this source repository or in the
+Launcher APK.** IDA databases, generated C, compiled game binaries, pre-built
+workbook caches and game data archives are built or staged locally under
+`build/` from your own installation.
 
-## Android downloads
+## Download
 
-| v0.11 APK | What happens on launch | Import Mod |
-| --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-recomp/BattleRealmsRecomp-v0.11-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-recomp/BattleRealmsRecomp-v0.11-launcher-hud.apk) | Opens the launcher hub; can download game data. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-byo-folder/BattleRealmsRecomp-v0.11-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-byo-folder/BattleRealmsRecomp-v0.11-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
-
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-byo-folder)
+- **[BattleRealmsRecomp-v0.10-clean.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.10-recomp/BattleRealmsRecomp-v0.10-clean.apk)** — default: boots straight into the game, no launcher popup, no HUD buttons
+- **[BattleRealmsRecomp-v0.10-launcher-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.10-recomp/BattleRealmsRecomp-v0.10-launcher-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
-Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
+Install with `adb install -r <apk>` or by opening the APK on your phone. Both
+APKs share the package name `org.battlerealms.recomp`, so you can switch
+editions without losing saves or downloaded game data. Updating in-place—or
+choosing **"Keep app data"** on Android 10+ when uninstalling—keeps all your
+downloaded game data and saves with zero re-downloading. Future updates are
+also delivered automatically via the built-in in-app updater, which follows the
+edition you installed.
 
-**Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
-
-**First launch:** The standard editions include five game-data mirrors with HTTP resume and failover. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
-
-## Android v0.11
-
-### Frame drops on low-end devices
-
-Open **Display settings** from the loading screen, the app-icon shortcut (Android 7.1+), or the Launcher+HUD settings. Both APK editions offer the same render-resolution, FPS limit and counter controls.
-
-- **Auto** uses 75% render resolution on Android low-RAM devices or devices reporting up to 4 GiB of RAM, and 100% elsewhere. Choose **60%** to reduce GPU work further, or **100%** for native detail. The game keeps its 600-line UI minimum. Resolution changes take effect on the next game start; input still covers the full display in Fit and Stretch.
-- Fixed a render-thread handoff that could leave the game sitting on its splash screen. The ARM64 emulator reached the main menu and rendered a skirmish after the change, with a map pack enabled, 60% render resolution and a 30 FPS cap.
-- For an uneven match, try **75% and a 30 FPS cap** first. The FPS counter now measures complete frame intervals, including display and limiter waits. **Display settings → Share performance diagnostics** includes render/display size, five-second average FPS, 95th-percentile and worst frame times. Reports are written off the render thread. To report a drop, include the map, unit count, render resolution and cap along with the report. Lower resolution helps GPU-bound scenes; it does not remove simulation bottlenecks.
-
-### Mods, maps and Steam Workshop transfers
-
-Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose active pack** and restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Choose **Unmodified game** to turn a pack off. Only one pack is active at a time; importing does not overwrite the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
-
-- **[ModDB](https://www.moddb.com/games/battle-realms/mods) / [Nexus Mods](https://www.nexusmods.com/battlerealmszenedition):** use a data-only ZIP for Zen 1.60.1, a loose `.bre` / `.sam` map, or a compatible gameplay `.xlsx`. For 7z/RAR, extract on your computer and ZIP the game data folders. A ZIP may have a wrapper folder; for example `MyMod/Textures/Textures.H2O` replaces the stock archive, while `Levels/My Map.bre` adds a map. Supported asset folders are `Levels`, `AIProfiles`, `Effects`, `Interface`, `Models`, `Sound`, `Terrain` and `Textures`.
-- **[Steam Workshop](https://steamcommunity.com/app/1025600/workshop/):** install the item through Steam on your PC and transfer the compatible map, workbook or data ZIP to Android. Workshop-enabled PC builds also use the game's `Levels` and `Mods` folders. This Android build does not sign in to Steam or sync subscriptions. Items that require newer game logic will not work.
-- A gameplay workbook is mounted as `Battle Realms.xlsx`. Its first boot may take longer while the game builds that pack's own caches. Windows EXEs, DLLs, trainers, installers, replacement engines and classic-version database mods are not supported. A successful import confirms file layout, not gameplay compatibility. Use the same game data on every device in multiplayer.
-
-### Mouse and keyboard
-
-Use **Display settings → Test mouse and keyboard** to check the buttons, wheel, and physical key codes Android delivers. In game, left click uses the existing tap/drag controls, right click issues a contextual order, and the wheel zooms. Physical Shift/Ctrl/Alt are captured with right clicks; keyboard events support both DirectInput record sizes. Leaving the app or disconnecting an active device releases held inputs. On the ARM64 Android 8.1 emulator, the panel recognized injected mouse taps and keyboard events. Android's file picker imported a real map pack, and mouse clicks opened New Game and started a skirmish. Physical USB/Bluetooth play and low-end handset frame rates still need verification.
+> **First launch note:** Both APKs contain zero game assets (~76 MB). On first
+> launch the app automatically downloads the game data archive (~1.84 GB) with
+> mirror failover and HTTP resume support, extracts it into app-private storage
+> (including the pre-built boot caches), and deletes the temporary archive
+> automatically so your phone never wastes double storage. Later launches
+> restore those caches and boot straight into *Battle Realms*.
 
 ## Display mode
 
@@ -80,7 +69,7 @@ A physical notch or rounded corners may still cover the edges.
 
 ## What's new in v0.10-recomp
 
-These were the changes in the public v0.10 release.
+This is the last development release.
 
 - **Mouse and keyboard (#15):** A connected mouse shows a pointer. Left click selects and presses buttons, right click gives the contextual order, and the wheel zooms. Keys from a physical keyboard reach the game. Touch keeps working, and the pointer hides when a finger touches the screen.
 - **Display mode (#14):** Choose **Fit** (the default) or **Stretch to fill**. See [Display mode](#display-mode).

@@ -1,5 +1,6 @@
 package org.battlerealms.recomp;
 
+import android.view.InputDevice;
 import android.view.KeyEvent;
 
 /** Maps Android key identities, not Linux scan codes or typed characters, to DIK. */
@@ -14,6 +15,11 @@ final class HardwareKeys {
     private static final int[] NUMPAD = {
         0x52, 0x4f, 0x50, 0x51, 0x4b, 0x4c, 0x4d, 0x47, 0x48, 0x49
     };
+
+    static boolean isHardware(KeyEvent event) {
+        return event.isFromSource(InputDevice.SOURCE_KEYBOARD)
+            && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0;
+    }
 
     static int directInputCode(int code) {
         if (code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z)

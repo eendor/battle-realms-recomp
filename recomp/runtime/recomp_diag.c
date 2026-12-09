@@ -6,6 +6,8 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <time.h>
 
@@ -30,10 +32,12 @@ static double   g_last_avg_fps;
 static double   g_last_min_fps;
 static double   g_last_max_ms;
 static double   g_last_avg_draws;
+// One-ms buckets for the recent window; dt_ns above 5 s is already excluded.
+static unsigned g_frame_ms[5001], g_last_p95_ms;
 static uint64_t g_stutter_frames_33ms;
 static uint64_t g_stutter_frames_50ms;
 static int      g_render_w, g_render_h, g_disp_w, g_disp_h;
-static int      g_fps_limit, g_render_scale = 75;
+static int      g_fps_limit, g_render_scale = 100;
 static int64_t  g_last_flush_ns;
 
 // Per-frame work counters and how many >50 ms frames coincided with each.
@@ -59,17 +63,56 @@ static int64_t diag_now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
-static void flush_locked(void) {
+typedef struct {
+    char path[576], text[3072];
+} DiagReport;
+
+static DiagReport pending_report;
+static pthread_cond_t report_ready = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t report_written = PTHREAD_COND_INITIALIZER;
+static unsigned long report_version, written_version;
+static bool writer_started;
+
+static void write_report(const DiagReport *report) {
+    char temp[sizeof(report->path) + 8];
+    snprintf(temp, sizeof(temp), "%s.XXXXXX", report->path);
+    int fd = mkstemp(temp);
+    if (fd < 0) return;
+    FILE *file = fdopen(fd, "w");
+    bool ok = false;
+    if (file) {
+        ok = fputs(report->text, file) >= 0;
+        if (fclose(file) != 0) ok = false;
+    } else close(fd);
+    if (!ok || rename(temp, report->path) != 0) unlink(temp);
+}
+
+static void *report_writer(void *unused) {
+    (void)unused;
+    pthread_mutex_lock(&g_diag_lock);
+    for (;;) {
+        while (written_version == report_version) pthread_cond_wait(&report_ready, &g_diag_lock);
+        DiagReport snapshot = pending_report;
+        unsigned long version = report_version;
+        pthread_mutex_unlock(&g_diag_lock);
+        write_report(&snapshot);
+        pthread_mutex_lock(&g_diag_lock);
+        written_version = version;
+        pthread_cond_broadcast(&report_written);
+    }
+    return NULL;
+}
+
+// Keep slow flash storage off the render thread. A newer report can replace a
+// pending one; explicit flushes still wait until their version (or later) is saved.
+static void publish_locked(bool wait) {
     const char *dir = win32_get_runtime_dir();
     if (!dir || !dir[0]) dir = win32_get_install_dir();
     if (!dir || !dir[0]) return;
-    char path[512];
-    snprintf(path, sizeof(path), "%s/diagnostics.txt", dir);
-    FILE *f = fopen(path, "wb");
-    if (!f) return;
+    snprintf(pending_report.path, sizeof(pending_report.path), "%s/diagnostics.txt", dir);
     double session_max_ms = (double)g_session_max_ns / 1e6;
     double avg_draws_all = g_total_frames ? (double)g_total_draws / (double)g_total_frames : 0.0;
-    fprintf(f,
+    snprintf(pending_report.text, sizeof(pending_report.text),
             "=== Battle Realms Android Recomp Diagnostics ===\n"
             "GPU Renderer: %s\n"
             "GLES Version: %s\n"
@@ -78,6 +121,7 @@ static void flush_locked(void) {
             "--- Performance Metrics ---\n"
             "Total Frames: %" PRIu64 "\n"
             "Recent Avg FPS: %.1f\n"
+            "Recent P95 Frame: %u ms\n"
             "Recent Worst Frame: %.1f ms (%.1f FPS)\n"
             "Session Worst Frame: %.1f ms\n"
             "Stutter Frames (>33ms / >50ms): %" PRIu64 " / %" PRIu64 "\n"
@@ -95,7 +139,7 @@ static void flush_locked(void) {
             g_render_scale, g_render_w, g_render_h, g_disp_w, g_disp_h,
             g_fps_limit > 0 ? "Capped" : "Auto/VSync", g_fps_limit,
             g_total_frames,
-            g_last_avg_fps,
+            g_last_avg_fps, g_last_p95_ms,
             g_last_max_ms, g_last_min_fps,
             session_max_ms,
             g_stutter_frames_33ms, g_stutter_frames_50ms,
@@ -104,7 +148,18 @@ static void flush_locked(void) {
             g_total_shaders, g_total_readbacks,
             g_cache_status[0], g_cache_status[1],
             g_stop_reason, g_stop_detail[0] ? g_stop_detail : "(running / clean exit)");
-    fclose(f);
+    if (!writer_started) {
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, report_writer, NULL) != 0) {
+            if (wait) write_report(&pending_report);
+            return;
+        }
+        pthread_detach(thread);
+        writer_started = true;
+    }
+    unsigned long version = ++report_version;
+    pthread_cond_signal(&report_ready);
+    while (wait && written_version < version) pthread_cond_wait(&report_written, &g_diag_lock);
 }
 
 void recomp_diag_set_gpu(const char *renderer, const char *version) {
@@ -122,7 +177,7 @@ void recomp_diag_record_cache(unsigned slot, bool hit, uint64_t ms, const char *
              hit ? "HIT" : "MISS", ms,
              (detail && detail[0]) ? " — " : "",
              (detail && detail[0]) ? detail : "");
-    flush_locked();
+    publish_locked(true);
     pthread_mutex_unlock(&g_diag_lock);
 }
 
@@ -152,6 +207,7 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
     ++g_total_frames;
     g_total_draws += draws;
     ++g_win_frames;
+    ++g_frame_ms[(dt_ns + 999999) / 1000000];
     g_win_draws += draws;
     g_win_ns += dt_ns;
     if (dt_ns > g_win_max_ns) g_win_max_ns = dt_ns;
@@ -176,7 +232,13 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
                            "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%)",
                            g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
                            g_render_w, g_render_h, g_render_scale);
-        flush_locked();
+        uint64_t count = 0, rank = (95 * g_win_frames + 99) / 100;
+        for (unsigned ms = 1; ms <= 5000; ++ms) {
+            count += g_frame_ms[ms];
+            if (count >= rank) { g_last_p95_ms = ms; break; }
+        }
+        memset(g_frame_ms, 0, sizeof(g_frame_ms));
+        publish_locked(false);
         g_win_frames = 0;
         g_win_draws = 0;
         g_win_ns = 0;
@@ -190,12 +252,12 @@ void recomp_diag_record_stop(const char *reason, const char *detail) {
     pthread_mutex_lock(&g_diag_lock);
     if (reason) snprintf(g_stop_reason, sizeof(g_stop_reason), "%s", reason);
     if (detail) snprintf(g_stop_detail, sizeof(g_stop_detail), "%s", detail);
-    flush_locked();
+    publish_locked(true);
     pthread_mutex_unlock(&g_diag_lock);
 }
 
 void recomp_diag_flush(void) {
     pthread_mutex_lock(&g_diag_lock);
-    flush_locked();
+    publish_locked(true);
     pthread_mutex_unlock(&g_diag_lock);
 }

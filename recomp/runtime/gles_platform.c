@@ -24,12 +24,12 @@ static pthread_cond_t work_done = PTHREAD_COND_INITIALIZER;
 // call, hundreds per frame, so a condition-variable sleep/wake per call
 // dominated frame time. Both sides now spin briefly on sequence numbers and
 // only fall back to the condition variables when the other side is slow
-// (vsync, long draws) or idle (between frames). The waiting flags pair with
-// the sequence numbers in a Dekker pattern; all accesses are seq_cst.
+// (vsync, long draws) or idle (between frames). Publish each new sequence under
+// the same mutex used to park its waiter: neither side can miss the last wake.
 static void (*work)(void *);
 static void *work_arg;
 static _Atomic uint32_t submit_seq, done_seq;
-static _Atomic bool worker_waiting, submitter_waiting;
+static bool worker_waiting, submitter_waiting;  // guarded by work_lock
 #define SPIN_NS 200000ull  // ~0.2 ms: covers the gap between draw calls in a frame
 
 static uint64_t monotonic_ns(void) {
@@ -42,7 +42,7 @@ static uint64_t monotonic_ns(void) {
 static bool spin_until(_Atomic uint32_t *seq, uint32_t want) {
     uint64_t deadline = 0;
     for (unsigned i = 0;; ++i) {
-        if (atomic_load(seq) == want) return true;
+        if (atomic_load_explicit(seq, memory_order_acquire) == want) return true;
         if ((i & 63) == 63) {
             uint64_t now = monotonic_ns();
             if (!deadline) deadline = now + SPIN_NS;
@@ -53,6 +53,23 @@ static bool spin_until(_Atomic uint32_t *seq, uint32_t want) {
 #endif
     }
 }
+static void await_sequence(_Atomic uint32_t *seq, uint32_t want, bool *waiting, pthread_cond_t *cond) {
+    if (spin_until(seq, want)) return;
+    pthread_mutex_lock(&work_lock);
+    *waiting = true;
+    while (atomic_load_explicit(seq, memory_order_acquire) != want)
+        pthread_cond_wait(cond, &work_lock);
+    *waiting = false;
+    pthread_mutex_unlock(&work_lock);
+}
+
+static void publish_sequence(_Atomic uint32_t *seq, uint32_t value, bool *waiting, pthread_cond_t *cond) {
+    pthread_mutex_lock(&work_lock);
+    atomic_store_explicit(seq, value, memory_order_release);
+    if (*waiting) pthread_cond_signal(cond);
+    pthread_mutex_unlock(&work_lock);
+}
+
 static pthread_t worker;
 static int worker_started;
 static _Thread_local int on_worker;
@@ -89,22 +106,9 @@ static void *render_thread(void *arg) {
     on_worker = 1;
     uint32_t seen = 0;
     for (;;) {
-        if (!spin_until(&submit_seq, seen + 1)) {
-            pthread_mutex_lock(&work_lock);
-            atomic_store(&worker_waiting, true);
-            while (atomic_load(&submit_seq) != seen + 1)
-                pthread_cond_wait(&work_ready, &work_lock);
-            atomic_store(&worker_waiting, false);
-            pthread_mutex_unlock(&work_lock);
-        }
-        seen++;
+        await_sequence(&submit_seq, ++seen, &worker_waiting, &work_ready);
         work(work_arg);
-        atomic_store(&done_seq, seen);
-        if (atomic_load(&submitter_waiting)) {
-            pthread_mutex_lock(&work_lock);
-            pthread_cond_signal(&work_done);
-            pthread_mutex_unlock(&work_lock);
-        }
+        publish_sequence(&done_seq, seen, &submitter_waiting, &work_done);
     }
     return NULL;
 }
@@ -116,7 +120,7 @@ int gles_run(void (*task)(void *), void *arg) {
     }
     if (!submitter_tid) submitter_tid = gettid();
     pthread_mutex_lock(&submit_lock);
-    // Published by the seq_cst store below, so the task can read it.
+    // Published along with work/work_arg so the task can read it.
     atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
     if (!worker_started) {
         if (pthread_create(&worker, NULL, render_thread, NULL) != 0) {
@@ -129,19 +133,8 @@ int gles_run(void (*task)(void *), void *arg) {
     const uint32_t seq = atomic_load(&submit_seq) + 1;
     work = task;
     work_arg = arg;
-    atomic_store(&submit_seq, seq);  // seq_cst: publishes work/work_arg
-    if (atomic_load(&worker_waiting)) {
-        pthread_mutex_lock(&work_lock);
-        pthread_cond_signal(&work_ready);
-        pthread_mutex_unlock(&work_lock);
-    }
-    if (!spin_until(&done_seq, seq)) {
-        pthread_mutex_lock(&work_lock);
-        atomic_store(&submitter_waiting, true);
-        while (atomic_load(&done_seq) != seq) pthread_cond_wait(&work_done, &work_lock);
-        atomic_store(&submitter_waiting, false);
-        pthread_mutex_unlock(&work_lock);
-    }
+    publish_sequence(&submit_seq, seq, &worker_waiting, &work_ready);
+    await_sequence(&done_seq, seq, &submitter_waiting, &work_done);
     pthread_mutex_unlock(&submit_lock);
     return 1;
 }
@@ -199,32 +192,14 @@ bool gles_get_gamma(uint16_t ramp[3][256]) {
 }
 
 void gles_set_render_scale(int percent) {
-    (void)percent;
-    atomic_store_explicit(&render_scale_pct, 100, memory_order_relaxed);
+    // The guest binds its projection, UI and input coordinates to one mode per boot.
+    if (atomic_load(&mobile_mode)) return;
+    if (percent < 50 || percent > 100) percent = 100;
+    atomic_store_explicit(&render_scale_pct, percent, memory_order_relaxed);
 }
 
 int gles_get_render_scale(void) {
     return atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
-}
-
-static void apply_render_scale(uint32_t *width, uint32_t *height) {
-    int pct = atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
-    uint32_t w = *width, h = *height;
-    if (pct < 100 && w > 0 && h > 0) {
-        w = (uint32_t)(((uint64_t)w * (uint64_t)pct + 50u) / 100u);
-        h = (uint32_t)(((uint64_t)h * (uint64_t)pct + 50u) / 100u);
-    }
-    uint32_t max = w > h ? w : h;
-    if (max > 4096) {
-        w = (uint32_t)((uint64_t)w * 4096u / max);
-        h = (uint32_t)((uint64_t)h * 4096u / max);
-    }
-    if (h < 600 && w * 600u <= 4096u * h) {
-        w = (w * 600u + h / 2u) / h;
-        h = 600;
-    }
-    *width = w & ~1u;
-    *height = h & ~1u;
 }
 
 bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
@@ -239,7 +214,7 @@ bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
     GlesRect r = gles_safe_rect((int)(size >> 32), (int)(uint32_t)size);
     uint32_t w = (uint32_t)(r.right - r.left);
     uint32_t h = (uint32_t)(r.bottom - r.top);
-    apply_render_scale(&w, &h);
+    if (!gles_scaled_size(&w, &h, gles_get_render_scale())) return false;
     *width = w;
     *height = h;
     return true;

@@ -10,16 +10,19 @@
 #include "gles_platform.h"
 #include "hardware_input.h"
 #include <android/native_window_jni.h>
+#include <android/input.h>
 
 int         recomp_boot(const char *exe_path);
 const char *recomp_stop_reason_name(void);
 const char *recomp_stop_detail_text(void);
 void        win32_set_install_dir(const char *path);
 void        win32_set_runtime_dir(const char *path);
+void        win32_set_mod_pack(const char *path);
 void        win32_set_module_path(const char *path);
 void        win32_set_window_active(bool active);
 void        win32_set_sound_paused(bool paused);
 void        d3d_set_fps_limit(int fps);
+void        d3d_reset_frame_clock(void);
 void        d3d_set_stretch_to_fill(bool stretch);
 void        guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use);
 extern const size_t kRecompDispatchCount;
@@ -38,6 +41,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeSetActive(
         JNIEnv *env, jclass clazz, jboolean active) {
     (void)env; (void)clazz;
     if (!active) recomp_touch_cancel();
+    d3d_reset_frame_clock();  // Don't report time spent paused as a slow frame.
     win32_set_window_active(active == JNI_TRUE);
     // Silence the game while it is minimized or behind another app (#19).
     win32_set_sound_paused(active != JNI_TRUE);
@@ -80,12 +84,14 @@ Java_org_battlerealms_recomp_BootActivity_nativeHardwareKey(
 }
 
 // Mouse primary-button state. Only touched from the Android UI thread.
-static bool mouse_left_down;
+static bool mouse_left_down, mouse_right_down;
 
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     recomp_hardware_reset();
+    mouse_right_down = false;
+    recomp_touch_mouse_hover(-1, -1);
     if (mouse_left_down) {
         recomp_touch_cancel();
         mouse_left_down = false;
@@ -96,11 +102,10 @@ Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, 
 // press is a touch down, motion while held is a touch move, release is a touch
 // up. That reuses the touch gesture rules (tap, drag, box select, orders).
 // The secondary button issues the contextual order on press, and the wheel
-// zooms. Hover only moves the Android-side pointer.
+// zooms. Hover positions the guest cursor without issuing a click.
 // Android MotionEvent action values, as game_touch.c expects them.
 enum { MOUSE_ACTION_DOWN = 0, MOUSE_ACTION_UP = 1, MOUSE_ACTION_MOVE = 2, MOUSE_ACTION_CANCEL = 3 };
 enum { MOUSE_BUTTON_PRIMARY = 1, MOUSE_BUTTON_SECONDARY = 2 };
-static bool mouse_right_down;
 
 static void mouse_pointer(int action, float x, float y, int64_t time_ms) {
     recomp_touch_event(action, 1, x, y, 0, 0, time_ms);
@@ -108,10 +113,16 @@ static void mouse_pointer(int action, float x, float y, int64_t time_ms) {
 
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeMouse(
-        JNIEnv *env, jclass clazz, jfloat x, jfloat y, jint buttons, jfloat wheel, jlong time_ms) {
+        JNIEnv *env, jclass clazz, jfloat x, jfloat y, jint buttons, jfloat wheel, jint meta, jlong time_ms) {
     (void)env; (void)clazz;
     bool right = (buttons & MOUSE_BUTTON_SECONDARY) != 0;
-    if (right && !mouse_right_down) recomp_touch_mouse_order(x, y);
+    if (right && !mouse_right_down) {
+        uint32_t mods = 0;
+        if (meta & AMETA_SHIFT_ON) mods |= TOUCH_MOD_SHIFT;
+        if (meta & AMETA_CTRL_ON) mods |= TOUCH_MOD_CTRL;
+        if (meta & AMETA_ALT_ON) mods |= TOUCH_MOD_ALT;
+        recomp_touch_mouse_order(x, y, mods);
+    }
     mouse_right_down = right;
     if (wheel != 0) recomp_touch_mouse_wheel(wheel);
     bool left = (buttons & MOUSE_BUTTON_PRIMARY) != 0;
@@ -122,6 +133,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeMouse(
     } else if (mouse_left_down) {
         mouse_pointer(MOUSE_ACTION_UP, x, y, time_ms);
     }
+    if (!left) recomp_touch_mouse_hover(x, y);
     mouse_left_down = left;
 }
 
@@ -129,6 +141,7 @@ JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeMouseLeave(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     mouse_right_down = false;
+    recomp_touch_mouse_hover(-1, -1);
     if (mouse_left_down) {
         mouse_pointer(MOUSE_ACTION_CANCEL, 0, 0, 0);
         mouse_left_down = false;
@@ -197,7 +210,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeGetHudState(JNIEnv *env, jclass 
 
 JNIEXPORT jstring JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeBoot(
-        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir, jstring runtimeDir,
+        JNIEnv *env, jclass clazz, jstring exePath, jstring installDir, jstring runtimeDir, jstring modPack,
         jboolean profileBoot, jboolean auditDraws, jboolean traceTouch) {
     (void)clazz;
 
@@ -208,7 +221,16 @@ Java_org_battlerealms_recomp_BootActivity_nativeBoot(
         (*env)->ReleaseStringUTFChars(env, exePath, exe);
         return NULL;
     }
-    const char *rdir = runtimeDir ? (*env)->GetStringUTFChars(env, runtimeDir, NULL) : NULL;
+    const char *rdir = (*env)->GetStringUTFChars(env, runtimeDir, NULL);
+    const char *mod = rdir ? (*env)->GetStringUTFChars(env, modPack, NULL) : NULL;
+    if (!mod) {
+        if (rdir) (*env)->ReleaseStringUTFChars(env, runtimeDir, rdir);
+        (*env)->ReleaseStringUTFChars(env, installDir, dir);
+        (*env)->ReleaseStringUTFChars(env, exePath, exe);
+        return NULL;
+    }
+    win32_set_mod_pack(mod);
+    (*env)->ReleaseStringUTFChars(env, modPack, mod);
 
     // The guest resolves its data folders relative to its own module path, so
     // both have to be set before any guest code runs.

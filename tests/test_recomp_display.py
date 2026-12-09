@@ -22,6 +22,17 @@ static void pixel_is(GlesFrame frame, float x, float y, int want_x, int want_y) 
 }
 
 int main(void) {
+    uint32_t w = 2400, h = 1080;
+    assert(gles_scaled_size(&w, &h, 75) && w == 1800 && h == 810);
+    w = 2400; h = 1080;
+    assert(gles_scaled_size(&w, &h, 60) && w == 1440 && h == 648);
+    w = 1280; h = 720;
+    assert(gles_scaled_size(&w, &h, 60) && w == 1066 && h == 600);
+    w = 1920; h = 1080;
+    assert(gles_scaled_size(&w, &h, 100) && w == 1920 && h == 1080);
+    w = 0;
+    assert(!gles_scaled_size(&w, &h, 75));
+
     // An offset source, a landscape notch on the left, and a wider display.
     GlesRect source = {32, 16, 832, 616};
     GlesRect safe = {60, 0, 2400, 1080};
@@ -41,6 +52,10 @@ int main(void) {
     pixel_is(stretch, 1200, 540, 432, 316);
     pixel_is(stretch, 2600, 1200, 831, 615);
     pixel_is(stretch, -1, -1, 32, 16);
+
+    GlesFrame scaled = gles_frame_layout((GlesRect){0, 0, 1800, 810}, safe, 2400, 1080, true);
+    pixel_is(scaled, 1200, 540, 900, 405);
+    pixel_is(scaled, 2399, 1079, 1799, 809);
 
     // Rotating the phone can put the notch on the opposite edge.
     GlesRect flipped = {0, 0, 2340, 1080};

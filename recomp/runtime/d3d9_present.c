@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <time.h>
 
-static _Atomic int g_fps_limit;
+static _Atomic int g_fps_limit = -1;
 static atomic_bool g_stretch_to_fill;
 static atomic_uint clock_generation;
 
@@ -22,12 +22,13 @@ void d3d_set_stretch_to_fill(bool stretch) {
 }
 
 void d3d_set_fps_limit(int fps) {
-    if (fps < 0) fps = 0;
+    if (fps < -1) fps = 0;
     if (fps > 240) fps = 240;
-    atomic_store_explicit(&g_fps_limit, fps, memory_order_relaxed);
+    if (atomic_exchange_explicit(&g_fps_limit, fps, memory_order_relaxed) != fps)
+        d3d_reset_frame_clock();
     recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);
-    recomp_android_log(ANDROID_LOG_INFO, "recomp", "Frame pacing: %s (%d FPS)",
-                       fps > 0 ? "capped" : "Auto/VSync", fps);
+    recomp_android_log(ANDROID_LOG_INFO, "recomp", "Frame pacing: %s (setting %d)",
+                       fps < 0 ? "Unlimited" : fps == 0 ? "VSync" : "capped", fps);
 }
 
 static int64_t present_now_ns(void) {
@@ -226,8 +227,8 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
         dev->clock_generation = generation;
     }
     int fps_limit = atomic_load_explicit(&g_fps_limit, memory_order_relaxed);
-    // Auto follows the display even if the desktop guest requested immediate swaps.
-    int swap_iv = fps_limit > 0 && p->interval == 0x80000000u ? 0 : 1;
+    // Only VSync asks EGL to wait for refresh. Numeric caps use pace_frame.
+    int swap_iv = fps_limit == 0 ? 1 : 0;
     if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 

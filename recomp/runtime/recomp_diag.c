@@ -39,7 +39,7 @@ static unsigned g_frame_ms[5001], g_last_p95_ms, g_last_p99_ms;
 static uint64_t g_stutter_frames_33ms;
 static uint64_t g_stutter_frames_50ms;
 static int      g_render_w, g_render_h, g_disp_w, g_disp_h;
-static int      g_fps_limit, g_render_scale = 100;
+static int      g_fps_limit = -1, g_render_scale = 100;
 static int64_t  g_last_flush_ns;
 
 // Per-frame work counters and how many >50 ms frames coincided with each.
@@ -112,6 +112,9 @@ static void publish_locked(bool wait) {
     if (!dir || !dir[0]) dir = win32_get_install_dir();
     if (!dir || !dir[0]) return;
     snprintf(pending_report.path, sizeof(pending_report.path), "%s/diagnostics.txt", dir);
+    char pacing[32];
+    if (g_fps_limit > 0) snprintf(pacing, sizeof(pacing), "Capped (%d)", g_fps_limit);
+    else snprintf(pacing, sizeof(pacing), "%s", g_fps_limit == 0 ? "VSync" : "Unlimited");
     double session_max_ms = (double)g_session_max_ns / 1e6;
     double avg_draws_all = g_total_frames ? (double)g_total_draws / (double)g_total_frames : 0.0;
     snprintf(pending_report.text, sizeof(pending_report.text),
@@ -119,7 +122,7 @@ static void publish_locked(bool wait) {
             "GPU Renderer: %s\n"
             "GLES Version: %s\n"
             "Render Scale: %d%% (%dx%d -> display %dx%d)\n"
-            "FPS Limit: %s (%d)\n"
+            "FPS Limit: %s\n"
             "--- Performance Metrics ---\n"
             "Total Frames: %" PRIu64 "\n"
             "Recent Avg FPS: %.1f\n"
@@ -141,7 +144,7 @@ static void publish_locked(bool wait) {
             "Detail: %s\n",
             g_renderer, g_gl_version,
             g_render_scale, g_render_w, g_render_h, g_disp_w, g_disp_h,
-            g_fps_limit > 0 ? "Capped" : "Auto/VSync", g_fps_limit,
+            pacing,
             g_total_frames,
             g_last_avg_fps, g_last_p95_ms, g_last_p99_ms,
             g_last_max_ms, g_last_min_fps,

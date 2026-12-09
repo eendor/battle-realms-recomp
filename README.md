@@ -54,11 +54,11 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ### Graphics and frame pacing
 
-Community (Launcher+HUD) uses 60% render resolution on Auto, with a 600-line minimum for the original UI. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. Auto FPS follows the display; 30 FPS is an optional cap.
+Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable; upgrades keep your saved choice.
 
 All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Android exposes a Turnip, PanVK or RADV Vulkan driver, and ANGLE on other hardware Vulkan devices. If a provider cannot initialize, the launcher tries the next one, ending with Android GLES. The APKs use the Vulkan driver available on the device; they do not install a new kernel or Vulkan driver. You can also select a provider in **Display settings → Graphics driver**. **Display settings → Share performance diagnostics** reports the renderer, resolution, 95th- and 99th-percentile frame times, worst frame, draw count and camera zoom range.
 
-A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement was at 100% resolution. It is not a benchmark of the new Community Auto default.
+A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement predates the v0.11 animation optimization.
 
 ### Mods, maps and Steam Workshop transfers
 

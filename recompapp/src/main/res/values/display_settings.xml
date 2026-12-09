@@ -1,3 +1,4 @@
 <resources>
     <string name="recomp_display_settings">Display settings</string>
+    <string name="recomp_import_mod">Import Mod</string>
 </resources>

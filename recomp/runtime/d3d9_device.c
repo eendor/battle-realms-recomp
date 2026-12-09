@@ -80,6 +80,7 @@ static void copy_selected(D3dState *dst, const D3dState *src, const uint8_t *sel
 }
 
 static void *state_edit(D3dDevice *dev, void *member, size_t size) {
+    if (!dev->recording) return member;
     D3dBlock *block = com_impl(dev->recording, &block_class);
     if (!block) return member;
     size_t offset = (uint8_t *)member - (uint8_t *)&dev->state;
@@ -167,8 +168,8 @@ static void destroy_gl_device(void *arg) {
     glDeleteVertexArrays(1, &dev->vao);
     GLuint fb[] = {dev->framebuffer, dev->read_fb, dev->draw_fb};
     glDeleteFramebuffers(ARRAY_COUNT(fb), fb);
-    glDeleteBuffers(1, &dev->up_vb);
-    glDeleteBuffers(1, &dev->up_ib);
+    glDeleteBuffers(1, &dev->up_vb.name);
+    glDeleteBuffers(1, &dev->up_ib.name);
     glDeleteSamplers(D3D_STAGES, dev->samplers);
 }
 
@@ -258,15 +259,22 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
     glGenFramebuffers(1, &dev->framebuffer);
     glGenFramebuffers(1, &dev->read_fb);
     glGenFramebuffers(1, &dev->draw_fb);
-    glGenBuffers(1, &dev->up_vb);
-    glGenBuffers(1, &dev->up_ib);
+    glGenBuffers(1, &dev->up_vb.name);
+    glGenBuffers(1, &dev->up_ib.name);
+    const char *renderer = (const char *)glGetString(GL_RENDERER);
+    if (renderer && ((strstr(renderer, "ANGLE") && strstr(renderer, "Vulkan")) ||
+                     strstr(renderer, "zink"))) {
+        dev->up_vb.capacity = dev->up_vb.next = 4u << 20;
+        dev->up_ib.capacity = dev->up_ib.next = 1u << 20;
+    }
     glGenSamplers(D3D_STAGES, dev->samplers);
     uint32_t hr = reset_device(dev, present, true);
     if (hr) com_release(dev->self);
     else {
         recomp_write32(out, dev->self);
-        recomp_android_log(ANDROID_LOG_INFO, "recomp", "D3D9Ex device: %ux%u, %u backbuffers",
-                            dev->params.width, dev->params.height, dev->params.count);
+        recomp_android_log(ANDROID_LOG_INFO, "recomp", "D3D9Ex device: %ux%u, %u backbuffers, UP uploads: %s",
+                            dev->params.width, dev->params.height, dev->params.count,
+                            dev->up_vb.capacity ? "append" : "direct");
     }
     return hr;
 }

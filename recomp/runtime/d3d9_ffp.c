@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "gles_extensions.h"
 #include "recomp_diag.h"
 #include "recomp_profile.h"
 
@@ -38,7 +39,7 @@ typedef struct Program {
     uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;
 } Program;
 
-struct D3dPrograms { Program *buckets[128]; };
+struct D3dPrograms { Program *buckets[128], *last; };
 
 typedef struct {
     char text[32768];
@@ -126,7 +127,8 @@ static unsigned attr_location(const D3dElement *e) {
     }
 }
 
-static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *k) {
+static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *k,
+                     D3dImage *images[D3D_STAGES]) {
     memset(k, 0, sizeof(*k));
     k->rhw = layout->rhw;
     k->lighting = !layout->rhw && layout->normal && s->rs[137];
@@ -152,8 +154,10 @@ static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *
     }
     for (unsigned i = 0; i < D3D_STAGES; ++i) {
         const uint32_t *t = s->tss[i], *sampler = s->sampler[i];
-        D3dImage *image = d3d_texture(s->textures[i]);
-        if (t[1] <= 1 || (!image && (t[2] & 15) == 2)) break;
+        if (t[1] <= 1) break;
+        D3dImage *image = s->textures[i] ? d3d_texture(s->textures[i]) : NULL;
+        if (!image && (t[2] & 15) == 2) break;
+        images[i] = image;
         StageKey *stage = &k->stage[k->stages++];
         stage->coord = (t[11] & 7) | ((t[11] >> 8) & 0xf00);
         stage->transform = t[24] & 0x1ff;
@@ -409,20 +413,28 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     return program;
 }
 
-static uint32_t hash_key(const ProgramKey *k) {
+static uint32_t hash_key(const ProgramKey *k, size_t size) {
     uint32_t hash = 2166136261u;
     const uint8_t *bytes = (const uint8_t *)k;
-    for (size_t i = 0; i < sizeof(*k); ++i) hash = (hash ^ bytes[i]) * 16777619u;
+    for (size_t i = 0; i < size; ++i) hash = (hash ^ bytes[i]) * 16777619u;
     return hash;
 }
 
 static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
     if (!dev->programs) return NULL;
-    uint32_t hash = hash_key(k);
+    // The header includes the stage count. Disabled stages don't affect GLSL.
+    size_t size = offsetof(ProgramKey, stage) + k->stages * sizeof(k->stage[0]);
+    Program *last = dev->programs->last;
+    if (last && !memcmp(&last->key, k, size)) return last;
+    uint32_t hash = hash_key(k, size);
     Program **head = &dev->programs->buckets[hash % ARRAY_COUNT(dev->programs->buckets)];
-    for (Program *p = *head; p; p = p->next)
-        if (!memcmp(&p->key, k, sizeof(*k))) return p;
+    for (Program *p = *head; p; p = p->next) {
+        if (!memcmp(&p->key, k, size)) {
+            dev->programs->last = p;
+            return p;
+        }
+    }
     Source vs = {0}, fs = {0};
     vertex_source(&vs, k);
     fragment_source(&fs, k);
@@ -452,6 +464,7 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
     memcpy(&p->key, k, sizeof(*k));
     p->next = *head;
     *head = p;
+    dev->programs->last = p;
     return p;
 }
 
@@ -630,12 +643,13 @@ static GLenum address_mode(unsigned d3d) {
     return d3d == 1 ? GL_REPEAT : d3d == 2 ? GL_MIRRORED_REPEAT : GL_CLAMP_TO_EDGE;
 }
 
-static bool bind_textures(D3dDevice *dev, const ProgramKey *key, D3dSurface *target) {
+static bool bind_textures(D3dDevice *dev, const ProgramKey *key, D3dSurface *target,
+                          D3dImage *const images[D3D_STAGES]) {
     const D3dState *s = &dev->state;
     unsigned last_active = 0;
     for (unsigned i = 0; i < key->stages; ++i) {
-        if (!key->stage[i].kind) continue;
-        D3dImage *image = d3d_texture(s->textures[i]);
+        D3dImage *image = images[i];
+        if (!image) continue;
         if (image == target->image) return false;
         bool need_upload = !image->name || image->any_dirty || image->uploaded_lod != image->lod;
         if (need_upload || dev->gl_tex[i] != image->name) {
@@ -788,18 +802,44 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
     memcpy(dev->gl_rs_cached, snap, sizeof(snap));
 }
 
-enum { UP_VB_RING = 4 * 1024 * 1024, UP_IB_RING = 1 * 1024 * 1024 };
+// ANGLE/Vulkan pays for replacing a backing allocation on each tiny UP
+// draw. Append to unused ranges instead. Orphan before wrapping: queued
+// draws keep their old store, so an unsynchronized map never overlaps them.
+static size_t stream_up_buffer(GLenum target, D3dUploadStream *stream,
+                               const void *data, size_t bytes) {
+    glBindBuffer(target, stream->name);
+    if (bytes && bytes <= stream->capacity) {
+        if (stream->next > stream->capacity - bytes) {
+            glBufferData(target, (GLsizeiptr)stream->capacity, NULL, GL_STREAM_DRAW);
+            if (glGetError() != GL_NO_ERROR) goto fallback;
+            stream->next = 0;
+        }
+        size_t base = stream->next;
+        void *mapped = glMapBufferRange(target, (GLintptr)base, (GLsizeiptr)bytes,
+                                        GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
+        if (!mapped) {
+            (void)glGetError();
+            goto fallback;
+        }
+        memcpy(mapped, data, bytes);
+        if (!glUnmapBuffer(target)) goto fallback;
+        stream->next = (base + bytes + 15u) & ~(size_t)15u;
+        return base;
+    }
 
-// Upload DrawPrimitiveUP / DrawIndexedPrimitiveUP data via glBufferData(GL_STREAM_DRAW).
-// On Arm Mali GPUs, repeated glMapBufferRange/glUnmapBuffer triggers kernel DMA-BUF
-// cache maintenance per call; exact-size glBufferData(GL_STREAM_DRAW) lets the driver
-// orphan from its transient arena in O(1) with zero syscalls or ghost copies.
-static size_t stream_up_buffer(GLenum target, GLuint buf, size_t *cap, size_t *off,
-                               size_t ring_cap, const void *data, size_t bytes) {
-    (void)cap; (void)off; (void)ring_cap;
-    glBindBuffer(target, buf);
+    // Native Mali uses exact-size uploads. A large one-off draw also
+    // replaces the store, so the next append must allocate a fresh arena.
+    stream->next = stream->capacity;
     glBufferData(target, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
     return 0;
+
+fallback:
+    // On a failed orphan/map/unmap, never draw from or reuse the stale
+    // range. Retry the entire payload through the regular upload path.
+    stream->capacity = stream->next = 0;
+    recomp_android_log(ANDROID_LOG_WARN, "recomp", "UP upload arena unavailable; using direct uploads");
+    glBufferData(target, (GLsizeiptr)bytes, data, GL_STREAM_DRAW);
+    return glGetError() == GL_NO_ERROR ? 0 : SIZE_MAX;
 }
 
 static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
@@ -819,10 +859,11 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
     if (up_data) {
         size_t vertex_bytes = (size_t)end * up_stride;
         if (!up_stride || up_stride > 2048 || vertex_bytes > 64 * 1024 * 1024) return false;
-        up_base = stream_up_buffer(GL_ARRAY_BUFFER, dev->up_vb, &dev->up_vb_cap, &dev->up_vb_off,
-                                   UP_VB_RING, guest_ptr(up_data), vertex_bytes);
+        up_base = stream_up_buffer(GL_ARRAY_BUFFER, &dev->up_vb, guest_ptr(up_data), vertex_bytes);
+        if (up_base == SIZE_MAX) return false;
     }
-    uint32_t bound = UINT32_MAX;
+    uint32_t bound = 0;
+    D3dBuffer *buffer = NULL;
     uint32_t new_mask = 0;
     for (unsigned i = 0; i < layout->count; ++i) {
         const D3dElement *e = &layout->elements[i];
@@ -835,11 +876,13 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
         unsigned size = element_types[e->type].bytes;
         if (!stride || (uint32_t)e->offset + size > stride) return false;
         if (!up_data) {
-            D3dBuffer *buffer = d3d_buffer(stream->object, false);
-            if (!buffer || (uint64_t)stream->offset + (uint64_t)(end - 1) * stride + e->offset + size >
-                           buffer->length) return false;
-            if (bound != stream->object && !d3d_bind_buffer(buffer)) return false;
-            bound = stream->object;
+            if (!buffer || stream->object != bound) {
+                buffer = d3d_buffer(stream->object, false);
+                if (!buffer || !d3d_bind_buffer(buffer)) return false;
+                bound = stream->object;
+            }
+            if ((uint64_t)stream->offset + (uint64_t)(end - 1) * stride + e->offset + size >
+                buffer->length) return false;
         }
         size_t ptr = offset + (size_t)first * stride + e->offset;
         glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
@@ -889,31 +932,40 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
     const void *data = guest_ptr(up_data ? up_indices : ib->data + (uint32_t)byte_start);
     if (!vertices || (int64_t)base + minimum < 0 ||
         (int64_t)base + minimum + vertices > UINT32_MAX) return false;
-    uint32_t first = base >= 0 ? (uint32_t)base : 0;
+    bool native_base = ib && base && gles_ext.draw_elements_base_vertex;
+    uint32_t first = !native_base && base > 0 ? (uint32_t)base : 0;
     uint32_t end = (uint32_t)((int64_t)base + minimum + vertices);
     if (!bind_vertices(dev, layout, first, end, up_data, up_stride)) return false;
     size_t offset;
     if (base < 0) {
-        uint32_t *rebased = malloc((size_t)count * sizeof(*rebased));
-        if (!rebased) return false;
+        // Retain the guest index bounds check even on the native path.
+        uint32_t *rebased = native_base ? NULL : malloc((size_t)count * sizeof(*rebased));
+        if (!native_base && !rebased) return false;
         for (unsigned i = 0; i < count; ++i) {
             int64_t idx = (int64_t)base + index_at(data, i, size);
             if (idx < 0 || idx >= end) { free(rebased); return false; }
-            rebased[i] = idx;
+            if (rebased) rebased[i] = (uint32_t)idx;
         }
-        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib, &dev->up_ib_cap,
-                                  &dev->up_ib_off, UP_IB_RING, rebased, count * sizeof(*rebased));
-        free(rebased);
-        size = 4;
+        if (native_base) {
+            if (!d3d_bind_buffer(ib)) return false;
+            offset = (size_t)byte_start;
+        } else {
+            offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, &dev->up_ib,
+                                      rebased, count * sizeof(*rebased));
+            free(rebased);
+            size = 4;
+        }
     } else if (up_data) {
-        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, dev->up_ib, &dev->up_ib_cap,
-                                  &dev->up_ib_off, UP_IB_RING, data, (size_t)byte_count);
+        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, &dev->up_ib, data, (size_t)byte_count);
     } else {
         if (!d3d_bind_buffer(ib)) return false;
         offset = (size_t)byte_start;
     }
-    glDrawElements(mode, (GLsizei)count, size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT,
-                   (const void *)(uintptr_t)offset);
+    if (offset == SIZE_MAX) return false;
+    GLenum type = size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+    const void *indices = (const void *)(uintptr_t)offset;
+    if (native_base) gles_ext.draw_elements_base_vertex(mode, (GLsizei)count, type, indices, base);
+    else glDrawElements(mode, (GLsizei)count, type, indices);
     return true;
 }
 
@@ -1054,14 +1106,17 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         return D3D_INVALIDCALL;
     }
     ProgramKey key;
-    make_key(&dev->state, &layout, &key);
+    // The D3D lock keeps each binding alive for this draw. Resolve each
+    // enabled texture once, including on draws that follow a state block.
+    D3dImage *images[D3D_STAGES];
+    make_key(&dev->state, &layout, &key, images);
     Program *program = find_program(dev, &key);
     if (!program || !program->handle) {
         AUDIT("Program");
         return D3D_NOTAVAILABLE;
     }
     program_state(dev, program);
-    if (!bind_textures(dev, &key, target)) {
+    if (!bind_textures(dev, &key, target, images)) {
         AUDIT("Textures");
         return D3D_INVALIDCALL;
     }

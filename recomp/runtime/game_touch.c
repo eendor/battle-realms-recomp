@@ -70,9 +70,12 @@ static TouchKey key_events[KEY_QUEUE_SIZE];
 static unsigned key_event_count;
 // Mouse secondary clicks; the wheel is accumulated into one value per frame.
 enum { MOUSE_ORDER_QUEUE_SIZE = 8 };
-static Point mouse_orders[MOUSE_ORDER_QUEUE_SIZE];
+typedef struct { Point at; uint32_t modifiers; } MouseOrder;
+static MouseOrder mouse_orders[MOUSE_ORDER_QUEUE_SIZE];
 static unsigned mouse_order_count;
 static float mouse_wheel_steps;
+static Point mouse_hover;
+static bool hover_changed;
 static _Atomic bool touch_enabled;
 static _Atomic bool back_pending;
 static _Atomic uint32_t text_input_serial;
@@ -167,14 +170,25 @@ void recomp_touch_cancel(void) {
     pthread_mutex_lock(&event_lock);
     events[0] = (TouchEvent){ .action = AMOTION_EVENT_ACTION_CANCEL };
     event_count = 1;
+    mouse_order_count = 0;
+    mouse_wheel_steps = 0;
+    hover_changed = false;
     pthread_mutex_unlock(&event_lock);
 }
 
-void recomp_touch_mouse_order(float x, float y) {
+// Coalesce hover samples; guest UI state is only touched on the guest thread.
+void recomp_touch_mouse_hover(float x, float y) {
+    pthread_mutex_lock(&event_lock);
+    mouse_hover = (Point){x, y};
+    hover_changed = true;
+    pthread_mutex_unlock(&event_lock);
+}
+
+void recomp_touch_mouse_order(float x, float y, uint32_t modifiers) {
     if (!recomp_touch_enabled()) return;
     pthread_mutex_lock(&event_lock);
     if (mouse_order_count < MOUSE_ORDER_QUEUE_SIZE)
-        mouse_orders[mouse_order_count++] = (Point){x, y};
+        mouse_orders[mouse_order_count++] = (MouseOrder){ {x, y}, modifiers };
     pthread_mutex_unlock(&event_lock);
 }
 
@@ -401,10 +415,10 @@ static void clear_box(void) {
     }
 }
 
-static void smart_order(Cpu *cpu) {
+static void smart_order(Cpu *cpu, uint32_t key_modifiers) {
     const uint32_t hover[] = { 0, 0 };
     call(cpu, 0x533509, WorldInput, 2, hover);
-    uint32_t raw_mods = atomic_load(&order_mods);
+    uint32_t raw_mods = atomic_load(&order_mods) | key_modifiers;
     cpu->edx = 0;
     const uint32_t modifiers = call(cpu, 0x530ef1, raw_mods, 0, NULL);
     call(cpu, 0x533571, WorldInput, 1, &modifiers);
@@ -427,7 +441,7 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
                (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
         last_deselect_ptr = 0;
-        smart_order(cpu);
+        smart_order(cpu, 0);
     } else if (!gesture.dragged && double_tap_deselect(cpu, now_ms)) {
         // Already deselected by double-tap on the selected unit or building.
     } else {
@@ -583,7 +597,7 @@ static void finish_group(Cpu *cpu, TouchEvent event, int slot,
         if (!hud_hit(cpu, p)) {
             group_command(cpu, 0x5a7ab5, gesture.slot);
             world_point(p);
-            if (has_selection()) smart_order(cpu);
+            if (has_selection()) smart_order(cpu, 0);
         }
         last_group = -1;
     }
@@ -1058,7 +1072,8 @@ static void mouse_wheel_zoom(Cpu *cpu, float steps) {
 
 // Right click: the original contextual order for the current selection at the
 // pointer. Ignored over the HUD, during placement, or mid-gesture.
-static void mouse_order(Cpu *cpu, GlesFrame frame, Point at) {
+static void mouse_order(Cpu *cpu, GlesFrame frame, MouseOrder order) {
+    Point at = order.at;
     uint32_t panel = top_panel(active_desk());
     if (gesture.mode != Idle || !world_ready(panel) || recomp_read32(Placing)) return;
     if (!contains(frame.destination, at) || !gles_frame_accepts_touch(frame, at.x, at.y)) return;
@@ -1067,7 +1082,7 @@ static void mouse_order(Cpu *cpu, GlesFrame frame, Point at) {
     world_point(p);
     if (has_selection() || recomp_read32(Targeting)) {
         last_deselect_ptr = 0;
-        smart_order(cpu);
+        smart_order(cpu, order.modifiers);
     }
 }
 
@@ -1075,11 +1090,14 @@ void recomp_touch_frame(Cpu *cpu) {
     if (!recomp_touch_enabled()) return;
     TouchEvent batch[QUEUE_SIZE];
     TouchKey key_batch[KEY_QUEUE_SIZE];
-    Point order_batch[MOUSE_ORDER_QUEUE_SIZE];
+    MouseOrder order_batch[MOUSE_ORDER_QUEUE_SIZE];
     pthread_mutex_lock(&event_lock);
     unsigned ocount = mouse_order_count;
     memcpy(order_batch, mouse_orders, ocount * sizeof(*mouse_orders));
     mouse_order_count = 0;
+    bool moved = hover_changed;
+    Point hover = mouse_hover;
+    hover_changed = false;
     float wheel = mouse_wheel_steps;
     mouse_wheel_steps = 0;
     unsigned count = event_count;
@@ -1111,6 +1129,14 @@ void recomp_touch_frame(Cpu *cpu) {
             }
         }
         sample_groups(cpu);
+    }
+    if (moved && gesture.mode == Idle) {
+        GlesFrame frame = gles_presented_frame();
+        if (contains(frame.destination, hover)) {
+            Pixel p = map_point(frame, hover);
+            if (world_ready(top_panel(active_desk()))) win32_set_cursor_pos(p.x, p.y);
+            else desk_set_cursor(frame, p);
+        } else win32_clear_cursor_pos();
     }
     if (ocount) {
         GlesFrame frame = gles_presented_frame();

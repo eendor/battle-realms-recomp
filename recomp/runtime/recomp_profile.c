@@ -2,6 +2,7 @@
 #include "x86_state.h"
 
 #include <inttypes.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -130,6 +131,19 @@ void recomp_boot_presented(void) {
                                "Boot level-to-first-match %"PRIu64"ms", now_ms() - load);
         }
     }
+}
+
+int recomp_world_zoom_percent(void) {
+    // Read only during Present, while the guest that owns the camera is
+    // suspended. The front end and loading screens have no usable range.
+    if (!atomic_load_explicit(&level_presented, memory_order_relaxed) ||
+        recomp_read32(0x840aa0) != 1) return -1;
+    float zoom = recomp_read_f32(0x843008);
+    float a = recomp_read_f32(0x843070), b = recomp_read_f32(0x843074);
+    if (!isfinite(zoom) || !isfinite(a) || !isfinite(b) || a <= 0 || b <= 0 || a == b)
+        return -1;
+    float near = fminf(a, b), far = fmaxf(a, b);
+    return (int)lroundf(100 * (fminf(fmaxf(zoom, near), far) - near) / (far - near));
 }
 
 bool recomp_boot_has_presented(void) {

@@ -16,6 +16,25 @@ RUNTIME_ROOT = "assets/runtime/"
 ARM64_LIB = "lib/arm64-v8a/librecompjni.so"
 
 
+
+def verify_native_libraries(archive: zipfile.ZipFile) -> None:
+    libraries = {name for name in archive.namelist() if name.startswith("lib/") and name.endswith(".so")}
+    expected = {ARM64_LIB}
+    # Older launchers used only the system EGL/GLES libraries.
+    if b"nativeConfigureGraphics" in archive.read("classes.dex"):
+        expected.update("lib/arm64-v8a/" + name for name in (
+            "libEGL_angle.so", "libGLESv2_angle.so", "libEGL_mesa.so",
+            "libgallium_dri.so", "libbrglue.so",
+        ))
+    if libraries != expected:
+        raise ValueError(f"unexpected or missing APK native libraries: {sorted(libraries ^ expected)}")
+    for name in libraries:
+        with archive.open(name) as stream:
+            elf = stream.read(64)
+        if len(elf) != 64 or elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
+            raise ValueError(f"{name} is not an ARM64 ELF")
+
+
 def crc32(path: Path) -> int:
     crc = 0
     with path.open("rb") as stream:
@@ -60,13 +79,7 @@ def verify(apk: Path, game: Path, scripts: int) -> tuple[int, int]:
         if f"{STEAM_SETTINGS}/configs.main.ini" not in assets:
             raise ValueError("the bundled Steam main settings are missing")
 
-        libraries = [name for name in entries if name.startswith("lib/") and name.endswith(".so")]
-        if libraries != [ARM64_LIB]:
-            raise ValueError(f"unexpected APK native libraries: {libraries!r}")
-        with archive.open(ARM64_LIB) as stream:
-            elf = stream.read(64)
-        if len(elf) != 64 or elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
-            raise ValueError("librecompjni.so is not an ARM64 ELF")
+        verify_native_libraries(archive)
 
         return len(assets), sum(entry.file_size for entry in assets.values())
 
@@ -99,13 +112,7 @@ def verify_launcher(apk: Path, game: Path) -> tuple[int, int]:
             raise ValueError("the bundled overlay is enabled")
         if f"{STEAM_SETTINGS}/configs.main.ini" not in assets:
             raise ValueError("the bundled Steam main settings are missing")
-        libraries = [name for name in entries if name.startswith("lib/") and name.endswith(".so")]
-        if libraries != [ARM64_LIB]:
-            raise ValueError(f"unexpected APK native libraries: {libraries!r}")
-        with archive.open(ARM64_LIB) as stream:
-            elf = stream.read(64)
-        if len(elf) != 64 or elf[:6] != b"\x7fELF\x02\x01" or struct.unpack_from("<H", elf, 18)[0] != 183:
-            raise ValueError("librecompjni.so is not an ARM64 ELF")
+        verify_native_libraries(archive)
         return len(assets), sum(e.file_size for e in assets.values())
 
 

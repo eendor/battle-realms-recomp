@@ -56,7 +56,8 @@ static void rgb565(unsigned p, uint8_t *out) {
 
 static void decode_dxt(const D3dFormat *format, const uint8_t *src,
                        unsigned width, unsigned height, uint8_t *dst) {
-    unsigned kind = (format->id & 255) - '0';
+    // FOURCC('D','X','T',digit) stores the variant in the high byte.
+    unsigned kind = (format->id >> 24) - '0';
     for (unsigned y = 0; y < height; y += 4) {
         for (unsigned x = 0; x < width; x += 4, src += format->bytes) {
             const uint8_t *color = src + (kind == 1 ? 0 : 8);

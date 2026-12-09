@@ -2,7 +2,7 @@
 
 ## What Graphics Layer Is Used Here?
 
-This project does **not** use Wine, DXVK, vkd3d, ANGLE, gl4es, or Mesa.
+Android supplies the active EGL/GLES implementation. This can be the native GPU driver or a system-configured translation layer such as ANGLE. The APK does not bundle a Vulkan driver.
 It uses a **custom, bare-metal C Direct3D 9 → OpenGL ES 3.0 translator** built
 directly into the runtime (`recomp/runtime/d3d9_*.c` + `gles_platform.c`, ~3,500
 lines of C):
@@ -21,10 +21,7 @@ lines of C):
   render thread, aspect-correct safe-area blit/compositor (gamma ramp + touch
   group bar), ADPF frame-time reporting, and hybrid frame pacer.
 
-> **Why custom D3D9→GLES3 instead of DXVK/Vulkan for 2000s FFP games?**
-> Zero Vulkan driver quirks on budget Mali/PowerVR phones, tiny binary footprint,
-> instant FFP shader generation, and full control over every GL call, FBO bind,
-> and buffer upload.
+Base-vertex draws and same-format GPU image copies use GLES 3.2 core functions or advertised EXT/OES entry points. GLES 3.0 contexts without them use the regular indexed draw and framebuffer blit paths. The framebuffer blitter also handles scaling and format conversions. BGRA texture uploads use native storage only after a one-pixel channel-order and framebuffer check. Otherwise uploads use RGBA.
 
 ---
 
@@ -66,10 +63,7 @@ hard. These exact fixes made big chaotic RTS battles dramatically smoother:
   repeatedly for small/medium per-draw uploads causes kernel DMA-BUF cache
   maintenance + page-table unmaps on every call, tanking FPS on Arm Mali GPUs.
 - **Fix:**
-  - `DrawPrimitiveUP` / `DrawIndexedPrimitiveUP`: use exact-size
-    `glBufferData(target, bytes, data, GL_STREAM_DRAW)` so Mali allocates a
-    fresh slice from its internal transient arena in O(1) with zero `mmap` /
-    cache-flush syscalls and zero ghost copies.
+  - For caller-supplied geometry, native drivers use exact-size stream uploads. On ANGLE/Vulkan the renderer appends small draws to unused ranges of a vertex/index buffer, replacing its storage before wrapping. A failed map falls back to a direct upload.
   - Dynamic `IDirect3DVertexBuffer9` / `IndexBuffer9`: orphan with
     `glBufferData(NULL)` on `D3DLOCK_DISCARD` and upload via `glBufferSubData`.
   - Reuse a single scratch RGBA decode buffer in `d3d_upload_image` instead of

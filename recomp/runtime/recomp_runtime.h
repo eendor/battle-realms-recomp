@@ -12,20 +12,6 @@
 extern "C" {
 #endif
 
-// -- float memory access ----------------------------------------------------
-static inline float recomp_read_f32(uint32_t a) {
-    float v; __builtin_memcpy(&v, recomp_mem_base + a, 4); return v;
-}
-static inline double recomp_read_f64(uint32_t a) {
-    double v; __builtin_memcpy(&v, recomp_mem_base + a, 8); return v;
-}
-static inline void recomp_write_f32(uint32_t a, float v) {
-    __builtin_memcpy(recomp_mem_base + a, &v, 4);
-}
-static inline void recomp_write_f64(uint32_t a, double v) {
-    __builtin_memcpy(recomp_mem_base + a, &v, 8);
-}
-
 // x87 store-integer honours the rounding mode in the FPU control word, which
 // MSVC code switches to truncate around casts. Ignoring it would shift values
 // by one and desynchronise a lockstep simulation.

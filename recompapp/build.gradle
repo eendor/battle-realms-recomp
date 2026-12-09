@@ -43,6 +43,20 @@ def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
     commandLine args
 }
 
+// Both standard and BYO editions ship the same EGL providers. Dependencies are
+// hash-pinned and fetched only at build time, never into the user's game folder.
+def gpuLibs = layout.buildDirectory.dir('generated/graphics/jniLibs')
+def graphicsCache = new File(gradle.gradleUserHomeDir, 'caches/recomp-graphics')
+def stageGraphics = tasks.register('stageRecompGraphics', Exec) {
+    def script = file('../tools/stage_recomp_graphics.py')
+    inputs.file(script)
+    outputs.dir(gpuLibs)
+    def args = [providers.gradleProperty('pythonExecutable').getOrElse('python'), script,
+                '--cache', graphicsCache, '--output', gpuLibs.get().asFile]
+    if (gradle.startParameter.offline) args += '--offline'
+    commandLine args
+}
+
 android {
     namespace 'org.battlerealms.recomp'
     compileSdk 35
@@ -53,8 +67,8 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 10
-        versionName '0.10-recomp'
+        versionCode 11
+        versionName '0.11-recomp'
         // Optional pipe-separated mirror URLs for Launcher auto-downloader,
         // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
         // (gitignored, never committed to source control).
@@ -68,16 +82,28 @@ android {
                     .join('|')
             }
         }
-        def escapedMirrors = (mirrorsProp ?: '').replace('&', '&amp;').replace('<', '&lt;').replace('"', '\\"')
+        if (isLauncher) {
+            def mirrors = (mirrorsProp ?: '').split('\\|').collect { it.trim() }.findAll { it }
+            if (mirrors.isEmpty()) {
+                throw new GradleException('Launcher APK requires download mirrors: set -PdataPackUrls or build/recomp/data_mirrors.txt.')
+            }
+            if (mirrors.any { !it.startsWith('https://') || it.contains('&amp;') }) {
+                throw new GradleException('Use direct HTTPS mirror URLs with literal & query separators.')
+            }
+            mirrorsProp = mirrors.unique().join('|')
+        }
+        def escapedMirrors = (mirrorsProp ?: '').replace('"', '\\"')
         resValue 'string', 'data_pack_urls', escapedMirrors
-        resValue 'bool', 'enable_launcher_hud', enableLauncherHud ? 'true' : 'false'
+        resValue 'bool', 'enable_launcher_hud', enableLauncherHud.toString()
+        resValue 'bool', 'recomp_enable_mods', enableLauncherHud.toString()
+        manifestPlaceholders.recompShortcuts = enableLauncherHud ? '@xml/recomp_mod_shortcuts' : '@xml/recomp_shortcuts'
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
         ndk { abiFilters 'arm64-v8a' }
         externalNativeBuild {
             cmake {
                 arguments '-DANDROID_STL=none',
                           "-DRECOMP_LIB=${recompLib.absolutePath}"
-                targets 'recompjni'
+                targets 'recompjni', 'brglue'
             }
         }
     }
@@ -94,6 +120,7 @@ android {
     }
 
     sourceSets.main.assets.srcDir(guestAssets)
+    sourceSets.main.jniLibs.srcDir(gpuLibs)
     if (hasArtwork) sourceSets.main.res.srcDir(artwork)
 
     buildTypes {
@@ -106,4 +133,4 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn stageGuestAssets }
+tasks.named('preBuild').configure { dependsOn stageGuestAssets, stageGraphics }

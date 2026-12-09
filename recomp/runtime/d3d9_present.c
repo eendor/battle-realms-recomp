@@ -5,12 +5,17 @@
 #include "recomp_profile.h"
 
 #include <android/log.h>
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
 
 static _Atomic int g_fps_limit;
 static atomic_bool g_stretch_to_fill;
+static atomic_uint clock_generation;
+
+// Called by Android on activity/surface changes, between render-thread presents.
+void d3d_reset_frame_clock(void) { atomic_fetch_add(&clock_generation, 1); }
 
 void d3d_set_stretch_to_fill(bool stretch) {
     atomic_store_explicit(&g_stretch_to_fill, stretch, memory_order_relaxed);
@@ -43,12 +48,10 @@ static void pace_frame(D3dDevice *dev, int fps) {
         return;
     }
     int64_t target = dev->pace_deadline_ns;
-    int64_t remaining = target - now;
-    if (remaining > 1000000LL) {
-        // Sleep without busy-spinning to save CPU/thermal budget on mobile SoCs.
-        int64_t wake = target - 500000LL;
-        struct timespec ts = { .tv_sec = wake / 1000000000LL, .tv_nsec = wake % 1000000000LL };
-        clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL);
+    if (target > now) {
+        struct timespec deadline = { .tv_sec = target / 1000000000LL,
+                                     .tv_nsec = target % 1000000000LL };
+        while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &deadline, NULL) == EINTR) {}
         now = present_now_ns();
     }
     dev->pace_deadline_ns = (now - target < period_ns) ? (target + period_ns) : (now + period_ns);
@@ -217,8 +220,14 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     D3dRect from;
     if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
     int width, height;
+    unsigned generation = atomic_load_explicit(&clock_generation, memory_order_relaxed);
+    if (dev->clock_generation != generation) {
+        dev->last_present_ns = dev->pace_deadline_ns = 0;
+        dev->clock_generation = generation;
+    }
     int fps_limit = atomic_load_explicit(&g_fps_limit, memory_order_relaxed);
-    int swap_iv = (p->interval == 0x80000000u) ? 0 : 1;
+    // Auto follows the display even if the desktop guest requested immediate swaps.
+    int swap_iv = fps_limit > 0 && p->interval == 0x80000000u ? 0 : 1;
     if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 
@@ -272,18 +281,23 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
         recomp_cpu_prefer_fast(0);
         recomp_cpu_prefer_fast(gles_last_submitter_tid());
     }
-    if (dev->last_present_ns > 0) {
-        int64_t dt_ns = now_ns - dev->last_present_ns;
-        recomp_perfhint_frame_done(dt_ns);
-        recomp_diag_record_frame(dt_ns, dev->frame_draws,
+    // ADPF wants the work duration. The FPS counter needs the entire interval,
+    // including eglSwapBuffers and the limiter. Mixing those clocks inflated FPS.
+    int64_t previous = dev->last_present_ns;
+    if (previous > 0) recomp_perfhint_frame_done(now_ns - previous);
+    uint32_t draws = dev->frame_draws;
+    dev->frame_draws = 0;
+    if (!gles_end_present(++dev->frame, width, height)) {
+        dev->last_present_ns = dev->pace_deadline_ns = 0;
+        return D3D_OCCLUDED;
+    }
+    pace_frame(dev, fps_limit);
+    dev->last_present_ns = present_now_ns();
+    if (previous > 0)
+        recomp_diag_record_frame(dev->last_present_ns - previous, draws,
                                  (int)surface->image->sub[0].width,
                                  (int)surface->image->sub[0].height,
                                  width, height, fps_limit, gles_get_render_scale());
-    }
-    dev->frame_draws = 0;
-    if (!gles_end_present(++dev->frame, width, height)) return D3D_OCCLUDED;
-    pace_frame(dev, fps_limit);
-    dev->last_present_ns = present_now_ns();
     if (dev->frame == 1)
         recomp_android_log(ANDROID_LOG_INFO, "recomp",
                             "First present: source %d,%d–%d,%d -> %d,%d–%d,%d (%dx%d surface)",

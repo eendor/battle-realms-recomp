@@ -175,6 +175,16 @@ def drop_dead_flag_stores(decoded: list, window: int = 48) -> int:
     return removed
 
 
+_GUEST_ACCESS = re.compile(r"\brecomp_(ptr|(?:read|write)(?:8|16|32|64|_f32|_f64))\(")
+
+
+def bind_guest_memory(statements: list[str]) -> list[str]:
+    """Use the invocation's stable guest mapping for the generated accesses."""
+    body = "\n".join(statements)
+    body, count = _GUEST_ACCESS.subn(r"recomp_mem_\1(mem, ", body)
+    return (["  uint8_t *const mem = recomp_guest_memory(cpu);"] if count else []) + [body]
+
+
 class Recompiler(Emitter):
     def __init__(self, image, pe):
         super().__init__(image, pe)
@@ -465,7 +475,7 @@ class Recompiler(Emitter):
         body_entries = sorted(self._local_calls.union(entries))
         has_frame = ea in self.eh_frames
         if not body_entries and not has_frame:
-            source = header + [f"void fn_{ea:08x}(Cpu *cpu) {{"] + body + ["}"]
+            source = header + [f"void fn_{ea:08x}(Cpu *cpu) {{"] + bind_guest_memory(body) + ["}"]
             return "\n".join(source) + "\n", lifted, failed
 
         attribute = " __attribute__((noinline))" if has_frame else ""
@@ -478,7 +488,9 @@ class Recompiler(Emitter):
                      f'fn_{ea:08x}");',
                      "  }"]
 
-        source = header + dispatch + body + ["}", ""]
+        # Include the entry switch after the local declaration so a mid-function
+        # wrapper cannot jump past initialization of the cached base.
+        source = header + dispatch[:1] + bind_guest_memory(dispatch[1:] + body) + ["}", ""]
         if has_frame:
             source += [
                 f"void fn_{ea:08x}(Cpu *cpu) {{",

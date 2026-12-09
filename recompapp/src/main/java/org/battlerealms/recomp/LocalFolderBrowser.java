@@ -69,7 +69,8 @@ final class LocalFolderBrowser {
         if (dir == null || !dir.isDirectory()) return "Folder does not exist.";
         if (!dir.canRead()) return "Cannot read folder (grant storage permission first).";
         File exe = new File(dir, "Battle_Realms_F.exe");
-        if (!exe.isFile()) return "Missing Battle_Realms_F.exe in this folder.";
+        if (!exe.isFile()) return "Missing Battle_Realms_F.exe. Choose Zen Edition 1.60.1 (DX9); "
+            + "the GOG classic Battle Realms + Winter of the Wolf is a different release.";
         File xlsx = new File(dir, "Battle Realms.xlsx");
         if (!xlsx.isFile()) return "Missing Battle Realms.xlsx in this folder.";
         for (String sub : REQUIRED_DIRS) {

@@ -36,6 +36,7 @@ static uint64_t wb_now_ms(void) {
 
 const char *win32_get_install_dir(void);
 const char *win32_get_runtime_dir(void);
+const char *win32_get_mod_cache_dir(void);
 int         win32_translate_path(const char *guest, char *out, size_t out_size);
 
 void guest_heap_main_range(uint32_t *base, uint32_t *end);
@@ -143,11 +144,13 @@ static bool file_crc32(const char *path, uint64_t *out_size, uint32_t *out_crc) 
 static bool ensure_fingerprints(const char *dir) {
     if (g_fingerprints.valid) return true;
     char path[1024];
-    if (!win32_translate_path("Battle Realms.xlsx", path, sizeof(path))) {
+    // Key both snapshots against the mounted install root, even if the guest
+    // changed working directory before opening the workbook.
+    if (!win32_translate_path("/Battle Realms.xlsx", path, sizeof(path))) {
         if (snprintf(path, sizeof(path), "%s/Battle Realms.xlsx", dir) >= (int)sizeof(path)) return false;
     }
     if (!file_crc32(path, &g_fingerprints.xlsx_size, &g_fingerprints.xlsx_crc32)) return false;
-    if (!win32_translate_path("Battle_Realms_F.exe", path, sizeof(path))) {
+    if (!win32_translate_path("/Battle_Realms_F.exe", path, sizeof(path))) {
         if (snprintf(path, sizeof(path), "%s/Battle_Realms_F.exe", dir) >= (int)sizeof(path)) return false;
     }
     if (!file_crc32(path, &g_fingerprints.exe_size, &g_fingerprints.exe_crc32)) return false;
@@ -326,13 +329,14 @@ static bool snapshot_load_or_run(unsigned slot, const char *cache_name, RecompFn
                                  bool capture_main_heap, Cpu *cpu) {
     const char *dir = win32_get_install_dir();
     const char *rdir = win32_get_runtime_dir();
-    const char *cache_dir = (rdir && rdir[0]) ? rdir : dir;
+    const char *cache_dir = win32_get_mod_cache_dir();
+    if (!*cache_dir) cache_dir = (rdir && rdir[0]) ? rdir : dir;
     bool have_fp = ensure_fingerprints(dir);
 
     uint64_t t0 = wb_now_ms();
     if (have_fp) {
         if (try_restore_cache(slot, cache_name, pop_bytes, cpu, cache_dir)) {
-            recomp_diag_record_cache(slot, true, wb_now_ms() - t0, "restored from runtimeDir");
+            recomp_diag_record_cache(slot, true, wb_now_ms() - t0, "restored from session cache directory");
             return true;
         }
         if (cache_dir != dir && try_restore_cache(slot, cache_name, pop_bytes, cpu, dir)) {

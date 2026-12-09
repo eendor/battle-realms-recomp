@@ -4,7 +4,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Status](https://img.shields.io/badge/status-last%20development%20release-lightgrey?style=flat-square)](#whats-new-in-v010-recomp)
+[![Status](https://img.shields.io/badge/status-last%20development%20release-lightgrey?style=flat-square)](#download)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
@@ -66,20 +66,6 @@ edition you installed.
 (7.1+), you can also long-press the app icon and open **Display settings**.
 Stretch fills the window without cropping, but it can distort the image.
 A physical notch or rounded corners may still cover the edges.
-
-## What's new in v0.10-recomp
-
-This is the last development release.
-
-- **Mouse and keyboard (#15):** A connected mouse shows a pointer. Left click selects and presses buttons, right click gives the contextual order, and the wheel zooms. Keys from a physical keyboard reach the game. Touch keeps working, and the pointer hides when a finger touches the screen.
-- **Display mode (#14):** Choose **Fit** (the default) or **Stretch to fill**. See [Display mode](#display-mode).
-- **Saved settings (#18):** Brightness, difficulty, audio volumes and other game options are kept after the app restarts.
-- **FPS limit and counter (#23):** In Launcher+HUD, the **⚙** HUD menu sets an FPS limit (Auto, 30, 45, 60, 90 or 120) and shows an on-screen FPS counter. Both settings are saved.
-- **Steadier frame rate (#16):** The game's render threads run on the phone's fast CPU cores.
-- **Background audio (#19):** Game audio pauses while the app is in the background.
-- **Control groups (#22):** Buildings can no longer join a control group. A building in a group left the group's troops uncontrollable.
-- **Well construction crash (#13):** A failed texture update no longer crashes the game while a well is built.
-- **Quit:** Quitting from the game menu closes the app instead of restarting it.
 
 ## Startup and boot caches
 

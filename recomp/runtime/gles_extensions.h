@@ -13,6 +13,7 @@ typedef struct {
     PFNGLDRAWELEMENTSBASEVERTEXEXTPROC draw_elements_base_vertex;
     PFNGLCOPYIMAGESUBDATAEXTPROC copy_image;
     PFNGLINSERTEVENTMARKEREXTPROC insert_marker;
+    PFNGLBUFFERSTORAGEEXTPROC buffer_storage;
     bool bgra8;
 } GlesExtensions;
 

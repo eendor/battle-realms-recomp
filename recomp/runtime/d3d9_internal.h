@@ -144,7 +144,17 @@ typedef struct {
     // Capacity zero selects an exact-size upload. Otherwise next is the
     // first unused byte in the current GL data store.
     size_t capacity, next;
+    // One coherent mapping split into three regions. The mutable name above
+    // remains available for oversized uploads and while the GPU is behind.
+    GLuint persistent_name, bound_name;
+    uint8_t *mapped;
+    GLsync fences[3];
+    unsigned region;
+    size_t cursor;
+    bool mapping_failed;
 } D3dUploadStream;
+
+void d3d_destroy_upload_stream(D3dUploadStream *stream);
 
 struct D3dDevice {
     uint32_t self, parent, swapchain, target, depth;
@@ -165,6 +175,9 @@ struct D3dDevice {
     bool gl_fbo_stencil;
     GLuint gl_program;
     uint32_t gl_attr_mask;
+    GLuint up_attr_buffer;
+    // Only valid when this attribute points at byte zero + offset in up_vb.
+    struct { uint16_t stride, offset; uint8_t type; } up_attr[5 + D3D_STAGES];
     bool gl_vao_inited;
     GLuint gl_tex[D3D_STAGES];
     uint64_t gl_sampler_key[D3D_STAGES];

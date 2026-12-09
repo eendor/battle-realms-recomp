@@ -76,6 +76,18 @@ SKIN_GROUP_HOOKS = {
     0x642E6D: ("previous_group_offset = cpu->ecx;",),
 }
 
+# These shortcuts depend on the exact registers and fallthrough paths in the
+# 1.60.1 mesh renderer. A different binary or an alternate entry uses its lift.
+DRAW_INDEXED_MESH = 0x67FF33
+APPLY_TEXTURE_STAGE = 0x6802AC
+MESH_BODY_SHA256 = {
+    SKIN_GROUPS: SKIN_GROUPS_SHA256,
+    DRAW_INDEXED_MESH: "28737ac855b90c6b2c88757f59ace8ddce837202458fd02ea627b7fdb32b7097",
+    APPLY_TEXTURE_STAGE: "cd52c261b08d9f5c5bf8a13adcdfd4016cf8191f71712ca13bb81d160214d186",
+}
+# stdcall argument counts: SetTextureStageState twice, then SetTexture(NULL).
+IDLE_STAGE_CALLS = {0x6802E1: 4, 0x6802F4: 4, 0x6804FB: 3}
+
 # The 1.60.1 texture uploader reports failed D3D calls but keeps going, even
 # when LockRect left its pitch and pixel pointer unwritten. Check the HRESULT
 # immediately after each call, before the guest can use its output.
@@ -412,9 +424,9 @@ class Recompiler(Emitter):
             instructions.extend(self.md.disasm(data, chunk["start"]))
         instructions += self._resync_targets(fn["chunks"], instructions)
         self._decoded = {insn.address for insn in instructions}
-        stream_groups = (self.mobile_game and ea == SKIN_GROUPS and not self.mid_entries.get(ea)
-                         and hashlib.sha256(self.code_at(ea, fn["end"] - ea)).hexdigest()
-                         == SKIN_GROUPS_SHA256)
+        known_mesh = (self.mobile_game and ea in MESH_BODY_SHA256 and not self.mid_entries.get(ea)
+                      and hashlib.sha256(self.code_at(ea, fn["end"] - ea)).hexdigest()
+                      == MESH_BODY_SHA256[ea])
         guard_upload = self.mobile_game and ea == TEXTURE_UPLOAD
         if guard_upload:
             call_returns = {insn.address + insn.size for insn in instructions
@@ -449,8 +461,22 @@ class Recompiler(Emitter):
         body: list[str] = []
         for index, (addr, insn, stmts, text) in enumerate(decoded):
             body.append(f"L_{addr:08x}: /* {text} */ ;")
-            if stream_groups:
+            if known_mesh and ea == SKIN_GROUPS:
                 body.extend(f"  {s}" for s in SKIN_GROUP_HOOKS.get(addr, ()))
+            if known_mesh and addr == 0x67FFBD:
+                body.append("  if (recomp_native_index_prefix(cpu)) goto L_0067ffc2;")
+            if known_mesh and ea == APPLY_TEXTURE_STAGE:
+                if addr == ea:
+                    body.append("  bool idle_stage = false;")
+                elif addr == 0x6802D4:  # null stage descriptor
+                    body.append("  idle_stage = recomp_native_stage_idle(recomp_read32(0x868c68u), cpu->ebx);")
+                elif addr in IDLE_STAGE_CALLS:
+                    # Keep every push, return address, register and guest cache write.
+                    # Elide only the dispatches whose host methods would all do nothing.
+                    if not stmts or not stmts[-1].startswith("recomp_call_indirect(cpu,"):
+                        raise ValueError("unexpected indirect texture-stage call")
+                    stmts = [*stmts[:-1], f"if (idle_stage) return_stdcall(cpu, 0, {IDLE_STAGE_CALLS[addr]});",
+                             f"else {stmts[-1]}"]
             if self.mobile_game and addr == ea and addr in MOBILE_VIDEO_HOOKS:
                 body.append(f"  if ({MOBILE_VIDEO_HOOKS[addr]}) return;")
             if self.mobile_game and addr in MOBILE_CAMERA_HOOKS:

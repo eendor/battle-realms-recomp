@@ -52,9 +52,8 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 11
-        versionName '0.11-byo-folder'
-        resValue 'bool', 'recomp_enable_mods', 'true'
+        versionCode 10
+        versionName '0.10-byo-folder'
         buildConfigField 'boolean', 'ENABLE_HUD', isHudEdition.toString()
         buildConfigField 'boolean', 'ENABLE_LAUNCHER_HUB', isHudEdition.toString()
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'

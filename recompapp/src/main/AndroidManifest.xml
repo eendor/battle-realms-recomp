@@ -32,9 +32,5 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:taskAffinity="${applicationId}.displaySettings"/>
-        <activity android:name=".ModManagerActivity" android:exported="false"
-            android:enabled="@bool/recomp_enable_mods"
-            android:excludeFromRecents="true" android:taskAffinity="${applicationId}.modSettings"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation"/>
     </application>
 </manifest>

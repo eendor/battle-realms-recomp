@@ -1,7 +1,10 @@
 // DirectInput 8 entry points.
 //
-// Physical keyboards report buffered transitions and held DIK keys. Mouse and
-// touchscreen commands use the native pointer path (see docs/TOUCH_UX.md).
+// DirectInput: the game receives genuine keyboard and mouse device objects
+// that always report an idle device. Input on Android is delivered by the
+// native touch layer calling the game's own command functions (see
+// docs/TOUCH_UX.md), so these devices must exist for initialisation to
+// succeed but must never invent input.
 #include "recomp_runtime.h"
 #include "win32_abi.h"
 #include "hardware_input.h"
@@ -68,9 +71,17 @@ static void Dev_GetDeviceData(Cpu *cpu) {
     uint32_t stride = ARG32(1), out = ARG32(2), count_ptr = ARG32(3), flags = ARG32(4);
     uint32_t wanted = count_ptr ? recomp_read32(count_ptr) : 0;
     uint32_t delivered = 0;
-    if (device_kind(cpu) == DEVICE_KEYBOARD)
-        delivered = recomp_hardware_read(RECOMP_INPUT_KEYBOARD, wanted, (flags & DIGDD_PEEK) != 0,
-                                         guest_ptr(out), stride);
+    if (device_kind(cpu) == DEVICE_KEYBOARD && out && wanted && stride == 16) {
+        RecompInputEvent events[64];
+        if (wanted > 64) wanted = 64;
+        delivered = recomp_hardware_read(RECOMP_INPUT_KEYBOARD, wanted,
+                                         (flags & DIGDD_PEEK) != 0, events);
+        for (uint32_t i = 0; i < delivered; ++i) {
+            uint32_t record[4] = { events[i].offset, events[i].value,
+                                   events[i].time_ms, events[i].sequence };
+            memcpy(recomp_ptr(out + i * 16), record, sizeof(record));
+        }
+    }
     if (count_ptr) recomp_write32(count_ptr, delivered);
     ok(cpu, 5);
 }

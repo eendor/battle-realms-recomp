@@ -5,8 +5,6 @@ import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.Path;
-import android.view.InputDevice;
-import android.view.MotionEvent;
 import android.view.View;
 
 /**
@@ -19,22 +17,14 @@ final class MouseCursorView extends View {
     private final Path arrow = new Path();
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint edge = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final int extent;
+    private float x, y;
     private boolean shown;
-
-    int extent() { return extent; }
-
-    static boolean isMouse(MotionEvent event) {
-        return event.isFromSource(InputDevice.SOURCE_MOUSE) || event.isFromSource(InputDevice.SOURCE_TOUCHPAD)
-            || (event.getPointerCount() > 0 && event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE);
-    }
 
     MouseCursorView(Context context) {
         super(context);
         setClickable(false);
         setFocusable(false);
         float s = SIZE_DP * context.getResources().getDisplayMetrics().density;
-        extent = (int)Math.ceil(s + s / 7f + 2);
         // Classic arrow tip at (x, y), pointing up and left.
         arrow.moveTo(0, 0);
         arrow.lineTo(0, s);
@@ -52,12 +42,13 @@ final class MouseCursorView extends View {
     }
 
     void moveTo(float px, float py) {
-        setTranslationX(px);
-        setTranslationY(py);
+        x = px;
+        y = py;
         if (!shown) {
             shown = true;
             setVisibility(VISIBLE);
         }
+        invalidate();
     }
 
     void hide() {
@@ -70,7 +61,7 @@ final class MouseCursorView extends View {
     @Override
     protected void onDraw(Canvas canvas) {
         int save = canvas.save();
-        canvas.translate(1f, 1f);
+        canvas.translate(x, y);
         canvas.drawPath(arrow, fill);
         canvas.drawPath(arrow, edge);
         canvas.restoreToCount(save);

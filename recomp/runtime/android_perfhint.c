@@ -149,11 +149,9 @@ static void probe_fast_cpus(void) {
         snprintf(list + used, sizeof(list) - used, "%s%d", fast ? "," : "", i);
         fast++;
     }
-    // The two synchronous render threads cannot hand off efficiently if both
-    // are confined to one fast core. Leave those devices to the scheduler.
-    g_fast_valid = fast >= 2 && fast < n;
+    g_fast_valid = fast > 0 && fast < n;
     __android_log_print(ANDROID_LOG_INFO, "recomp", "CPU capacity %ld..%ld: %s%s", low, top,
-                        g_fast_valid ? "guest and GL threads prefer big cores " : "threads not pinned",
+                        g_fast_valid ? "guest and GL threads prefer big cores " : "uniform, threads not pinned",
                         g_fast_valid ? list : "");
 }
 

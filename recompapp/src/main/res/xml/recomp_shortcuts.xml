@@ -10,10 +10,4 @@
             android:targetPackage="org.battlerealms.recomp"
             android:targetClass="org.battlerealms.recomp.DisplaySettingsActivity"/>
     </shortcut>
-    <shortcut android:shortcutId="mods" android:enabled="true"
-        android:icon="@android:drawable/ic_menu_agenda" android:shortcutShortLabel="@string/recomp_import_mod">
-        <intent android:action="org.battlerealms.recomp.IMPORT_MOD"
-            android:targetPackage="org.battlerealms.recomp"
-            android:targetClass="org.battlerealms.recomp.ModManagerActivity"/>
-    </shortcut>
 </shortcuts>

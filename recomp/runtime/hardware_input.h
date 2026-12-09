@@ -16,7 +16,7 @@ void recomp_hardware_key(unsigned dik, bool down, uint32_t time_ms);
 void recomp_hardware_reset(void);
 
 // Guest DirectInput polling. A NULL result drains (or counts with peek) events.
-unsigned recomp_hardware_read(unsigned kind, unsigned count, bool peek, void *records, unsigned stride);
+unsigned recomp_hardware_read(unsigned kind, unsigned count, bool peek, RecompInputEvent *result);
 void recomp_hardware_keyboard_state(uint8_t keys[256]);
 
 #endif

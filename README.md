@@ -60,12 +60,11 @@ All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Andro
 
 A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement predates the v0.11 animation optimization.
 
-### Mods, maps and Steam Workshop transfers
+### Mods and maps
 
 Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose active pack** and restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Choose **Unmodified game** to turn a pack off. Only one pack is active at a time; importing does not overwrite the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
 
 - **[ModDB](https://www.moddb.com/games/battle-realms/mods) / [Nexus Mods](https://www.nexusmods.com/battlerealmszenedition):** use a data-only ZIP for Zen 1.60.1, a loose `.bre` / `.sam` map, or a compatible gameplay `.xlsx`. For 7z/RAR, extract on your computer and ZIP the game data folders. A ZIP may have a wrapper folder; for example `MyMod/Textures/Textures.H2O` replaces the stock archive, while `Levels/My Map.bre` adds a map. Supported asset folders are `Levels`, `AIProfiles`, `Effects`, `Interface`, `Models`, `Sound`, `Terrain` and `Textures`.
-- **[Steam Workshop](https://steamcommunity.com/app/1025600/workshop/):** install the item through Steam on your PC and transfer the compatible map, workbook or data ZIP to Android. Workshop-enabled PC builds also use the game's `Levels` and `Mods` folders. This Android build does not sign in to Steam or sync subscriptions. Items that require newer game logic will not work.
 - A gameplay workbook is mounted as `Battle Realms.xlsx`. Its first boot may take longer while the game builds that pack's own caches. Windows EXEs, DLLs, trainers, installers, replacement engines and classic-version database mods are not supported. A successful import confirms file layout, not gameplay compatibility. Use the same game data on every device in multiplayer.
 
 ### Mouse and keyboard

@@ -28,17 +28,32 @@ extern uint8_t *recomp_mem_base;
 
 #define RECOMP_GUEST_SIZE ((uint64_t)1 << 32)
 
-static inline void *recomp_ptr(uint32_t addr) { return recomp_mem_base + addr; }
+static inline void *recomp_mem_ptr(uint8_t *base, uint32_t addr) { return base + addr; }
+static inline void *recomp_ptr(uint32_t addr) { return recomp_mem_ptr(recomp_mem_base, addr); }
 
-static inline uint8_t  recomp_read8(uint32_t a)  { uint8_t  v; __builtin_memcpy(&v, recomp_mem_base + a, 1); return v; }
-static inline uint16_t recomp_read16(uint32_t a) { uint16_t v; __builtin_memcpy(&v, recomp_mem_base + a, 2); return v; }
-static inline uint32_t recomp_read32(uint32_t a) { uint32_t v; __builtin_memcpy(&v, recomp_mem_base + a, 4); return v; }
-static inline uint64_t recomp_read64(uint32_t a) { uint64_t v; __builtin_memcpy(&v, recomp_mem_base + a, 8); return v; }
+// Both APIs use memcpy: x86 accepts unaligned accesses. Lifted functions keep
+// the address-space base in a local; host imports may use the global wrappers.
+#define RECOMP_MEMORY_ACCESSORS(suffix, type)                                      \
+    static inline type recomp_mem_read##suffix(const uint8_t *base, uint32_t a) {  \
+        type value; __builtin_memcpy(&value, base + a, sizeof(value)); return value; \
+    }                                                                              \
+    static inline void recomp_mem_write##suffix(uint8_t *base, uint32_t a, type v) { \
+        __builtin_memcpy(base + a, &v, sizeof(v));                                  \
+    }                                                                              \
+    static inline type recomp_read##suffix(uint32_t a) {                           \
+        return recomp_mem_read##suffix(recomp_mem_base, a);                        \
+    }                                                                              \
+    static inline void recomp_write##suffix(uint32_t a, type v) {                  \
+        recomp_mem_write##suffix(recomp_mem_base, a, v);                           \
+    }
 
-static inline void recomp_write8(uint32_t a, uint8_t v)   { __builtin_memcpy(recomp_mem_base + a, &v, 1); }
-static inline void recomp_write16(uint32_t a, uint16_t v) { __builtin_memcpy(recomp_mem_base + a, &v, 2); }
-static inline void recomp_write32(uint32_t a, uint32_t v) { __builtin_memcpy(recomp_mem_base + a, &v, 4); }
-static inline void recomp_write64(uint32_t a, uint64_t v) { __builtin_memcpy(recomp_mem_base + a, &v, 8); }
+RECOMP_MEMORY_ACCESSORS(8, uint8_t)
+RECOMP_MEMORY_ACCESSORS(16, uint16_t)
+RECOMP_MEMORY_ACCESSORS(32, uint32_t)
+RECOMP_MEMORY_ACCESSORS(64, uint64_t)
+RECOMP_MEMORY_ACCESSORS(_f32, float)
+RECOMP_MEMORY_ACCESSORS(_f64, double)
+#undef RECOMP_MEMORY_ACCESSORS
 
 // ---------------------------------------------------------------------------
 // Lazy flag model
@@ -113,6 +128,18 @@ typedef struct Cpu {
     struct RecompFrame *eh_frames;
     uint32_t eh_resume;
 } Cpu;
+
+// pe_loader reserves this range once, before any guest thread starts. A
+// guest store cannot modify the host register file, even across guest calls.
+static inline uint8_t *recomp_guest_memory(const Cpu *cpu) {
+    uint8_t *base = recomp_mem_base;
+#if defined(__has_builtin)
+#if __has_builtin(__builtin_assume_separate_storage)
+    __builtin_assume_separate_storage(cpu, base);
+#endif
+#endif
+    return base;
+}
 
 #define FLAG_CF 0x0001u
 #define FLAG_PF 0x0004u

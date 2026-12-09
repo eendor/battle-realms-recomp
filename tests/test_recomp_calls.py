@@ -39,7 +39,7 @@ class LocalSubroutineCalls(unittest.TestCase):
     def test_call_without_a_stored_pointer(self):
         source, public = self.emit(self.CODE)
         self.assertIn("case 0x00401007u: goto L_00401007;", source)
-        self.assertIn("cpu->esp -= 4;\n  recomp_write32(cpu->esp, 0x401005u);\n"
+        self.assertIn("cpu->esp -= 4;\n  recomp_mem_write32(mem, cpu->esp, 0x401005u);\n"
                       "  fn_00401000_body(cpu, 0x00401007u);\nL_00401005:", source)
         self.assertEqual(public, {})
 
@@ -90,7 +90,7 @@ class StackRelativeOperands(LocalSubroutineCalls.__base__):
         # push dword ptr [esp+0x10]; ret
         source = self.body_of(bytes.fromhex("ff 74 24 10 c3"))
         self.assert_read_before_decrement(
-            source, "recomp_read32((uint32_t)(cpu->esp + 0x10u))")
+            source, "recomp_mem_read32(mem, (uint32_t)(cpu->esp + 0x10u))")
 
     def test_push_esp_pushes_old_value(self):
         # push esp; ret
@@ -101,7 +101,7 @@ class StackRelativeOperands(LocalSubroutineCalls.__base__):
         # call dword ptr [esp+8]; ret
         source = self.body_of(bytes.fromhex("ff 54 24 08 c3"))
         self.assert_read_before_decrement(
-            source, "recomp_read32((uint32_t)(cpu->esp + 0x8u))")
+            source, "recomp_mem_read32(mem, (uint32_t)(cpu->esp + 0x8u))")
 
 
 if __name__ == "__main__":

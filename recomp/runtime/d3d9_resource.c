@@ -1,4 +1,5 @@
 #include "d3d9_internal.h"
+#include "gles_extensions.h"
 #include "recomp_diag.h"
 #include "recomp_profile.h"
 
@@ -172,10 +173,21 @@ bool d3d_realize_image(D3dImage *image) {
     glGenTextures(1, &image->name);
     glBindTexture(image->target, image->name);
     const D3dLevel *base = &image->sub[0];
+    // Keep 3D, cubemaps and render targets on their existing layouts.
+    if (gles_ext.bgra8 && image->target == GL_TEXTURE_2D && !(image->usage & D3D_USAGE_TARGET) &&
+        image->format->id == D3D_A8R8G8B8) {
+        glTexStorage2D(GL_TEXTURE_2D, image->levels, GL_BGRA8_EXT, base->width, base->height);
+        image->bgra_storage = glGetError() == GL_NO_ERROR;
+        if (!image->bgra_storage) {
+            glDeleteTextures(1, &image->name);
+            glGenTextures(1, &image->name);
+            glBindTexture(GL_TEXTURE_2D, image->name);
+        }
+    }
     if (image->target == GL_TEXTURE_3D)
         glTexStorage3D(image->target, image->levels, image->format->storage,
                        base->width, base->height, base->depth);
-    else
+    else if (!image->bgra_storage)
         glTexStorage2D(image->target, image->levels, image->format->storage,
                        base->width, base->height);
     glTexParameteri(image->target, GL_TEXTURE_MAX_LEVEL, image->levels - 1);
@@ -184,6 +196,7 @@ bool d3d_realize_image(D3dImage *image) {
     if (glGetError() == GL_NO_ERROR) return true;
     glDeleteTextures(1, &image->name);
     image->name = 0;
+    image->bgra_storage = false;
     return false;
 }
 
@@ -219,18 +232,23 @@ bool d3d_upload_image(D3dImage *image) {
                 D3dLevel *sub = d3d_subresource(image, face, level);
                 if (!sub->dirty || !sub->shadow || image->format->depth) continue;
                 size_t slice = (size_t)sub->width * sub->height * 4;
-                uint8_t *rgba = tex_scratch_buf(slice * sub->depth);
-                if (!rgba) return false;
+                const uint8_t *pixels = sub->shadow;
+                GLenum layout = image->bgra_storage ? GL_BGRA_EXT : GL_RGBA;
+                if (!image->bgra_storage && image->format->id != D3D_A8B8G8R8) {
+                    uint8_t *rgba = tex_scratch_buf(slice * sub->depth);
+                    if (!rgba) return false;
+                    for (unsigned z = 0; z < sub->depth; ++z)
+                        d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
+                                   sub->width, sub->height, rgba + slice * z);
+                    pixels = rgba;
+                }
                 recomp_diag_note(DIAG_WORK_UPLOAD_BYTES, slice * sub->depth);
-                for (unsigned z = 0; z < sub->depth; ++z)
-                    d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
-                                sub->width, sub->height, rgba + slice * z);
                 if (image->target == GL_TEXTURE_3D)
                     glTexSubImage3D(image->target, level, 0, 0, 0, sub->width, sub->height,
-                                   sub->depth, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                                   sub->depth, layout, GL_UNSIGNED_BYTE, pixels);
                 else
                     glTexSubImage2D(image_face(image, face), level, 0, 0, sub->width, sub->height,
-                                   GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                                   layout, GL_UNSIGNED_BYTE, pixels);
                 sub->dirty = false;
             }
         }
@@ -472,7 +490,8 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                        height == (unsigned)(dst_rect->bottom - dst_rect->top);
     if (same_extent && format == dst->image->format && !s->gpu_written) {
         if (!make_shadow(s) || !make_shadow(d)) return E_OUTOFMEMORY;
-        if (d->gpu_written && !read_shadow(dst)) return D3D_INVALIDCALL;
+        bool full_dst = !dst_rect->left && !dst_rect->top && width == d->width && height == d->height;
+        if (d->gpu_written && !full_dst && !read_shadow(dst)) return D3D_INVALIDCALL;
         unsigned block = format->block;
         unsigned rows = (height + block - 1) / block;
         unsigned bytes = ((width + block - 1) / block) * format->bytes;
@@ -480,13 +499,30 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                            (src_rect->left / block) * format->bytes;
         uint8_t *q = d->shadow + d->pitch * (dst_rect->top / block) +
                      (dst_rect->left / block) * format->bytes;
-        for (unsigned i = 0; i < rows; ++i, p += s->pitch, q += d->pitch)
-            memcpy(q, p, bytes);
+        if (s->pitch == bytes && d->pitch == bytes)
+            memcpy(q, p, (size_t)rows * bytes);
+        else
+            for (unsigned i = 0; i < rows; ++i, p += s->pitch, q += d->pitch)
+                memcpy(q, p, bytes);
+        d->gpu_written = false;
         d->dirty = true;
         dst->image->any_dirty = true;
         return S_OK;
     }
     if (dst->image->format->block != 1) return D3D_INVALIDCALL;
+    if (gles_ext.copy_image && s->gpu_written && same_extent && format == dst->image->format &&
+        src->image->target != GL_TEXTURE_3D && dst->image->target != GL_TEXTURE_3D &&
+        d3d_upload_image(dst->image) && src->image->bgra_storage == dst->image->bgra_storage) {
+        // Copy texels as-is. Scaling and format conversion still go through the blitter.
+        gles_ext.copy_image(src->image->name, src->image->target, src->level,
+                            src_rect->left, src_rect->top, src->face,
+                            dst->image->name, dst->image->target, dst->level,
+                            dst_rect->left, dst_rect->top, dst->face, width, height, 1);
+        if (glGetError() == GL_NO_ERROR) {
+            d3d_surface_changed(dst);
+            return !readback || read_shadow(dst) ? S_OK : D3D_INVALIDCALL;
+        }
+    }
     GLuint fb[2];
     glGenFramebuffers(2, fb);
     bool ok = d3d_attach(GL_READ_FRAMEBUFFER, fb[0], src, NULL) &&

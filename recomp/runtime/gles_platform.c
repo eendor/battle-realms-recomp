@@ -1,9 +1,11 @@
 #include "gles_platform.h"
+#include "gles_handoff.h"
+#include "gles_provider.h"
+#include "gles_extensions.h"
 #include "android_perfhint.h"
 #include "recomp_profile.h"
 
 #include <EGL/egl.h>
-#include <GLES3/gl3.h>
 #include <android/log.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -17,42 +19,10 @@
 #define LOGI(...) recomp_android_log(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
 
 static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_mutex_t work_lock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t work_ready = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t work_done = PTHREAD_COND_INITIALIZER;
-// Handoff to the GL thread. Every draw, clear and present is a synchronous
-// call, hundreds per frame, so a condition-variable sleep/wake per call
-// dominated frame time. Both sides now spin briefly on sequence numbers and
-// only fall back to the condition variables when the other side is slow
-// (vsync, long draws) or idle (between frames). The waiting flags pair with
-// the sequence numbers in a Dekker pattern; all accesses are seq_cst.
 static void (*work)(void *);
 static void *work_arg;
-static _Atomic uint32_t submit_seq, done_seq;
-static _Atomic bool worker_waiting, submitter_waiting;
-#define SPIN_NS 200000ull  // ~0.2 ms: covers the gap between draw calls in a frame
+static _Atomic uint32_t work_phase = GLES_COMPLETE;
 
-static uint64_t monotonic_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
-}
-
-// Spins until *seq == want or about SPIN_NS passes. Returns true on success.
-static bool spin_until(_Atomic uint32_t *seq, uint32_t want) {
-    uint64_t deadline = 0;
-    for (unsigned i = 0;; ++i) {
-        if (atomic_load(seq) == want) return true;
-        if ((i & 63) == 63) {
-            uint64_t now = monotonic_ns();
-            if (!deadline) deadline = now + SPIN_NS;
-            else if (now >= deadline) return false;
-        }
-#if defined(__aarch64__)
-        __asm__ volatile("yield");
-#endif
-    }
-}
 static pthread_t worker;
 static int worker_started;
 static _Thread_local int on_worker;
@@ -87,24 +57,10 @@ static void *render_thread(void *arg) {
     pthread_setname_np(pthread_self(), "br-gles");
     recomp_perfhint_register_thread();
     on_worker = 1;
-    uint32_t seen = 0;
     for (;;) {
-        if (!spin_until(&submit_seq, seen + 1)) {
-            pthread_mutex_lock(&work_lock);
-            atomic_store(&worker_waiting, true);
-            while (atomic_load(&submit_seq) != seen + 1)
-                pthread_cond_wait(&work_ready, &work_lock);
-            atomic_store(&worker_waiting, false);
-            pthread_mutex_unlock(&work_lock);
-        }
-        seen++;
+        gles_await_phase(&work_phase, GLES_SUBMITTED);
         work(work_arg);
-        atomic_store(&done_seq, seen);
-        if (atomic_load(&submitter_waiting)) {
-            pthread_mutex_lock(&work_lock);
-            pthread_cond_signal(&work_done);
-            pthread_mutex_unlock(&work_lock);
-        }
+        gles_publish_phase(&work_phase, GLES_COMPLETE);
     }
     return NULL;
 }
@@ -116,7 +72,7 @@ int gles_run(void (*task)(void *), void *arg) {
     }
     if (!submitter_tid) submitter_tid = gettid();
     pthread_mutex_lock(&submit_lock);
-    // Published by the seq_cst store below, so the task can read it.
+    // Published along with work/work_arg so the task can read it.
     atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
     if (!worker_started) {
         if (pthread_create(&worker, NULL, render_thread, NULL) != 0) {
@@ -125,23 +81,10 @@ int gles_run(void (*task)(void *), void *arg) {
         }
         worker_started = 1;
     }
-    // submit_lock serializes submitters, so only this thread advances submit_seq.
-    const uint32_t seq = atomic_load(&submit_seq) + 1;
     work = task;
     work_arg = arg;
-    atomic_store(&submit_seq, seq);  // seq_cst: publishes work/work_arg
-    if (atomic_load(&worker_waiting)) {
-        pthread_mutex_lock(&work_lock);
-        pthread_cond_signal(&work_ready);
-        pthread_mutex_unlock(&work_lock);
-    }
-    if (!spin_until(&done_seq, seq)) {
-        pthread_mutex_lock(&work_lock);
-        atomic_store(&submitter_waiting, true);
-        while (atomic_load(&done_seq) != seq) pthread_cond_wait(&work_done, &work_lock);
-        atomic_store(&submitter_waiting, false);
-        pthread_mutex_unlock(&work_lock);
-    }
+    gles_publish_phase(&work_phase, GLES_SUBMITTED);
+    gles_await_phase(&work_phase, GLES_COMPLETE);
     pthread_mutex_unlock(&submit_lock);
     return 1;
 }
@@ -199,32 +142,14 @@ bool gles_get_gamma(uint16_t ramp[3][256]) {
 }
 
 void gles_set_render_scale(int percent) {
-    (void)percent;
-    atomic_store_explicit(&render_scale_pct, 100, memory_order_relaxed);
+    // The guest binds its projection, UI and input coordinates to one mode per boot.
+    if (atomic_load(&mobile_mode)) return;
+    if (percent < 50 || percent > 100) percent = 100;
+    atomic_store_explicit(&render_scale_pct, percent, memory_order_relaxed);
 }
 
 int gles_get_render_scale(void) {
     return atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
-}
-
-static void apply_render_scale(uint32_t *width, uint32_t *height) {
-    int pct = atomic_load_explicit(&render_scale_pct, memory_order_relaxed);
-    uint32_t w = *width, h = *height;
-    if (pct < 100 && w > 0 && h > 0) {
-        w = (uint32_t)(((uint64_t)w * (uint64_t)pct + 50u) / 100u);
-        h = (uint32_t)(((uint64_t)h * (uint64_t)pct + 50u) / 100u);
-    }
-    uint32_t max = w > h ? w : h;
-    if (max > 4096) {
-        w = (uint32_t)((uint64_t)w * 4096u / max);
-        h = (uint32_t)((uint64_t)h * 4096u / max);
-    }
-    if (h < 600 && w * 600u <= 4096u * h) {
-        w = (w * 600u + h / 2u) / h;
-        h = 600;
-    }
-    *width = w & ~1u;
-    *height = h & ~1u;
 }
 
 bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
@@ -239,7 +164,7 @@ bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
     GlesRect r = gles_safe_rect((int)(size >> 32), (int)(uint32_t)size);
     uint32_t w = (uint32_t)(r.right - r.left);
     uint32_t h = (uint32_t)(r.bottom - r.top);
-    apply_render_scale(&w, &h);
+    if (!gles_scaled_size(&w, &h, gles_get_render_scale())) return false;
     *width = w;
     *height = h;
     return true;
@@ -260,11 +185,9 @@ void gles_display_size(uint32_t *width, uint32_t *height) {
     }
 }
 
-int gles_initialize(void) {
-    if (context != EGL_NO_CONTEXT) return 1;
-    EGLDisplay new_display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     EGLContext new_context = EGL_NO_CONTEXT;
-    EGLSurface new_surface = EGL_NO_SURFACE;
+    EGLSurface new_surface = EGL_NO_SURFACE, new_window = EGL_NO_SURFACE;
     EGLConfig new_config;
     uint32_t width, height;
     gles_display_size(&width, &height);
@@ -287,23 +210,66 @@ int gles_initialize(void) {
     if (new_surface == EGL_NO_SURFACE ||
         !eglMakeCurrent(new_display, new_surface, new_surface, new_context)) goto fail;
 
+#ifdef RECOMP_PACKAGED_GPU
+    if (!gles_provider_bind(provider)) goto fail;
+    // Verify the Android window before creating guest GL resources. A backend
+    // can support pbuffers but fail at WSI or its first swap.
+    if (window) {
+        new_window = eglCreateWindowSurface(new_display, new_config, window, NULL);
+        if (!new_window || !eglMakeCurrent(new_display, new_window, new_window, new_context)) goto fail;
+        const GLfloat black[] = {0, 0, 0, 1};
+        glClearBufferfv(GL_COLOR, 0, black);
+        if (!eglSwapBuffers(new_display, new_window)) goto fail;
+    }
+    LOGI("Graphics backend: %s", gles_provider_name(provider));
+#else
+    (void)provider;
+#endif
+    onscreen = new_window;
     display = new_display;
     config = new_config;
     context = new_context;
     offscreen = new_surface;
     offscreen_width = (int)width;
     offscreen_height = (int)height;
+    gles_load_extensions();
+    LOGI("GLES paths: base vertex=%s, surface copy=%s, BGRA8 uploads=%s, markers=%s",
+         gles_ext.draw_elements_base_vertex ? "GPU" : "rebase",
+         gles_ext.copy_image ? "copy image" : "framebuffer blit",
+         gles_ext.bgra8 ? "direct" : "convert", gles_ext.insert_marker ? "EXT" : "off");
     LOGI("GLES renderer: %s (%s)", glGetString(GL_RENDERER), glGetString(GL_VERSION));
     return 1;
 
 fail:
     LOGE("EGL could not initialize GLES3: %#x", eglGetError());
     if (new_display != EGL_NO_DISPLAY) {
+        eglMakeCurrent(new_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+        if (new_window != EGL_NO_SURFACE) eglDestroySurface(new_display, new_window);
         if (new_surface != EGL_NO_SURFACE) eglDestroySurface(new_display, new_surface);
         if (new_context != EGL_NO_CONTEXT) eglDestroyContext(new_display, new_context);
         eglTerminate(new_display);
+        eglReleaseThread();
     }
     return 0;
+}
+
+int gles_initialize(void) {
+    if (context != EGL_NO_CONTEXT) return 1;
+#ifdef RECOMP_PACKAGED_GPU
+    GpuProvider order[3];
+    unsigned count = gles_provider_order(order);
+    for (unsigned i = 0; i < count; ++i) {
+        GpuProvider provider = order[i];
+        if (gles_provider_open(provider) && initialize_display(gles_provider_display(provider), provider))
+            return 1;
+        LOGI("Graphics backend unavailable: %s", gles_provider_name(provider));
+        gles_provider_finish_trial();
+        gles_provider_restore_env();
+    }
+    return 0;
+#else
+    return initialize_display(eglGetDisplay(EGL_DEFAULT_DISPLAY), GPU_SYSTEM);
+#endif
 }
 
 static void detach_surface(void) {
@@ -387,12 +353,18 @@ static void dump_frame(uint64_t frame, int width, int height) {
 }
 
 int gles_end_present(uint64_t frame, int width, int height) {
+    if (recomp_audit_draws && gles_ext.insert_marker) gles_ext.insert_marker(0, "Battle Realms: present");
     dump_frame(frame, width, height);
     if (onscreen == EGL_NO_SURFACE) {
         glFlush();
         return 1;
     }
-    if (eglSwapBuffers(display, onscreen)) return 1;
+    if (eglSwapBuffers(display, onscreen)) {
+#ifdef RECOMP_PACKAGED_GPU
+        if (frame == 1) gles_provider_finish_trial();
+#endif
+        return 1;
+    }
     LOGE("eglSwapBuffers: %#x", eglGetError());
     detach_surface();
     return 0;
@@ -407,8 +379,13 @@ static void release_egl(void *unused) {
         eglDestroyContext(display, context);
         eglTerminate(display);
         eglReleaseThread();
+#ifdef RECOMP_PACKAGED_GPU
+        gles_provider_finish_trial();
+        gles_provider_restore_env();
+#endif
         onscreen = offscreen = EGL_NO_SURFACE;
         context = EGL_NO_CONTEXT;
+        gles_ext = (GlesExtensions){0};
         display = EGL_NO_DISPLAY;
         swap_interval = -1;
     }

@@ -5,6 +5,9 @@
 #include "gles_platform.h"
 
 #include <GLES3/gl3.h>
+#ifdef RECOMP_PACKAGED_GPU
+#include "gles_provider.h"
+#endif
 #include <pthread.h>
 #include <stdbool.h>
 #include <string.h>
@@ -23,7 +26,9 @@
 #define D3D_LOCK_READONLY 0x10u
 #define D3D_LOCK_NOOVERWRITE 0x1000u
 #define D3D_LOCK_DISCARD 0x2000u
+#define D3D_A8R8G8B8 21u
 #define D3D_X8R8G8B8 22u
+#define D3D_A8B8G8R8 32u
 #define D3D_STAGES 8
 #define D3D_STREAMS 16
 #define D3D_LIGHTS 8
@@ -78,7 +83,7 @@ typedef struct {
     const D3dFormat *format;
     GLuint name;
     GLenum target;
-    bool any_dirty;
+    bool any_dirty, bgra_storage;
     uint32_t uploaded_lod;
     D3dLevel sub[];
 } D3dImage;
@@ -134,6 +139,13 @@ typedef struct {
     uint32_t device_type, adapter, window, flags;
 } D3dCreation;
 
+typedef struct {
+    GLuint name;
+    // Capacity zero selects an exact-size upload. Otherwise next is the
+    // first unused byte in the current GL data store.
+    size_t capacity, next;
+} D3dUploadStream;
+
 struct D3dDevice {
     uint32_t self, parent, swapchain, target, depth;
     D3dCreation creation;
@@ -144,8 +156,8 @@ struct D3dDevice {
     uint32_t recording;
     int32_t gpu_priority;
     uint32_t frame_latency;
-    GLuint vao, framebuffer, read_fb, draw_fb, up_vb, up_ib, samplers[D3D_STAGES];
-    size_t up_vb_cap, up_vb_off, up_ib_cap, up_ib_off;
+    GLuint vao, framebuffer, read_fb, draw_fb, samplers[D3D_STAGES];
+    D3dUploadStream up_vb, up_ib;
     bool gl_cache_valid;
     bool gl_fbo_bound;
     GLuint gl_fbo_color_tex, gl_fbo_depth_tex;
@@ -165,6 +177,7 @@ struct D3dDevice {
     D3dCompositor *compositor;
     int64_t last_present_ns;
     int64_t pace_deadline_ns;
+    unsigned clock_generation;
     uint32_t frame_draws;
     bool gpu_info_recorded;
     uint32_t ep_world, ep_view, ep_proj, ep_texmat;

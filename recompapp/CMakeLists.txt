@@ -25,7 +25,22 @@ add_library(recompjni SHARED
     ${RUNTIME_SOURCES}
 )
 
+# Generate aliases so every D3D call follows the EGL context that owns it.
+# Do not link the system EGL/GLES stubs: an unmapped call must fail at link time.
+set(ENTRY_LIST "${RUNTIME_DIR}/gles_calls.inc")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ENTRY_LIST}")
+file(STRINGS "${ENTRY_LIST}" GPU_CALLS REGEX "^BR_")
+set(ALIASES "")
+foreach(CALL IN LISTS GPU_CALLS)
+    string(REGEX MATCH "(egl|gl)[A-Z][A-Za-z0-9]+" ENTRY "${CALL}")
+    string(APPEND ALIASES "#define ${ENTRY} br_gpu.${ENTRY}\n")
+endforeach()
+file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/gles_redirect.h" CONTENT "${ALIASES}")
+add_library(brglue SHARED src/main/cpp/mesa_android.c)
+target_link_libraries(brglue PRIVATE android)
+target_compile_definitions(recompjni PRIVATE RECOMP_PACKAGED_GPU=1)
 target_include_directories(recompjni PRIVATE
+    "${CMAKE_CURRENT_BINARY_DIR}"
     "${RUNTIME_DIR}"
     "${GENERATED_DIR}"
 )
@@ -41,4 +56,4 @@ target_compile_options(recompjni PRIVATE
 # a fault), but calls within the one shared library need not go through PLT.
 target_link_options(recompjni PRIVATE -Wl,-Bsymbolic-functions)
 
-target_link_libraries(recompjni PRIVATE "${RECOMP_LIB}" log m android EGL GLESv3 OpenSLES)
+target_link_libraries(recompjni PRIVATE "${RECOMP_LIB}" log m android dl OpenSLES)

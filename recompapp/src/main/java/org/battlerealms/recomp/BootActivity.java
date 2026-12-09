@@ -24,7 +24,6 @@ import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
 import android.hardware.input.InputManager;
-import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.RoundedCorner;
@@ -102,7 +101,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                                                     float density);
     private static native void nativeTouch(int action, int count, float x, float y,
                                            float x2, float y2, long timeMs);
-    private static native void nativeMouse(float x, float y, int buttons, float wheel, long timeMs);
+    private static native void nativeMouse(float x, float y, int buttons, float wheel, int meta, long timeMs);
     private static native void nativeMouseLeave();
     private static native void nativeHardwareKey(int dik, boolean down, long timeMs);
     private static native void nativeResetHardwareInput();
@@ -112,13 +111,14 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native boolean nativeHasGuestFrame();
     private static native void nativeSetFpsLimit(int fps);
     private static native int nativeGetLiveFpsX10();
+    private static native void nativeConfigureGraphics(int provider, String libs, String cache);
     private static native void nativeSetRenderScale(int percent);
     private static native void nativeSetStretchToFill(boolean stretch);
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
     private static native void nativeSetMapRotation(boolean enabled);
     private static native int nativeGetHudState();
-    private static native String nativeBoot(String exePath, String installDir, String runtimeDir,
+    private static native String nativeBoot(String exePath, String installDir, String runtimeDir, String modPack,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
 
@@ -139,6 +139,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private InputManager.InputDeviceListener mouseListener;
     private int lastTextSerial;
     private int gameMouseButtons;
+    private final android.util.SparseBooleanArray inputDevices = new android.util.SparseBooleanArray();
+    private final int[] surfaceLocation = new int[2];
     private boolean touchingSurface;
     private boolean surfaceReady;
     private boolean resumed;
@@ -237,12 +239,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         // and it never takes touches, so finger input reaches the surface.
         mouseCursor = new MouseCursorView(this);
         mouseCursor.setVisibility(View.GONE);
-        root.addView(mouseCursor, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(mouseCursor, new FrameLayout.LayoutParams(mouseCursor.extent(), mouseCursor.extent()));
+        // The game draws its own arrow; Android still supplies one over launcher controls.
+        android.view.PointerIcon hidden = android.view.PointerIcon.getSystemIcon(this, android.view.PointerIcon.TYPE_NULL);
+        surface.setPointerIcon(hidden);
+        mouseCursor.setPointerIcon(hidden);
         mouseListener = new InputManager.InputDeviceListener() {
             @Override public void onInputDeviceAdded(int deviceId) { }
             @Override public void onInputDeviceChanged(int deviceId) { }
             @Override public void onInputDeviceRemoved(int deviceId) {
-                if (!mouseConnected()) mouseCursor.hide();
+                if (inputDevices.get(deviceId)) resetHardwareInput();
             }
         };
         getSystemService(InputManager.class).registerInputDeviceListener(mouseListener, null);
@@ -330,18 +336,19 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         nativeSetStretchToFill(stretch);
     }
 
-    /** FPS limit and counter from the HUD menu (#23). Only HUD builds change them. */
     private void applyFpsSettings() {
-        nativeSetFpsLimit(DisplaySettingsActivity.fpsLimit(this));
+        nativeSetFpsLimit(getSavedFpsLimit());
         if (fpsCounter != null) updateFpsCounter.run();
     }
 
     private void showDisplaySettings() {
-        DisplaySettingsActivity.showModePicker(this, this::applyDisplayMode);
+        startActivity(new Intent(this, DisplaySettingsActivity.class));
     }
 
-    private String readDiagnosticsFile() {
-        File f = new File(new File(getFilesDir(), "runtime"), "diagnostics.txt");
+    private static String readDiagnosticsFile(Context context) {
+        File f = new File(context.getFilesDir(), "runtime/diagnostics.txt");
+        File bundled = new File(context.getFilesDir(), "game/diagnostics.txt");
+        if (bundled.lastModified() > f.lastModified()) f = bundled;
         if (!f.isFile()) return "";
         try (InputStream in = new java.io.FileInputStream(f)) {
             byte[] buf = new byte[(int) Math.min(f.length(), 16384)];
@@ -352,32 +359,39 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    private void showShareDiagnosticsDialog() {
+    private static String buildFullDiagnosticsReport(Context context) {
         StringBuilder sb = new StringBuilder();
-        String ver = "0.10-byo-folder";
-        try {
-            PackageInfo pkg = getPackageManager().getPackageInfo(getPackageName(), 0);
-            if (pkg.versionName != null) ver = pkg.versionName;
-        } catch (Exception ignored) {}
-        sb.append("App Version: ").append(ver).append(BuildConfig.ENABLE_HUD ? " (BYO-Folder HUD)\n" : " (BYO-Folder Clean)\n");
+        sb.append("App Version: ").append(BuildConfig.VERSION_NAME)
+          .append(BuildConfig.ENABLE_HUD ? " (BYO-Folder HUD)\n" : " (BYO-Folder Clean)\n");
+        sb.append("Game: Battle Realms: Zen Edition 1.60.1 (x86 / DX9)\n");
+        sb.append("Session data: ").append(ModManagerActivity.activeLabel()).append('\n');
         sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
-          .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("Render Scale: 100% (Native)\n\n");
-        String runtimeDiag = readDiagnosticsFile();
-        sb.append(runtimeDiag.isEmpty() ? "No runtime metrics recorded yet (launch a session first).\n" : runtimeDiag);
+          .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n\n");
+        String runtimeDiag = readDiagnosticsFile(context);
+        if (!runtimeDiag.isEmpty()) {
+            sb.append(runtimeDiag);
+        } else {
+            sb.append("No runtime metrics recorded yet (launch a session first).\n");
+        }
         if (sessionReport != null && !sessionReport.isEmpty()) {
             sb.append("\n--- Last Session Report ---\n").append(sessionReport);
         }
-        final String report = sb.toString();
-        ScrollView scroll = new ScrollView(this);
-        TextView tv = new TextView(this);
+        return sb.toString();
+    }
+
+    static void showDiagnostics(Activity activity, Runnable onClose) {
+        final String report = buildFullDiagnosticsReport(activity);
+        ScrollView scroll = new ScrollView(activity);
+        TextView tv = new TextView(activity);
         tv.setText(report);
         tv.setTextColor(0xFFDDDDDD);
         tv.setTextSize(11f);
         tv.setTypeface(Typeface.MONOSPACE);
-        tv.setPadding(dp(16), dp(12), dp(16), dp(12));
+        int padding = Math.round(16 * activity.getResources().getDisplayMetrics().density);
+        tv.setPadding(padding, padding, padding, padding);
         scroll.addView(tv);
-        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+
+        new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Diagnostics Report")
             .setView(scroll)
             .setPositiveButton("Share / Copy", (d, w) -> {
@@ -385,8 +399,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 share.setType("text/plain");
                 share.putExtra(Intent.EXTRA_SUBJECT, "Battle Realms Android Recomp Diagnostics");
                 share.putExtra(Intent.EXTRA_TEXT, report);
-                startActivity(Intent.createChooser(share, "Share Diagnostics"));
+                activity.startActivity(Intent.createChooser(share, "Share Diagnostics"));
             })
+            .setOnDismissListener(d -> { if (onClose != null && !activity.isFinishing()) onClose.run(); })
             .setNegativeButton("Close", null)
             .show();
     }
@@ -394,7 +409,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void applySavedFpsLimit() {
         int fps = getSavedFpsLimit();
         nativeSetFpsLimit(fps);
-        nativeSetRenderScale(100);
+        if (!guestStarted) nativeSetRenderScale(DisplaySettingsActivity.renderScale(this));
         nativeSetGlesBar(!BuildConfig.ENABLE_HUD);
     }
 
@@ -456,9 +471,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (gameInputReady()) {
             int action = event.getAction();
             boolean editing = nativeTextInputSerial() != 0;
-            boolean hardware = event.isFromSource(InputDevice.SOURCE_KEYBOARD)
-                && (event.getFlags() & KeyEvent.FLAG_SOFT_KEYBOARD) == 0;
-            int dik = hardware ? HardwareKeys.directInputCode(event.getKeyCode()) : 0;
+            int dik = HardwareKeys.isHardware(event) ? HardwareKeys.directInputCode(event.getKeyCode()) : 0;
+            if (dik != 0) inputDevices.put(event.getDeviceId(), true);
             // Always let a held game key go, even if a text box opened since its press.
             if (dik != 0 && action == KeyEvent.ACTION_UP)
                 nativeHardwareKey(dik, false, event.getEventTime());
@@ -470,16 +484,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             }
         }
         return super.dispatchKeyEvent(event);
-    }
-
-    /** True if Android reports a physical mouse (not a virtual or touch device). */
-    private boolean mouseConnected() {
-        for (int id : InputDevice.getDeviceIds()) {
-            InputDevice device = InputDevice.getDevice(id);
-            if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_MOUSE))
-                return true;
-        }
-        return false;
     }
 
     @Override
@@ -498,36 +502,31 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             && sessionReport == null && hasWindowFocus() && nativeHasGuestFrame();
     }
 
-    private static boolean isMouse(MotionEvent event) {
-        return event.isFromSource(InputDevice.SOURCE_MOUSE)
-            || event.isFromSource(InputDevice.SOURCE_TOUCHPAD);
-    }
-
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         // Button release and drag motion belong to the surface if that is where
         // the press started, even when the pointer is now over the Android HUD.
-        if (gameMouseButtons != 0 && gameSurface != null && isMouse(event)) {
-            int[] location = new int[2];
-            gameSurface.getLocationOnScreen(location);
-            if (onSurfaceMouse(event, event.getRawX() - location[0], event.getRawY() - location[1]))
+        if (gameMouseButtons != 0 && gameSurface != null && MouseCursorView.isMouse(event)) {
+            gameSurface.getLocationOnScreen(surfaceLocation);
+            if (onSurfaceMouse(event, event.getRawX() - surfaceLocation[0], event.getRawY() - surfaceLocation[1]))
                 return true;
         }
         return super.dispatchGenericMotionEvent(event);
     }
 
     private boolean onSurfaceMouse(MotionEvent event, float x, float y) {
-        if (!isMouse(event)) return false;
+        if (!MouseCursorView.isMouse(event)) return false;
+        if (touchingSurface) return true;
+        inputDevices.put(event.getDeviceId(), true);
         // Show the pointer on any mouse motion, even before the game is ready.
         if (mouseCursor != null) {
             int shown = event.getActionMasked();
             if (shown == MotionEvent.ACTION_HOVER_EXIT || shown == MotionEvent.ACTION_CANCEL)
                 mouseCursor.hide();
-            else if (mouseConnected())
+            else
                 mouseCursor.moveTo(x, y);
         }
         if (!gameInputReady()) return false;
-        if (touchingSurface) return true;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_HOVER_EXIT) {
             if (action == MotionEvent.ACTION_CANCEL || gameMouseButtons == 0) {
@@ -545,18 +544,23 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         final int supported = MotionEvent.BUTTON_PRIMARY | MotionEvent.BUTTON_SECONDARY
             | MotionEvent.BUTTON_TERTIARY;
         int buttons = event.getButtonState() & supported;
+        // Some touchpads send a primary touch stream with no Android button bits.
+        if (buttons == 0 && action == MotionEvent.ACTION_DOWN) buttons = MotionEvent.BUTTON_PRIMARY;
+        if (buttons == 0 && action == MotionEvent.ACTION_MOVE) buttons = gameMouseButtons & MotionEvent.BUTTON_PRIMARY;
         if (action == MotionEvent.ACTION_BUTTON_PRESS) buttons |= event.getActionButton() & supported;
         if (action == MotionEvent.ACTION_BUTTON_RELEASE) buttons &= ~event.getActionButton();
         gameMouseButtons = buttons;
         float wheel = action == MotionEvent.ACTION_SCROLL
             ? event.getAxisValue(MotionEvent.AXIS_VSCROLL) : 0;
-        nativeMouse(x, y, buttons, wheel, event.getEventTime());
+        nativeMouse(x, y, buttons, wheel, KeyEvent.normalizeMetaState(event.getMetaState()), event.getEventTime());
         return true;
     }
 
     private void resetHardwareInput() {
         gameMouseButtons = 0;
         touchingSurface = false;
+        inputDevices.clear();
+        if (mouseCursor != null) mouseCursor.hide();
         nativeResetHardwareInput();
     }
 
@@ -809,7 +813,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         wrapper.addView(subtitle);
 
         TextView desc = new TextView(this);
-        desc.setText("Point to your own PC Battle Realms: Zen Edition folder on device storage.\n"
+        desc.setText("Choose the Zen Edition 1.60.1 (32-bit DX9) PC folder, not the classic GOG release.\n"
             + "Zero downloads, zero copying — runs directly in-place.");
         desc.setTextColor(0xFFCCCCCC);
         desc.setTextSize(13f);
@@ -873,7 +877,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF);
         diagBtn.setTextSize(12f);
         diagBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        diagBtn.setOnClickListener(v -> showShareDiagnosticsDialog());
+        diagBtn.setOnClickListener(v -> showDiagnostics(this, null));
         extraBtns.addView(diagBtn);
 
         if (BuildConfig.ENABLE_HUD) {
@@ -893,6 +897,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout.LayoutParams displayLp = new LinearLayout.LayoutParams(-2, -2);
         displayLp.topMargin = dp(8);
         card.addView(displayButton, displayLp);
+        Button importMod = makeStyledButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF);
+        importMod.setOnClickListener(v -> ModManagerActivity.openImport(this));
+        card.addView(importMod, new LinearLayout.LayoutParams(-1, -2));
         launcher.addView(wrapper, new ScrollView.LayoutParams(-1, -2));
         root.addView(launcher, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -1123,7 +1130,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         super.onResume();
         applyDisplayMode();
         resumed = true;
-        updateFpsCounter.run();
+        applyFpsSettings();
+        if (!guestStarted) nativeSetRenderScale(DisplaySettingsActivity.renderScale(this));
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
         if (wifi != null) {
             lanLock = wifi.createMulticastLock("Battle Realms LAN");
@@ -1192,6 +1200,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (!readyToBoot || !surfaceReady || guestStarted) return;
         guestStarted = true;
         Context context = getApplicationContext();
+        nativeConfigureGraphics(DisplaySettingsActivity.graphicsProvider(context),
+                context.getApplicationInfo().nativeLibraryDir, context.getCacheDir().getAbsolutePath());
         boolean debug = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
         boolean profileBoot = debug && getIntent().getBooleanExtra("profile_boot", false);
         boolean auditDraws = debug && getIntent().getBooleanExtra("audit_draws", false);
@@ -1210,7 +1220,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {
-        if (isMouse(event)) return onSurfaceMouse(event, event.getX(), event.getY());
+        if (MouseCursorView.isMouse(event)) return onSurfaceMouse(event, event.getX(), event.getY());
         // A finger takes over from the mouse pointer.
         if (mouseCursor != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) mouseCursor.hide();
         if (!resumed || !surfaceReady || !readyToBoot) return false;
@@ -1261,6 +1271,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         });
     }
 
+    @android.annotation.TargetApi(Build.VERSION_CODES.S)
     private static int cornerMargin(RoundedCorner corner) {
         return corner == null ? 0 : (int)Math.ceil(corner.getRadius() * 0.2928932188);
     }
@@ -1303,8 +1314,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart)
                 + "ms (installDir=" + installDir + ", runtimeDir=" + runtimeDir + ")");
             filesReady = true;
+            String modPack = ModManagerActivity.beginSession(context);
             sessionReport = nativeBoot(exeFile.getPath(), installDir.getPath(),
-                runtimeDir != null ? runtimeDir.getPath() : "",
+                runtimeDir != null ? runtimeDir.getPath() : "", modPack,
                 profileBoot, auditDraws, traceTouch);
             Log.i(TAG, sessionReport);
         } catch (IOException e) {

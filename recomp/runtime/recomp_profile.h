@@ -29,6 +29,8 @@ void recomp_boot_main_loop(void);
 void recomp_boot_level_begin(void);
 void recomp_boot_presented(void);
 bool recomp_boot_has_presented(void);
+// Camera position in the current level's zoom range; -1 outside gameplay.
+int recomp_world_zoom_percent(void);
 
 struct Cpu;
 bool recomp_workbook_load_or_run(struct Cpu *cpu);

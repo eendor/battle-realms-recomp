@@ -42,6 +42,20 @@ def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
     commandLine args
 }
 
+// Both standard and BYO editions ship the same EGL providers. Dependencies are
+// hash-pinned and fetched only at build time, never into the user's game folder.
+def gpuLibs = layout.buildDirectory.dir('generated/graphics/jniLibs')
+def graphicsCache = new File(gradle.gradleUserHomeDir, 'caches/recomp-graphics')
+def stageGraphics = tasks.register('stageRecompGraphics', Exec) {
+    def script = file('../tools/stage_recomp_graphics.py')
+    inputs.file(script)
+    outputs.dir(gpuLibs)
+    def args = [providers.gradleProperty('pythonExecutable').getOrElse('python'), script,
+                '--cache', graphicsCache, '--output', gpuLibs.get().asFile]
+    if (gradle.startParameter.offline) args += '--offline'
+    commandLine args
+}
+
 android {
     namespace 'org.battlerealms.recomp'
     compileSdk 35
@@ -52,8 +66,9 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 10
-        versionName '0.10-byo-folder'
+        versionCode 11
+        versionName '0.11-byo-folder'
+        resValue 'bool', 'recomp_enable_mods', 'true'
         buildConfigField 'boolean', 'ENABLE_HUD', isHudEdition.toString()
         buildConfigField 'boolean', 'ENABLE_LAUNCHER_HUB', isHudEdition.toString()
         manifestPlaceholders.recompIcon = hasArtwork ? '@mipmap/br_launcher' : '@android:drawable/sym_def_app_icon'
@@ -62,7 +77,7 @@ android {
             cmake {
                 arguments '-DANDROID_STL=none',
                           "-DRECOMP_LIB=${recompLib.absolutePath}"
-                targets 'recompjni'
+                targets 'recompjni', 'brglue'
             }
         }
     }
@@ -79,6 +94,7 @@ android {
     }
 
     sourceSets.main.assets.srcDir(guestAssets)
+    sourceSets.main.jniLibs.srcDir(gpuLibs)
     if (hasArtwork) sourceSets.main.res.srcDir(artwork)
 
     buildFeatures {
@@ -95,4 +111,4 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn stageGuestAssets }
+tasks.named('preBuild').configure { dependsOn stageGuestAssets, stageGraphics }

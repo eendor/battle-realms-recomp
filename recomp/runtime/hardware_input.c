@@ -46,15 +46,19 @@ void recomp_hardware_reset(void) {
     pthread_mutex_unlock(&input_lock);
 }
 
-unsigned recomp_hardware_read(unsigned kind, unsigned count, bool peek, RecompInputEvent *result) {
-    if (kind != RECOMP_INPUT_KEYBOARD) return 0;
+unsigned recomp_hardware_read(unsigned kind, unsigned count, bool peek, void *records, unsigned stride) {
+    // DWORD dwOfs, dwData, dwTimeStamp, dwSequence; DX8 adds a 32-bit uAppData.
+    if (kind != RECOMP_INPUT_KEYBOARD || (stride != 16 && stride != 20)) return 0;
     pthread_mutex_lock(&input_lock);
     InputQueue *queue = &key_queue;
     if (count > queue->count) count = queue->count;
     for (unsigned i = 0; i < count; ++i) {
         RecompInputEvent event = queue->events[(queue->first + i) % RECOMP_INPUT_BUFFER_SIZE];
-        if (result) result[i] = event;
-        if (!peek && result) delivered_keys[event.offset] = (uint8_t)event.value;
+        if (records) {
+            uint32_t values[] = {event.offset, event.value, event.time_ms, event.sequence, UINT32_MAX};
+            memcpy((uint8_t *)records + i * stride, values, stride);
+            if (!peek) delivered_keys[event.offset] = (uint8_t)event.value;
+        }
     }
     if (!peek) {
         queue->first = (queue->first + count) % RECOMP_INPUT_BUFFER_SIZE;

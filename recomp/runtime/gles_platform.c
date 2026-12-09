@@ -192,6 +192,7 @@ static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     uint32_t width, height;
     gles_display_size(&width, &height);
     const EGLint config_attrs[] = {
+        EGL_MIN_SWAP_INTERVAL, 0,
         EGL_SURFACE_TYPE, EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
         EGL_RENDERABLE_TYPE, EGL_OPENGL_ES3_BIT,
         EGL_RED_SIZE, 8, EGL_GREEN_SIZE, 8, EGL_BLUE_SIZE, 8, EGL_ALPHA_SIZE, 8,
@@ -201,9 +202,13 @@ static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     const EGLint surface_attrs[] = { EGL_WIDTH, width, EGL_HEIGHT, height, EGL_NONE };
     EGLint count;
     if (new_display == EGL_NO_DISPLAY || !eglInitialize(new_display, NULL, NULL) ||
-        !eglBindAPI(EGL_OPENGL_ES_API) ||
-        !eglChooseConfig(new_display, config_attrs, &new_config, 1, &count) || count == 0)
-        goto fail;
+        !eglBindAPI(EGL_OPENGL_ES_API)) goto fail;
+    // EGL silently clamps a requested interval to the config's limits. Prefer
+    // a window that accepts immediate swaps; keep vsync-only devices working.
+    if (!eglChooseConfig(new_display, config_attrs, &new_config, 1, &count) || !count) {
+        if (!eglChooseConfig(new_display, config_attrs + 2, &new_config, 1, &count) || !count)
+            goto fail;
+    }
     new_context = eglCreateContext(new_display, new_config, EGL_NO_CONTEXT, context_attrs);
     if (new_context == EGL_NO_CONTEXT) goto fail;
     new_surface = eglCreatePbufferSurface(new_display, new_config, surface_attrs);

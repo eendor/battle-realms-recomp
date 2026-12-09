@@ -317,8 +317,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     /** One saved FPS limit, shared with the HUD menu (#23). */
     private int getSavedFpsLimit() {
         // An adb "fps_limit" extra still overrides the saved setting for testing.
-        int extra = getIntent().getIntExtra("fps_limit", -1);
-        return extra >= 0 ? extra : DisplaySettingsActivity.fpsLimit(this);
+        return getIntent().getIntExtra("fps_limit", DisplaySettingsActivity.fpsLimit(this));
     }
 
     private void applyDisplayMode() {

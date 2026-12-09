@@ -24,7 +24,8 @@ public final class DisplaySettingsActivity extends Activity {
     private static final int[] SCALES = {0, 100, 75, 60};
     private static final String FPS_LIMIT = "fps_limit";
     private static final String FPS_COUNTER = "fps_counter";
-    private static final int[] FPS_LIMITS = {0, 30, 45, 60, 90, 120};
+    private static final int UNLIMITED = -1;
+    private static final int[] FPS_LIMITS = {UNLIMITED, 0, 30, 45, 60, 90, 120};
     private static final int THEME = android.R.style.Theme_DeviceDefault_Dialog_Alert;
 
     private static SharedPreferences preferences(Context context) {
@@ -49,13 +50,14 @@ public final class DisplaySettingsActivity extends Activity {
         return manager.isLowRamDevice() || memory.totalMem <= (4L << 30) ? 75 : 100;
     }
 
-    /** 0 means Auto/VSync. */
+    /** Keep explicitly saved VSync (0) and numeric caps on upgrade. */
     static int fpsLimit(Context context) {
-        return preferences(context).getInt(FPS_LIMIT, 0);
+        return preferences(context).getInt(FPS_LIMIT, UNLIMITED);
     }
 
     static String fpsLimitLabel(int fps) {
-        return fps == 0 ? "Auto (match the display)" : fps + " FPS";
+        if (fps == UNLIMITED) return "Unlimited";
+        return fps == 0 ? "VSync (match the display)" : fps + " FPS";
     }
 
     static boolean fpsCounterEnabled(Context context) {

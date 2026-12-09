@@ -13,6 +13,7 @@ Control flow model, per guest function:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
@@ -49,6 +50,30 @@ MOBILE_CAMERA_HOOKS = {
 # chosen from on-device profiles of the boot path.
 NATIVE_HOOKS = {
     0x60693A: "recomp_native_fnv1a(cpu)",
+}
+
+# The 1.60.1 skinner looks up a vertex group's first index by summing
+# every previous group's count. Carry the previous sum across groups, then
+# run the original last add/inc/cmp so registers, carry and flags still match.
+# Keep the original loop when the output vertex buffer aliases the counts.
+SKIN_GROUPS = 0x642D5F
+SKIN_GROUPS_SHA256 = "514e6acd5b7457b16c38e8eaddb770cbb5af065b149adbba320c799d89a650b2"
+SKIN_GROUP_HOOKS = {
+    0x642E05: (
+        "uint32_t previous_group_offset = 0;",
+        "const uint32_t counts = recomp_read32(cpu->eax + 0x84u);",
+        "const uint64_t counts_end = counts + 4ull * cpu->ecx;",
+        "const uint64_t vertices_end = cpu->edi + 40ull * recomp_read32(cpu->eax + 0x3cu);",
+        "const bool separate = counts_end <= RECOMP_GUEST_SIZE && vertices_end <= RECOMP_GUEST_SIZE",
+        "    && (counts_end <= cpu->edi || vertices_end <= counts);",
+    ),
+    0x642E5C: (
+        "if (separate) {",
+        "  cpu->ecx = previous_group_offset;",
+        "  cpu->eax = cpu->esi - 1u;",
+        "}",
+    ),
+    0x642E6D: ("previous_group_offset = cpu->ecx;",),
 }
 
 # The 1.60.1 texture uploader reports failed D3D calls but keeps going, even
@@ -387,6 +412,9 @@ class Recompiler(Emitter):
             instructions.extend(self.md.disasm(data, chunk["start"]))
         instructions += self._resync_targets(fn["chunks"], instructions)
         self._decoded = {insn.address for insn in instructions}
+        stream_groups = (self.mobile_game and ea == SKIN_GROUPS and not self.mid_entries.get(ea)
+                         and hashlib.sha256(self.code_at(ea, fn["end"] - ea)).hexdigest()
+                         == SKIN_GROUPS_SHA256)
         guard_upload = self.mobile_game and ea == TEXTURE_UPLOAD
         if guard_upload:
             call_returns = {insn.address + insn.size for insn in instructions
@@ -421,6 +449,8 @@ class Recompiler(Emitter):
         body: list[str] = []
         for index, (addr, insn, stmts, text) in enumerate(decoded):
             body.append(f"L_{addr:08x}: /* {text} */ ;")
+            if stream_groups:
+                body.extend(f"  {s}" for s in SKIN_GROUP_HOOKS.get(addr, ()))
             if self.mobile_game and addr == ea and addr in MOBILE_VIDEO_HOOKS:
                 body.append(f"  if ({MOBILE_VIDEO_HOOKS[addr]}) return;")
             if self.mobile_game and addr in MOBILE_CAMERA_HOOKS:

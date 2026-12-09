@@ -86,7 +86,7 @@ edges.
 ## What's new in v0.11-byo-folder
 
 - Import one data pack for the next session without overwriting the original folder. BYO-Folder still boots directly after setup.
-- Both editions now expose 60%, 75%, native or automatic render resolution, FPS limits, and frame-time diagnostics in **Display settings**. A render-thread handoff fix addresses a startup stall.
+- Both editions now expose 60%, 75%, native or automatic render resolution, frame-time diagnostics, and an FPS limit in **Display settings**. Unlimited is the default; explicit VSync and numeric caps are preserved on update. A render-thread handoff fix addresses a startup stall.
 - Improved mouse and keyboard event handling. **Display settings → Test mouse and keyboard** reports the events Android delivers. The APKs include ANGLE/Vulkan and Mesa Zink, with Android GLES as the fallback. **Display settings → Graphics driver** selects the provider for the next game start. Diagnostics report the renderer, frame times and zoom range. See the [standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-recomp) for the handset measurement.
 
 ## Building from source

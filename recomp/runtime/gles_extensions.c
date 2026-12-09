@@ -73,6 +73,8 @@ void gles_load_extensions(void) {
     }
     caps.insert_marker = (PFNGLINSERTEVENTMARKEREXTPROC)
         extension_proc("GL_EXT_debug_marker", "glInsertEventMarkerEXT");
+    caps.buffer_storage = (PFNGLBUFFERSTORAGEEXTPROC)
+        extension_proc("GL_EXT_buffer_storage", "glBufferStorageEXT");
     caps.bgra8 = supports_bgra8();
     gles_ext = caps;
 }

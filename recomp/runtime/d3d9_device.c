@@ -1,5 +1,7 @@
 #include "d3d9_internal.h"
+#include "gles_extensions.h"
 #include "android_perfhint.h"
+#include "game_native.h"
 #include "recomp_profile.h"
 
 #include <android/log.h>
@@ -168,8 +170,8 @@ static void destroy_gl_device(void *arg) {
     glDeleteVertexArrays(1, &dev->vao);
     GLuint fb[] = {dev->framebuffer, dev->read_fb, dev->draw_fb};
     glDeleteFramebuffers(ARRAY_COUNT(fb), fb);
-    glDeleteBuffers(1, &dev->up_vb.name);
-    glDeleteBuffers(1, &dev->up_ib.name);
+    d3d_destroy_upload_stream(&dev->up_vb);
+    d3d_destroy_upload_stream(&dev->up_ib);
     glDeleteSamplers(D3D_STAGES, dev->samplers);
 }
 
@@ -274,7 +276,7 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
         recomp_write32(out, dev->self);
         recomp_android_log(ANDROID_LOG_INFO, "recomp", "D3D9Ex device: %ux%u, %u backbuffers, UP uploads: %s",
                             dev->params.width, dev->params.height, dev->params.count,
-                            dev->up_vb.capacity ? "append" : "direct");
+                            dev->up_vb.capacity ? (gles_ext.buffer_storage ? "coherent/append" : "append") : "direct");
     }
     return hr;
 }
@@ -814,6 +816,22 @@ STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep_tss_const, 32)
 STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep_tss_const, 32)
 STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep_sampler_misc, -1)
 STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep_sampler_misc, -1)
+
+// The guest clears its unused stages on every mesh. Check the live D3D
+// state once under its normal lock. Recording and custom vtables still need
+// the actual calls even if the values currently match.
+bool recomp_native_stage_idle(uint32_t device, uint32_t stage) {
+    if (!device || stage >= D3D_STAGES || recomp_trace_imports) return false;
+    pthread_mutex_lock(&d3d_lock);
+    uint32_t table = recomp_read32(device);
+    D3dDevice *dev = table && table == d3d_device_class.vtable ? d3d_device(device) : NULL;
+    bool idle = dev && !dev->recording && !dev->state.textures[stage] &&
+                dev->state.tss[stage][1] == 1 && dev->state.tss[stage][4] == 1 &&
+                recomp_host_lookup(recomp_read32(table + 65 * 4)) == Device_SetTexture &&
+                recomp_host_lookup(recomp_read32(table + 67 * 4)) == Device_SetTextureStageState;
+    pthread_mutex_unlock(&d3d_lock);
+    return idle;
+}
 
 D3D_METHOD(Device, ValidateDevice) {
     uint32_t out = ARG32(1);

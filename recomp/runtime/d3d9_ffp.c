@@ -802,19 +802,84 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
     memcpy(dev->gl_rs_cached, snap, sizeof(snap));
 }
 
+void d3d_destroy_upload_stream(D3dUploadStream *stream) {
+    for (unsigned i = 0; i < ARRAY_COUNT(stream->fences); ++i)
+        if (stream->fences[i]) glDeleteSync(stream->fences[i]);
+    // Deleting a persistently mapped buffer ends its mapping. GL retains the
+    // backing storage for earlier commands, including draws still in flight.
+    glDeleteBuffers(1, &stream->persistent_name);
+    glDeleteBuffers(1, &stream->name);
+}
+
+static size_t align_upload(size_t offset, unsigned alignment) {
+    return (offset + alignment - 1) / alignment * alignment;
+}
+
+// Return SIZE_MAX to use the mutable stream for this draw. Never wait for
+// the GPU: only reuse a region after its last draw has passed the fence.
+static size_t coherent_upload(GLenum target, D3dUploadStream *s,
+                              const void *data, size_t bytes, unsigned alignment) {
+    size_t region_size = s->capacity / 2;
+    if (!gles_ext.buffer_storage || s->mapping_failed || !bytes ||
+        bytes + alignment - 1 > region_size) return SIZE_MAX;
+
+    if (!s->mapped) {
+        const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_COHERENT_BIT_EXT;
+        size_t total = ARRAY_COUNT(s->fences) * region_size;
+        glGenBuffers(1, &s->persistent_name);
+        if (!s->persistent_name) goto fail;
+        glBindBuffer(target, s->persistent_name);
+        gles_ext.buffer_storage(target, total, NULL, flags);
+        s->mapped = glMapBufferRange(target, 0, total, flags);
+        if (!s->mapped) goto fail;
+        recomp_android_log(ANDROID_LOG_INFO, "recomp", "Coherent UP %s stream: %zu bytes",
+                           target == GL_ARRAY_BUFFER ? "vertex" : "index", total);
+    }
+
+    size_t base = align_upload(s->cursor, alignment);
+    if (base + bytes > (s->region + 1) * region_size) {
+        unsigned next = (s->region + 1) % ARRAY_COUNT(s->fences);
+        if (s->fences[next]) {
+            GLenum status = glClientWaitSync(s->fences[next], 0, 0);
+            if (status == GL_TIMEOUT_EXPIRED) return SIZE_MAX;
+            if (status == GL_WAIT_FAILED) goto fail;
+            glDeleteSync(s->fences[next]);
+            s->fences[next] = NULL;
+        }
+        s->fences[s->region] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!s->fences[s->region]) goto fail;
+        s->region = next;
+        base = align_upload(next * region_size, alignment);
+    }
+    memcpy(s->mapped + base, data, bytes);
+    s->cursor = base + bytes;
+    glBindBuffer(target, s->persistent_name);
+    s->bound_name = s->persistent_name;
+    return base;
+
+fail:
+    (void)glGetError();
+    s->mapping_failed = true;
+    recomp_android_log(ANDROID_LOG_WARN, "recomp", "Coherent UP stream unavailable; using mutable storage");
+    return SIZE_MAX;
+}
+
 // ANGLE/Vulkan pays for replacing a backing allocation on each tiny UP
 // draw. Append to unused ranges instead. Orphan before wrapping: queued
 // draws keep their old store, so an unsynchronized map never overlaps them.
 static size_t stream_up_buffer(GLenum target, D3dUploadStream *stream,
-                               const void *data, size_t bytes) {
+                               const void *data, size_t bytes, unsigned alignment) {
+    size_t mapped_base = coherent_upload(target, stream, data, bytes, alignment);
+    if (mapped_base != SIZE_MAX) return mapped_base;
     glBindBuffer(target, stream->name);
+    stream->bound_name = stream->name;
     if (bytes && bytes <= stream->capacity) {
-        if (stream->next > stream->capacity - bytes) {
+        size_t base = align_upload(stream->next, alignment);
+        if (base > stream->capacity - bytes) {
             glBufferData(target, (GLsizeiptr)stream->capacity, NULL, GL_STREAM_DRAW);
             if (glGetError() != GL_NO_ERROR) goto fallback;
-            stream->next = 0;
+            base = 0;
         }
-        size_t base = stream->next;
         void *mapped = glMapBufferRange(target, (GLintptr)base, (GLsizeiptr)bytes,
                                         GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT);
         if (!mapped) {
@@ -823,7 +888,7 @@ static size_t stream_up_buffer(GLenum target, D3dUploadStream *stream,
         }
         memcpy(mapped, data, bytes);
         if (!glUnmapBuffer(target)) goto fallback;
-        stream->next = (base + bytes + 15u) & ~(size_t)15u;
+        stream->next = base + bytes;
         return base;
     }
 
@@ -843,7 +908,8 @@ fallback:
 }
 
 static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
-                          uint32_t first, uint32_t end, uint32_t up_data, uint32_t up_stride) {
+                          uint32_t first, uint32_t end, uint32_t up_data, uint32_t up_stride,
+                          uint32_t *stream_vertex) {
     if (!dev->gl_vao_inited) {
         for (unsigned i = 0; i < ATTR_COUNT; ++i) {
             glDisableVertexAttribArray(i);
@@ -859,8 +925,19 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
     if (up_data) {
         size_t vertex_bytes = (size_t)end * up_stride;
         if (!up_stride || up_stride > 2048 || vertex_bytes > 64 * 1024 * 1024) return false;
-        up_base = stream_up_buffer(GL_ARRAY_BUFFER, &dev->up_vb, guest_ptr(up_data), vertex_bytes);
+        // Pass the append offset to DrawArrays/DrawElementsBaseVertex rather
+        // than redefining every VAO attribute for each tiny streamed draw.
+        up_base = stream_up_buffer(GL_ARRAY_BUFFER, &dev->up_vb, guest_ptr(up_data),
+                                   vertex_bytes, stream_vertex ? up_stride : 16);
         if (up_base == SIZE_MAX) return false;
+        if (dev->up_attr_buffer != dev->up_vb.bound_name) {
+            memset(dev->up_attr, 0, sizeof(dev->up_attr));
+            dev->up_attr_buffer = dev->up_vb.bound_name;
+        }
+        if (stream_vertex) {
+            *stream_vertex = (uint32_t)(up_base / up_stride);
+            up_base = 0;
+        }
     }
     uint32_t bound = 0;
     D3dBuffer *buffer = NULL;
@@ -885,8 +962,15 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
                 buffer->length) return false;
         }
         size_t ptr = offset + (size_t)first * stride + e->offset;
-        glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
-                              element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
+        bool fixed_up = up_data && ptr == e->offset;
+        if (!fixed_up || dev->up_attr[attr].stride != stride ||
+            dev->up_attr[attr].offset != e->offset || dev->up_attr[attr].type != e->type) {
+            glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
+                                  element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
+            dev->up_attr[attr].stride = fixed_up ? (uint16_t)stride : 0;
+            dev->up_attr[attr].offset = e->offset;
+            dev->up_attr[attr].type = e->type;
+        }
         uint32_t bit = 1u << attr;
         if (!(dev->gl_attr_mask & bit)) glEnableVertexAttribArray(attr);
         new_mask |= bit;
@@ -935,7 +1019,10 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
     bool native_base = ib && base && gles_ext.draw_elements_base_vertex;
     uint32_t first = !native_base && base > 0 ? (uint32_t)base : 0;
     uint32_t end = (uint32_t)((int64_t)base + minimum + vertices);
-    if (!bind_vertices(dev, layout, first, end, up_data, up_stride)) return false;
+    uint32_t stream_vertex = 0;
+    if (!bind_vertices(dev, layout, first, end, up_data, up_stride,
+                       up_data && gles_ext.draw_elements_base_vertex ? &stream_vertex : NULL))
+        return false;
     size_t offset;
     if (base < 0) {
         // Retain the guest index bounds check even on the native path.
@@ -951,12 +1038,12 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
             offset = (size_t)byte_start;
         } else {
             offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, &dev->up_ib,
-                                      rebased, count * sizeof(*rebased));
+                                      rebased, count * sizeof(*rebased), sizeof(*rebased));
             free(rebased);
             size = 4;
         }
     } else if (up_data) {
-        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, &dev->up_ib, data, (size_t)byte_count);
+        offset = stream_up_buffer(GL_ELEMENT_ARRAY_BUFFER, &dev->up_ib, data, (size_t)byte_count, size);
     } else {
         if (!d3d_bind_buffer(ib)) return false;
         offset = (size_t)byte_start;
@@ -964,7 +1051,9 @@ static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode
     if (offset == SIZE_MAX) return false;
     GLenum type = size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
     const void *indices = (const void *)(uintptr_t)offset;
-    if (native_base) gles_ext.draw_elements_base_vertex(mode, (GLsizei)count, type, indices, base);
+    if (native_base || stream_vertex)
+        gles_ext.draw_elements_base_vertex(mode, (GLsizei)count, type, indices,
+                                           native_base ? base : (GLint)stream_vertex);
     else glDrawElements(mode, (GLsizei)count, type, indices);
     return true;
 }
@@ -1137,9 +1226,10 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         drew = draw_indexed(dev, &layout, modes[type], count, base, start, minimum, vertices,
                             up_data, up_stride, up_indices, up_format);
     } else {
+        uint32_t stream_vertex = 0;
         drew = (uint64_t)start + count <= UINT32_MAX &&
-               bind_vertices(dev, &layout, 0, start + count, up_data, up_stride);
-        if (drew) glDrawArrays(modes[type], start, count);
+               bind_vertices(dev, &layout, 0, start + count, up_data, up_stride, &stream_vertex);
+        if (drew) glDrawArrays(modes[type], start + stream_vertex, count);
     }
     if (query) {
         glEndQuery(GL_ANY_SAMPLES_PASSED);

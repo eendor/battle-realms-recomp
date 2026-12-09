@@ -1,5 +1,5 @@
 #include "game_native.h"
-#include "win32_abi.h"
+#include <string.h>
 
 #ifdef __ANDROID__
 #include <android/log.h>
@@ -30,6 +30,29 @@ bool recomp_native_fnv1a(Cpu *cpu) {
     cpu->flags_size = 4;
     cpu->flags_aux = 0;
     return_cdecl(cpu, hash);
+    return true;
+}
+
+// At 0x67ffbd, EBX points to 16-bit indices, ESI is their count, and EDI
+// is zero. Reduce all but the last index without materializing x86 registers
+// and flags for each element. The lift runs the final cmp/inc itself, keeping
+// its exact carry, maximum, stack counter, and caller-visible register state.
+bool recomp_native_index_prefix(Cpu *cpu) {
+    uint32_t count = cpu->esi, indices = cpu->ebx, counter = cpu->ebp - 4u;
+    uint64_t end = indices + 2ull * count;
+    if (count < 16 || end > RECOMP_GUEST_SIZE ||
+        (indices < (uint64_t)counter + 4 && end > counter)) return false;
+
+    const uint8_t *data = recomp_guest_memory(cpu) + indices;
+    uint16_t maximum = 0;
+    for (uint32_t i = 0; i < count - 1; ++i) {
+        uint16_t index;
+        memcpy(&index, data + (size_t)i * sizeof(index), sizeof(index));
+        if (index > maximum) maximum = index;
+    }
+    cpu->edi = maximum;
+    cpu->eax = count - 1;
+    recomp_write32(counter, cpu->eax);
     return true;
 }
 

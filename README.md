@@ -69,12 +69,6 @@ Render resolution and the FPS limit are unchanged. These changes have not been m
 - **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order, middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
 - **Selecting an army:** drag a box with the mouse, or press and hold one finger, then drag. The HUD's **SA** (Shift+A) selects all units on screen and **SC** (Shift+C) all combat units; control groups **C1–C0** keep a selection.
 
-## Android v0.11.1
-
-### Frame rate
-
-The game thread no longer waits for the GL thread after every draw call. Draws, clears and presents are queued and drawn while the game prepares the next frame, at most one frame ahead. Texture, vertex and index data are copied into the queue when the game submits them, so the GL thread never reads memory the game may still change. Readbacks and surface copies still wait for all earlier work. Fixed-function shaders blend colors at medium precision (texture coordinates, clip planes and fog stay at high precision) and skip unused vertex outputs. A clear that covers the whole render target no longer uses a scissor, so tile-based GPUs can skip reloading the old image. Render resolution is unchanged. Updating to v0.11.1 switches a saved VSync limit to Unlimited once; numeric caps are kept, and VSync can be selected again. These changes have not yet been measured on a handset.
-
 ### Graphics and frame pacing
 
 Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable.

@@ -23,6 +23,7 @@ public final class DisplaySettingsActivity extends Activity {
     private static final String SCALE = "render_scale";
     private static final int[] SCALES = {0, 100, 75, 60};
     private static final String FPS_LIMIT = "fps_limit";
+    private static final String FPS_MIGRATED = "fps_limit_unlimited_v0111";
     private static final String FPS_COUNTER = "fps_counter";
     private static final int UNLIMITED = -1;
     private static final int[] FPS_LIMITS = {UNLIMITED, 0, 30, 45, 60, 90, 120};
@@ -50,9 +51,19 @@ public final class DisplaySettingsActivity extends Activity {
         return manager.isLowRamDevice() || memory.totalMem <= (4L << 30) ? 75 : 100;
     }
 
-    /** Keep explicitly saved VSync (0) and numeric caps on upgrade. */
+    /**
+     * VSync (0) was the default before v0.11 and rounds every late frame up to
+     * the next refresh, so v0.11.1 moves it to Unlimited once. A VSync choice
+     * made after that, and any numeric cap, is kept.
+     */
     static int fpsLimit(Context context) {
-        return preferences(context).getInt(FPS_LIMIT, UNLIMITED);
+        SharedPreferences prefs = preferences(context);
+        if (!prefs.getBoolean(FPS_MIGRATED, false)) {
+            SharedPreferences.Editor edit = prefs.edit().putBoolean(FPS_MIGRATED, true);
+            if (prefs.getInt(FPS_LIMIT, UNLIMITED) == 0) edit.putInt(FPS_LIMIT, UNLIMITED);
+            edit.apply();
+        }
+        return prefs.getInt(FPS_LIMIT, UNLIMITED);
     }
 
     static String fpsLimitLabel(int fps) {

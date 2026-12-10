@@ -7,9 +7,23 @@
 
 #include "gles_frame.h"
 
+#include "gles_queue.h"
+
 // All GL objects are created and used on a single host thread. Calls from
 // different guest threads can therefore share textures, fences and framebuffers.
+//
+// gles_run runs a task there and waits for it; every command submitted
+// before it runs first. The command functions below queue work without
+// waiting (see gles_queue.h): begin reserves payload storage (NULL if the
+// payload is too large), end publishes it. Nothing else may be submitted
+// between the two calls. On the GL thread itself a command runs at once.
 int gles_run(void (*task)(void *), void *arg);
+void *gles_begin_command(size_t size);
+void gles_end_command(GlesCommand fn);
+bool gles_post(GlesCommand fn, const void *payload, size_t size);
+// Waits until every command submitted so far has run.
+void gles_finish(void);
+bool gles_on_render_thread(void);
 // Thread id of the most recent gles_run caller (0 before the first call).
 int gles_last_submitter_tid(void);
 int gles_initialize(void);

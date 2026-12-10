@@ -1,5 +1,6 @@
 #include "gles_platform.h"
 #include "gles_handoff.h"
+#include "gles_queue.h"
 #include "gles_provider.h"
 #include "gles_extensions.h"
 #include "android_perfhint.h"
@@ -19,15 +20,14 @@
 #define LOGI(...) recomp_android_log(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
 
 static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
-static void (*work)(void *);
-static void *work_arg;
-static _Atomic uint32_t work_phase = GLES_COMPLETE;
 
 static pthread_t worker;
 static int worker_started;
 static _Thread_local int on_worker;
 static _Thread_local int submitter_tid;
+static _Thread_local void *direct_command;
 static _Atomic int last_submitter_tid;
+static bool sync_commands;
 
 int gles_last_submitter_tid(void) {
     return atomic_load_explicit(&last_submitter_tid, memory_order_relaxed);
@@ -57,12 +57,75 @@ static void *render_thread(void *arg) {
     pthread_setname_np(pthread_self(), "br-gles");
     recomp_perfhint_register_thread();
     on_worker = 1;
-    for (;;) {
-        gles_await_phase(&work_phase, GLES_SUBMITTED);
-        work(work_arg);
-        gles_publish_phase(&work_phase, GLES_COMPLETE);
-    }
+    gles_queue_consume();
     return NULL;
+}
+
+bool gles_on_render_thread(void) { return on_worker != 0; }
+
+// Caller holds submit_lock.
+static bool start_worker(void) {
+    if (worker_started) return true;
+    // BR_GLES_SYNC=1 (or the draw audit) waits for every command, which
+    // restores the old lock-step behaviour for debugging.
+    const char *sync = getenv("BR_GLES_SYNC");
+    sync_commands = recomp_audit_draws || (sync && *sync && *sync != '0');
+    if (pthread_create(&worker, NULL, render_thread, NULL) != 0) return false;
+    worker_started = 1;
+    if (sync_commands) LOGI("GL command stream: synchronous");
+    return true;
+}
+
+void *gles_begin_command(size_t size) {
+    if (on_worker) {
+        // Commands issued by the GL thread itself (for example a resource
+        // released inside a synchronous task) run in place.
+        direct_command = malloc(size ? size : 1);
+        return direct_command;
+    }
+    if (!submitter_tid) submitter_tid = gettid();
+    pthread_mutex_lock(&submit_lock);
+    if (atomic_load_explicit(&last_submitter_tid, memory_order_relaxed) != submitter_tid)
+        atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
+    void *payload = start_worker() ? gles_queue_reserve(size) : NULL;
+    if (!payload) pthread_mutex_unlock(&submit_lock);
+    return payload;
+}
+
+static void run_noop(void *arg) { (void)arg; }
+
+void gles_end_command(GlesCommand fn) {
+    if (on_worker) {
+        void *payload = direct_command;
+        direct_command = NULL;
+        fn(payload);
+        free(payload);
+        return;
+    }
+    gles_queue_commit(fn);
+    pthread_mutex_unlock(&submit_lock);
+    if (sync_commands) gles_run(run_noop, NULL);
+}
+
+bool gles_post(GlesCommand fn, const void *payload, size_t size) {
+    void *slot = gles_begin_command(size);
+    if (!slot) return false;
+    if (size) memcpy(slot, payload, size);
+    gles_end_command(fn);
+    return true;
+}
+
+typedef struct {
+    void (*task)(void *);
+    void *arg;
+    _Atomic uint32_t done;
+} SyncTask;
+
+static void run_sync_task(void *payload) {
+    SyncTask *sync;
+    memcpy(&sync, payload, sizeof(sync));
+    sync->task(sync->arg);
+    gles_publish_phase(&sync->done, GLES_SUBMITTED);
 }
 
 int gles_run(void (*task)(void *), void *arg) {
@@ -70,23 +133,20 @@ int gles_run(void (*task)(void *), void *arg) {
         task(arg);
         return 1;
     }
-    if (!submitter_tid) submitter_tid = gettid();
-    pthread_mutex_lock(&submit_lock);
-    // Published along with work/work_arg so the task can read it.
-    atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
-    if (!worker_started) {
-        if (pthread_create(&worker, NULL, render_thread, NULL) != 0) {
-            pthread_mutex_unlock(&submit_lock);
-            return 0;
-        }
-        worker_started = 1;
-    }
-    work = task;
-    work_arg = arg;
-    gles_publish_phase(&work_phase, GLES_SUBMITTED);
-    gles_await_phase(&work_phase, GLES_COMPLETE);
+    SyncTask sync = { task, arg, GLES_COMPLETE };
+    SyncTask *pointer = &sync;
+    void *payload = gles_begin_command(sizeof(pointer));
+    if (!payload) return 0;
+    memcpy(payload, &pointer, sizeof(pointer));
+    // Everything submitted earlier runs first, so the task sees all of it.
+    gles_queue_commit(run_sync_task);
     pthread_mutex_unlock(&submit_lock);
+    gles_await_phase(&sync.done, GLES_SUBMITTED);
     return 1;
+}
+
+void gles_finish(void) {
+    gles_run(run_noop, NULL);
 }
 
 void gles_set_insets(GlesRect insets) {

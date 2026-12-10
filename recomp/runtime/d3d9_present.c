@@ -214,12 +214,10 @@ static void composite(D3dDevice *dev, D3dCompositor *c, const D3dSurface *surfac
     glDrawArrays(GL_TRIANGLES, 0, 3);
 }
 
-uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst) {
-    const D3dPresent *p = d3d_swapchain_params(chain);
-    D3dSurface *surface = d3d_surface(d3d_backbuffer(chain, 0));
-    if (!p || !surface || !dev || dev->scene) return D3D_INVALIDCALL;
-    D3dRect from;
-    if (d3d_rect(src, d3d_subresource(surface->image, 0, 0), &from)) return D3D_INVALIDCALL;
+// GL thread. d3d_record_present validated the call and sent the backbuffer's
+// pending CPU writes ahead of it.
+uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
+                           bool has_dst, D3dRect requested) {
     int width, height;
     unsigned generation = atomic_load_explicit(&clock_generation, memory_order_relaxed);
     if (dev->clock_generation != generation) {
@@ -239,12 +237,10 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     }
     GlesRect safe = gles_safe_rect(width, height);
     // An explicit guest destination still takes precedence.
-    bool stretch = !dst && atomic_load_explicit(&g_stretch_to_fill, memory_order_relaxed);
+    bool stretch = !has_dst && atomic_load_explicit(&g_stretch_to_fill, memory_order_relaxed);
     GlesFrame frame = gles_frame_layout((GlesRect){from.left, from.top, from.right, from.bottom},
                                         safe, width, height, stretch);
-    if (dst) {
-        D3dRect requested;
-        memcpy(&requested, guest_ptr(dst), sizeof(requested));
+    if (has_dst) {
         frame.destination = (GlesRect){ safe.left + requested.left, safe.top + requested.top,
                                         safe.left + requested.right, safe.top + requested.bottom };
     }
@@ -254,7 +250,10 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     uint16_t ramp[3][256];
     bool gamma = gles_get_gamma(ramp);
 
-    if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL)) return D3D_INVALIDCALL;
+    if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL, false)) {
+        d3d_invalidate_gl_cache(dev);
+        return D3D_INVALIDCALL;
+    }
     glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
     glDisable(GL_SCISSOR_TEST);
     glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
@@ -274,8 +273,8 @@ uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst)
     d3d_invalidate_gl_cache(dev);
     int64_t now_ns = present_now_ns();
     // Re-applied every 2 s because Android resets affinity when the app
-    // returns from the background. This runs on the GL thread inside the
-    // presenting guest thread's synchronous call.
+    // returns from the background. Pins this GL thread and the last thread
+    // that recorded commands (the game's render thread).
     static int64_t affinity_due_ns;
     if (now_ns >= affinity_due_ns) {
         affinity_due_ns = now_ns + 2000000000LL;

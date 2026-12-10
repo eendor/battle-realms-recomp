@@ -53,7 +53,21 @@ void d3d_replace_ref(uint32_t *binding, uint32_t object) {
     if (old) com_release(old);
 }
 
-D3dDevice *d3d_device(uint32_t object) { return com_impl(object, &d3d_device_class); }
+// Nearly every call names the same device. The cache is only touched under
+// d3d_lock (or by a synchronous task while its caller holds it) and is
+// cleared when that device is destroyed.
+static uint32_t cached_device;
+static D3dDevice *cached_impl;
+
+D3dDevice *d3d_device(uint32_t object) {
+    if (object && object == cached_device) return cached_impl;
+    D3dDevice *dev = com_impl(object, &d3d_device_class);
+    if (dev) {
+        cached_device = object;
+        cached_impl = dev;
+    }
+    return dev;
+}
 
 static void identity(float m[16]) {
     memset(m, 0, 16 * sizeof(float));
@@ -78,11 +92,28 @@ static void copy_selected(D3dState *dst, const D3dState *src, const uint8_t *sel
     state_refs(dst, src, selected);
     uint8_t *write = (uint8_t *)dst;
     const uint8_t *read = (const uint8_t *)src;
-    for (size_t i = 0; i < sizeof(*dst); ++i) if (selected[i]) write[i] = read[i];
+    // Eight bytes at a time; selection bytes are 0 or 1 (see d3d_mark_selected).
+    size_t i = 0;
+    for (; i + 8 <= sizeof(*dst); i += 8) {
+        uint64_t m, a, b;
+        memcpy(&m, selected + i, 8);
+        if (!m) continue;
+        m *= 0xffu;
+        memcpy(&a, write + i, 8);
+        memcpy(&b, read + i, 8);
+        a = (a & ~m) | (b & m);
+        memcpy(write + i, &a, 8);
+    }
+    for (; i < sizeof(*dst); ++i) if (selected[i]) write[i] = read[i];
 }
 
+// Every write to dev->state goes through here or d3d_mark_*, so unmarked
+// chunks always match the GL thread's copy.
 static void *state_edit(D3dDevice *dev, void *member, size_t size) {
-    if (!dev->recording) return member;
+    if (!dev->recording) {
+        d3d_mark_state(dev, member, size);
+        return member;
+    }
     D3dBlock *block = com_impl(dev->recording, &block_class);
     if (!block) return member;
     size_t offset = (uint8_t *)member - (uint8_t *)&dev->state;
@@ -96,26 +127,26 @@ static void *state_edit(D3dDevice *dev, void *member, size_t size) {
 #define RETURN(value, argc) return_stdcall(cpu, (value), (argc))
 
 static void bump_all_epochs(D3dDevice *dev) {
-    ++dev->ep_world;
-    ++dev->ep_view;
-    ++dev->ep_proj;
-    ++dev->ep_texmat;
-    ++dev->ep_viewport;
-    ++dev->ep_material;
-    ++dev->ep_lights;
-    ++dev->ep_fog;
-    ++dev->ep_rs_misc;
-    ++dev->ep_clip;
-    ++dev->ep_tss_const;
-    ++dev->ep_sampler_misc;
+    ++dev->ep.world;
+    ++dev->ep.view;
+    ++dev->ep.proj;
+    ++dev->ep.texmat;
+    ++dev->ep.viewport;
+    ++dev->ep.material;
+    ++dev->ep.lights;
+    ++dev->ep.fog;
+    ++dev->ep.rs_misc;
+    ++dev->ep.clip;
+    ++dev->ep.tss_const;
+    ++dev->ep.sampler_misc;
 }
 
 static void bump_transform_epoch(D3dDevice *dev, unsigned i) {
     if (dev->recording) return;
-    if (i == 256) ++dev->ep_world;
-    else if (i == 2) ++dev->ep_view;
-    else if (i == 3) ++dev->ep_proj;
-    else if (i >= 16 && i < 24) ++dev->ep_texmat;
+    if (i == 256) ++dev->ep.world;
+    else if (i == 2) ++dev->ep.view;
+    else if (i == 3) ++dev->ep.proj;
+    else if (i >= 16 && i < 24) ++dev->ep.texmat;
 }
 
 static void default_state(D3dDevice *dev) {
@@ -149,6 +180,7 @@ static void default_state(D3dDevice *dev) {
     s->rs[207] = 2; s->rs[208] = 1; s->rs[209] = 1;
     s->software_vp = (dev->creation.flags & 0x20u) != 0;
     bump_all_epochs(dev);
+    d3d_mark_state_all(dev);
     for (unsigned i = 0; i < D3D_STREAMS; ++i) s->streams[i].frequency = 1;
     for (unsigned i = 0; i < D3D_STAGES; ++i) {
         uint32_t *t = s->tss[i], *sampler = s->sampler[i];
@@ -165,6 +197,7 @@ static void default_state(D3dDevice *dev) {
 
 static void destroy_gl_device(void *arg) {
     D3dDevice *dev = arg;
+    d3d_track_device(dev, false);
     d3d_ffp_destroy(dev);
     d3d_present_destroy(dev);
     glDeleteVertexArrays(1, &dev->vao);
@@ -176,15 +209,19 @@ static void destroy_gl_device(void *arg) {
 }
 
 static void destroy_device(void *impl, uint32_t object) {
-    (void)object;
     D3dDevice *dev = impl;
+    if (cached_device == object || cached_impl == dev) {
+        cached_device = 0;
+        cached_impl = NULL;
+    }
     state_refs(&dev->state, NULL, NULL);
     com_release(dev->recording);
     com_release(dev->target);
     com_release(dev->depth);
     com_release(dev->swapchain);
     com_release(dev->parent);
-    if (dev->vao) gles_run(destroy_gl_device, dev);
+    // Also waits for every recorded command that names this device.
+    gles_run(destroy_gl_device, dev);
     free(dev);
 }
 
@@ -233,8 +270,10 @@ static uint32_t reset_device(D3dDevice *dev, uint32_t address, bool reset_state)
     if (reset_state) default_state(dev);
     else {
         dev->state.viewport = (D3dViewport){ 0, 0, p.width, p.height, 0, 1 };
-        ++dev->ep_viewport;
+        ++dev->ep.viewport;
         dev->state.scissor = (D3dRect){ 0, 0, p.width, p.height };
+        d3d_mark_state(dev, &dev->state.viewport, sizeof(dev->state.viewport));
+        d3d_mark_state(dev, &dev->state.scissor, sizeof(dev->state.scissor));
     }
     memcpy(guest_ptr(address), &p, sizeof(p));
     return S_OK;
@@ -257,6 +296,7 @@ uint32_t d3d_create_device(uint32_t parent, const D3dCreation *creation,
     dev->parent = parent;
     com_add_ref(parent);
     dev->creation = *creation;
+    d3d_track_device(dev, true);
     glGenVertexArrays(1, &dev->vao);
     glGenFramebuffers(1, &dev->framebuffer);
     glGenFramebuffers(1, &dev->read_fb);
@@ -320,8 +360,8 @@ D3D_METHOD(Device, GetSwapChain) {
 }
 D3D_METHOD(Device, GetNumberOfSwapChains) { RETURN(1, 1); }
 D3D_GPU_METHOD(Device, Reset, 2) { DEV; RETURN(reset_device(dev, ARG32(1), true), 2); }
-D3D_GPU_METHOD(Device, Present, 5) {
-    DEV; RETURN(d3d_present(dev, dev->swapchain, ARG32(1), ARG32(2)), 5);
+D3D_METHOD(Device, Present) {
+    DEV; RETURN(d3d_record_present(dev, dev->swapchain, ARG32(1), ARG32(2)), 5);
 }
 D3D_METHOD(Device, GetBackBuffer) {
     DEV;
@@ -409,10 +449,12 @@ D3D_GPU_METHOD(Device, UpdateSurface, 5) {
     }
     RETURN(result, 5);
 }
-D3D_GPU_METHOD(Device, UpdateTexture, 3) {
-    DEV;
-    uint32_t hr = d3d_update_texture(d3d_texture(ARG32(1)), d3d_texture(ARG32(2)));
-    d3d_invalidate_gl_cache(dev);
+// A CPU copy between texture shadows: the new contents reach the GL thread
+// like any other texture write, without waiting for it.
+D3D_METHOD(Device, UpdateTexture) {
+    D3dImage *dst = d3d_texture(ARG32(2));
+    uint32_t hr = d3d_update_texture(d3d_texture(ARG32(1)), dst);
+    if (!hr && (dst->usage & D3D_USAGE_AUTOGEN)) d3d_record_mipmaps(dst);
     RETURN(hr, 3);
 }
 
@@ -468,7 +510,8 @@ D3D_METHOD(Device, SetRenderTarget) {
     d3d_replace_ref(&dev->target, ARG32(2));
     D3dLevel *level = d3d_subresource(s->image, s->face, s->level);
     dev->state.viewport = (D3dViewport){ 0, 0, level->width, level->height, 0, 1 };
-    ++dev->ep_viewport;
+    d3d_mark_state(dev, &dev->state.viewport, sizeof(dev->state.viewport));
+    ++dev->ep.viewport;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetRenderTarget) {
@@ -495,65 +538,9 @@ D3D_METHOD(Device, EndScene) {
     DEV; RETURN(dev->scene ? (dev->scene = false, S_OK) : D3D_INVALIDCALL, 1);
 }
 
-static int32_t max_i(int32_t a, int32_t b) { return a > b ? a : b; }
-static int32_t min_i(int32_t a, int32_t b) { return a < b ? a : b; }
-
-D3D_GPU_METHOD(Device, Clear, 7) {
+D3D_METHOD(Device, Clear) {
     DEV;
-    D3dSurface *target = d3d_surface(dev->target), *depth = d3d_surface(dev->depth);
-    uint32_t count = ARG32(1), rects = ARG32(2), flags = ARG32(3);
-    if (!target || (count && !rects) || ((flags & 6) && !depth) ||
-        ((flags & 4) && !depth->image->format->stencil) ||
-        !d3d_bind_draw_fbo(dev, target, depth)) {
-        RETURN(D3D_INVALIDCALL, 7);
-        return;
-    }
-    GLbitfield mask = 0;
-    if (flags & 1) {
-        float rgba[4];
-        d3d_argb(ARG32(4), rgba);
-        if (target->image->format->id == D3D_X8R8G8B8) rgba[3] = 1.0f;
-        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
-        glClearColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-        mask |= GL_COLOR_BUFFER_BIT;
-    }
-    if (flags & 2) {
-        glClearDepthf(argf32(cpu, 5));
-        glDepthMask(GL_TRUE);
-        mask |= GL_DEPTH_BUFFER_BIT;
-    }
-    if (flags & 4) {
-        glClearStencil(ARG32(6));
-        glStencilMask(UINT32_MAX);
-        mask |= GL_STENCIL_BUFFER_BIT;
-    }
-    const D3dViewport *v = &dev->state.viewport;
-    D3dRect viewport = { v->x, v->y, v->x + v->width, v->y + v->height };
-    if (dev->state.rs[174]) {
-        const D3dRect *s = &dev->state.scissor;
-        viewport.left = max_i(viewport.left, s->left);
-        viewport.top = max_i(viewport.top, s->top);
-        viewport.right = min_i(viewport.right, s->right);
-        viewport.bottom = min_i(viewport.bottom, s->bottom);
-    }
-    glEnable(GL_SCISSOR_TEST);
-    for (unsigned i = 0; i < (count ? count : 1); ++i) {
-        D3dRect r = viewport;
-        if (count) {
-            D3dRect input;
-            memcpy(&input, guest_ptr(rects + i * sizeof(input)), sizeof(input));
-            r.left = max_i(r.left, input.left);
-            r.top = max_i(r.top, input.top);
-            r.right = min_i(r.right, input.right);
-            r.bottom = min_i(r.bottom, input.bottom);
-        }
-        if (r.right <= r.left || r.bottom <= r.top) continue;
-        glScissor(r.left, r.top, r.right - r.left, r.bottom - r.top);
-        glClear(mask);
-    }
-    if (flags & 1) d3d_surface_changed(target);
-    dev->gl_raster_valid = false;
-    RETURN(S_OK, 7);
+    RETURN(d3d_record_clear(dev, ARG32(1), ARG32(2), ARG32(3), ARG32(4), argf32(cpu, 5), ARG32(6)), 7);
 }
 
 static bool valid_transform(uint32_t i) { return i == 2 || i == 3 || (i >= 16 && i < 24) ||
@@ -608,7 +595,7 @@ D3D_METHOD(Device, SetViewport) {
     if (!v.width || !v.height || (uint64_t)v.x + v.width > s->width ||
         (uint64_t)v.y + v.height > s->height) { RETURN(D3D_INVALIDCALL, 2); return; }
     *EDIT(viewport) = v;
-    if (!dev->recording) ++dev->ep_viewport;
+    if (!dev->recording) ++dev->ep.viewport;
     RETURN(S_OK, 2);
 }
 
@@ -625,7 +612,7 @@ D3D_METHOD(Device, SetMaterial) {
     DEV; uint32_t addr = ARG32(1);
     if (addr) {
         memcpy(EDIT(material), guest_ptr(addr), sizeof(dev->state.material));
-        if (!dev->recording) ++dev->ep_material;
+        if (!dev->recording) ++dev->ep.material;
     }
     RETURN(addr ? S_OK : D3D_INVALIDCALL, 2);
 }
@@ -641,7 +628,7 @@ D3D_METHOD(Device, SetLight) {
     if (i >= D3D_LIGHTS || !ARG32(2)) { RETURN(D3D_INVALIDCALL, 3); return; }
     memcpy(EDIT(lights[i]), guest_ptr(ARG32(2)), sizeof(D3dLight));
     *EDIT(light_set[i]) = true;
-    if (!dev->recording) ++dev->ep_lights;
+    if (!dev->recording) ++dev->ep.lights;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetLight) {
@@ -662,7 +649,7 @@ D3D_METHOD(Device, LightEnable) {
         *set = true;
     }
     *EDIT(light_enabled[i]) = ARG32(2) != 0;
-    if (!dev->recording) ++dev->ep_lights;
+    if (!dev->recording) ++dev->ep.lights;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetLightEnable) {
@@ -677,7 +664,7 @@ D3D_METHOD(Device, SetClipPlane) {
     unsigned i = ARG32(1);
     if (i >= ARRAY_COUNT(dev->state.clip) || !ARG32(2)) { RETURN(D3D_INVALIDCALL, 3); return; }
     memcpy(EDIT(clip[i]), guest_ptr(ARG32(2)), 16);
-    if (!dev->recording) ++dev->ep_clip;
+    if (!dev->recording) ++dev->ep.clip;
     RETURN(S_OK, 3);
 }
 D3D_METHOD(Device, GetClipPlane) {
@@ -696,8 +683,8 @@ D3D_METHOD(Device, SetRenderState) {
     if (*slot != val) {
         *slot = val;
         if (!dev->recording) {
-            if (i == 34 || i == 36 || i == 37 || i == 38) ++dev->ep_fog;
-            else if (i == 24 || i == 60 || i == 139 || i == 154) ++dev->ep_rs_misc;
+            if (i == 34 || i == 36 || i == 37 || i == 38) ++dev->ep.fog;
+            else if (i == 24 || i == 60 || i == 139 || i == 154) ++dev->ep.rs_misc;
         }
     }
     RETURN(S_OK, 3);
@@ -777,6 +764,7 @@ D3D_METHOD(StateBlock, Apply) {
     D3dBlock *block = com_impl(ARG32(0), &block_class);
     D3dDevice *dev = d3d_device(block->device);
     if (dev && !dev->recording) {
+        d3d_mark_selected(dev, &block->values, block->selected);
         copy_selected(&dev->state, &block->values, block->selected);
         bump_all_epochs(dev);
     }
@@ -812,10 +800,10 @@ D3D_METHOD(Device, SetTexture) {
         } else recomp_write32(value, dev->state.member[i][j]); \
         RETURN(S_OK, 4); \
     }
-STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep_tss_const, 32)
-STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep_tss_const, 32)
-STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep_sampler_misc, -1)
-STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep_sampler_misc, -1)
+STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep.tss_const, 32)
+STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep.tss_const, 32)
+STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep.sampler_misc, -1)
+STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep.sampler_misc, -1)
 
 // The guest clears its unused stages on every mesh. Check the live D3D
 // state once under its normal lock. Recording and custom vtables still need
@@ -862,26 +850,33 @@ D3D_METHOD(Device, GetNPatchMode) {
     return_stdcall_void(cpu, 1);
 }
 
-D3D_GPU_METHOD(Device, DrawPrimitive, 4) {
-    DEV; RETURN(d3d_ffp_draw(dev, ARG32(1), ARG32(3), 0, ARG32(2), 0, 0, 0, 0, 0, 0, false), 4);
+D3D_METHOD(Device, DrawPrimitive) {
+    DEV; RETURN(d3d_record_draw(dev, ARG32(1), ARG32(3), 0, ARG32(2), 0, 0, 0, 0, 0, 0, false), 4);
 }
-D3D_GPU_METHOD(Device, DrawIndexedPrimitive, 7) {
-    DEV; RETURN(d3d_ffp_draw(dev, ARG32(1), ARG32(6), (int32_t)ARG32(2), ARG32(5),
-                             ARG32(3), ARG32(4), 0, 0, 0, 0, true), 7);
+D3D_METHOD(Device, DrawIndexedPrimitive) {
+    DEV; RETURN(d3d_record_draw(dev, ARG32(1), ARG32(6), (int32_t)ARG32(2), ARG32(5),
+                                ARG32(3), ARG32(4), 0, 0, 0, 0, true), 7);
 }
-D3D_GPU_METHOD(Device, DrawPrimitiveUP, 5) {
-    DEV;
-    uint32_t result = d3d_ffp_draw(dev, ARG32(1), ARG32(2), 0, 0, 0, 0, ARG32(3),
-                                   ARG32(4), 0, 0, false);
+// D3D9 unbinds stream 0 (and the index buffer) after a UP draw.
+static void unbind_up(D3dDevice *dev, bool indices) {
     d3d_replace_ref(&dev->state.streams[0].object, 0);
+    d3d_mark_state(dev, &dev->state.streams[0].object, sizeof(dev->state.streams[0].object));
+    if (!indices) return;
+    d3d_replace_ref(&dev->state.indices, 0);
+    d3d_mark_state(dev, &dev->state.indices, sizeof(dev->state.indices));
+}
+D3D_METHOD(Device, DrawPrimitiveUP) {
+    DEV;
+    uint32_t result = d3d_record_draw(dev, ARG32(1), ARG32(2), 0, 0, 0, 0, ARG32(3),
+                                      ARG32(4), 0, 0, false);
+    unbind_up(dev, false);
     RETURN(result, 5);
 }
-D3D_GPU_METHOD(Device, DrawIndexedPrimitiveUP, 9) {
+D3D_METHOD(Device, DrawIndexedPrimitiveUP) {
     DEV;
-    uint32_t result = d3d_ffp_draw(dev, ARG32(1), ARG32(4), 0, 0, ARG32(2), ARG32(3), ARG32(7),
-                                   ARG32(8), ARG32(5), ARG32(6), true);
-    d3d_replace_ref(&dev->state.streams[0].object, 0);
-    d3d_replace_ref(&dev->state.indices, 0);
+    uint32_t result = d3d_record_draw(dev, ARG32(1), ARG32(4), 0, 0, ARG32(2), ARG32(3), ARG32(7),
+                                      ARG32(8), ARG32(5), ARG32(6), true);
+    unbind_up(dev, true);
     RETURN(result, 9);
 }
 D3D_UNSUPPORTED(Device, ProcessVertices, 7)
@@ -997,8 +992,8 @@ D3D_UNSUPPORTED(Device, DeletePatch, 2)
 D3D_METHOD(Device, CreateQuery) { RETURN(d3d_new_query(ARG32(0), ARG32(1), ARG32(2)), 3); }
 D3D_UNSUPPORTED(Device, SetConvolutionMonoKernel, 5)
 D3D_UNSUPPORTED(Device, ComposeRects, 9)
-D3D_GPU_METHOD(Device, PresentEx, 6) {
-    DEV; RETURN(d3d_present(dev, dev->swapchain, ARG32(1), ARG32(2)), 6);
+D3D_METHOD(Device, PresentEx) {
+    DEV; RETURN(d3d_record_present(dev, dev->swapchain, ARG32(1), ARG32(2)), 6);
 }
 D3D_METHOD(Device, GetGPUThreadPriority) {
     DEV;

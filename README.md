@@ -4,11 +4,11 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.1-blue?style=flat-square)](#android-v0111)
+[![Android build](https://img.shields.io/badge/Android-v0.11.2-blue?style=flat-square)](#android-v0112)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.1:** [Download an APK](#android-downloads) or read [what changed](#android-v0111).
+**Android v0.11.2:** [Download an APK](#android-downloads) or read [what changed](#android-v0112).
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -34,14 +34,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11.1 APK | What happens on launch | Import Mod |
+| v0.11.2 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-recomp/BattleRealmsRecomp-v0.11.1-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-recomp/BattleRealmsRecomp-v0.11.1-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-recomp/BattleRealmsRecomp-v0.11.2-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-recomp/BattleRealmsRecomp-v0.11.2-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-byo-folder/BattleRealmsRecomp-v0.11.2-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-byo-folder/BattleRealmsRecomp-v0.11.2-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.1-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.1-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.2-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.2-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -49,6 +49,25 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 **Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
+
+## Android v0.11.2
+
+### Frame rate in battles
+
+When the game updates the fog of war, it refreshes a small texture once for each unit. Each refresh copied the texture with `UpdateSurface`, which made the game wait for the GPU to finish all queued drawing, so a large battle meant many waits in one frame. That is why the frame rate dropped when armies fought. The copy now runs in the game's own copy of the texture and is uploaded with the next draw, so the game no longer waits. Copies whose source the GPU drew still wait, as before.
+
+On ANGLE/Vulkan (the Auto choice on most phones), a fence placed in the middle of a frame ended the GPU's render pass early, so the frame was written to memory and read back. The streaming vertex buffers now place their fences once per frame, at present.
+
+ANGLE now keeps its compiled shaders and Vulkan pipelines in the app's cache folder between sessions (at most 96 MB; old entries are removed first). The first time an effect appears it is still compiled; after that it loads from the cache. Android already does this for its own GLES driver.
+
+Render resolution and the FPS limit are unchanged. These changes have not been measured on a handset.
+
+### Controls
+
+- **Guard and Force Attack:** after **G** (guard) or **F** (force attack), the next tap is an order even on your own unit. Before, that tap selected the unit instead. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next, including your own. The original game has no order to attack bare ground, and this port does not add one. Both buttons are in the shortcut HUD (Launcher+HUD and BYO-Folder+HUD). With a hardware keyboard, the G and F keys work in every edition.
+- **Reading buttons:** press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press the button; a normal tap does.
+- **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order, middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
+- **Selecting an army:** drag a box with the mouse, or press and hold one finger, then drag. The HUD's **SA** (Shift+A) selects all units on screen and **SC** (Shift+C) all combat units; control groups **C1–C0** keep a selection.
 
 ## Android v0.11.1
 
@@ -73,7 +92,7 @@ Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher scre
 
 ### Mouse and keyboard
 
-Use **Display settings → Test mouse and keyboard** to check the buttons, wheel, and physical key codes Android delivers. In game, left click uses the existing tap/drag controls, right click issues a contextual order, and the wheel zooms. Physical Shift/Ctrl/Alt are captured with right clicks; keyboard events support both DirectInput record sizes. Leaving the app or disconnecting an active device releases held inputs. On the ARM64 Android 8.1 emulator, the panel recognized injected mouse taps and keyboard events. Android's file picker imported a real map pack, and mouse clicks opened New Game and started a skirmish. Physical USB/Bluetooth gameplay remains unverified.
+Use **Display settings → Test mouse and keyboard** to check the buttons, wheel, and physical key codes Android delivers. In game, left click selects, left drag draws a selection box, right click issues a contextual order, middle drag pans the camera, and the wheel zooms. Hovering moves the building outline while placing. Physical Shift/Ctrl/Alt are captured with right clicks; keyboard events support both DirectInput record sizes. Leaving the app or disconnecting an active device releases held inputs. On the ARM64 Android 8.1 emulator, the panel recognized injected mouse taps and keyboard events. Android's file picker imported a real map pack, and mouse clicks opened New Game and started a skirmish. Physical USB/Bluetooth gameplay remains unverified.
 
 ## Display mode
 

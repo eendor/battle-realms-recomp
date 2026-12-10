@@ -262,6 +262,8 @@ static void post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint3
     pthread_mutex_unlock(&g_queue_lock);
 }
 
+bool win32_window_active(void) { return atomic_load(&g_active); }
+
 void win32_set_window_active(bool active) {
     if (atomic_exchange(&g_active, active) != active)
         post_message(MAIN_WINDOW, WM_ACTIVATEAPP, active, 0);

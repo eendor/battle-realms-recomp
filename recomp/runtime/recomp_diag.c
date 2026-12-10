@@ -1,7 +1,10 @@
 #include "recomp_diag.h"
 #include "recomp_profile.h"
+#include "gles_queue.h"
+#include "guest_heap.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -13,6 +16,8 @@
 
 const char *win32_get_install_dir(void);
 const char *win32_get_runtime_dir(void);
+bool win32_window_active(void);
+uint32_t win32_virtual_alloc_failures(void);
 
 static pthread_mutex_t g_diag_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_renderer[128] = "unknown";
@@ -68,8 +73,42 @@ static int64_t diag_now_ns(void) {
 }
 
 typedef struct {
-    char path[576], text[3072];
+    char path[576], text[4608];
 } DiagReport;
+
+// Freeze watchdog: a foreground session with no frame for FREEZE_NS is
+// recorded with what the GL thread and the game thread were doing, and the
+// report is saved while it lasts, so a hang or a kill still leaves a trace.
+#define FREEZE_NS 5000000000LL
+static _Atomic int64_t g_last_frame_ns;
+static uint64_t g_freezes;
+static double   g_longest_freeze_s, g_freeze_s;
+static bool     g_frozen;
+static char     g_freeze_where[256] = "";
+
+// A code address as library+offset (resolvable with the unstripped library).
+static void describe_code(uintptr_t address, char *out, size_t size) {
+    Dl_info info;
+    if (!address) snprintf(out, size, "waiting for work");
+    else if (dladdr((void *)address, &info) && info.dli_fname) {
+        const char *name = strrchr(info.dli_fname, '/');
+        snprintf(out, size, "%s+%#lx", name ? name + 1 : info.dli_fname,
+                 (unsigned long)(address - (uintptr_t)info.dli_fbase));
+    } else snprintf(out, size, "%#lx", (unsigned long)address);
+}
+
+static void read_process_memory(unsigned *rss_mb, unsigned *peak_mb) {
+    *rss_mb = *peak_mb = 0;
+    FILE *status = fopen("/proc/self/status", "r");
+    if (!status) return;
+    char line[128];
+    unsigned long kb;
+    while (fgets(line, sizeof(line), status)) {
+        if (sscanf(line, "VmRSS: %lu", &kb) == 1) *rss_mb = (unsigned)(kb >> 10);
+        else if (sscanf(line, "VmHWM: %lu", &kb) == 1) *peak_mb = (unsigned)(kb >> 10);
+    }
+    fclose(status);
+}
 
 static DiagReport pending_report;
 static pthread_cond_t report_ready = PTHREAD_COND_INITIALIZER;
@@ -119,6 +158,16 @@ static void publish_locked(bool wait) {
     else snprintf(pacing, sizeof(pacing), "%s", g_fps_limit == 0 ? "VSync" : "Unlimited");
     double session_max_ms = (double)g_session_max_ns / 1e6;
     double avg_draws_all = g_total_frames ? (double)g_total_draws / (double)g_total_frames : 0.0;
+    GuestHeapUsage heap;
+    guest_heap_usage(&heap);
+    unsigned rss_mb, peak_mb;
+    read_process_memory(&rss_mb, &peak_mb);
+    char freeze[400];
+    if (!g_freezes) snprintf(freeze, sizeof(freeze), "none");
+    else snprintf(freeze, sizeof(freeze), "%" PRIu64 ", longest %.1f s; %s %.1f s: %s",
+                  g_freezes, g_longest_freeze_s,
+                  g_frozen ? "FROZEN NOW for" : "last one recovered after",
+                  g_freeze_s, g_freeze_where);
     snprintf(pending_report.text, sizeof(pending_report.text),
             "=== Battle Realms Android Recomp Diagnostics ===\n"
             "GPU Renderer: %s\n"
@@ -140,6 +189,11 @@ static void publish_locked(bool wait) {
             "Other slow frames by wait (file reads / game thread / GPU / other): "
             "%" PRIu64 " / %" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n"
             "Shader programs built: %" PRIu64 ", GPU readbacks: %" PRIu64 "\n"
+            "--- Memory ---\n"
+            "Game heap: %u / %u MiB, extra heap: %u / %u MiB\n"
+            "Failed game allocations: %u (largest %u KiB), failed VirtualAlloc: %u\n"
+            "App memory: %u MiB (peak %u MiB)\n"
+            "Freezes (no frame for 5 s): %s\n"
             "--- Cache Status ---\n"
             "workbook.cache: %s\n"
             "scriptcmd.cache: %s\n"
@@ -158,6 +212,10 @@ static void publish_locked(bool wait) {
             g_slow_shader, g_slow_readback, g_slow_upload,
             g_slow_disk, g_slow_game, g_slow_gpu, g_slow_unexplained,
             g_total_shaders, g_total_readbacks,
+            heap.main_used >> 20, heap.main_capacity >> 20,
+            heap.extra_used >> 20, heap.extra_capacity >> 20,
+            heap.failures, heap.largest_failure >> 10, win32_virtual_alloc_failures(),
+            rss_mb, peak_mb, freeze,
             g_cache_status[0], g_cache_status[1],
             g_stop_reason, g_stop_detail[0] ? g_stop_detail : "(running / clean exit)");
     if (!writer_started) {
@@ -193,10 +251,81 @@ void recomp_diag_record_cache(unsigned slot, bool hit, uint64_t ms, const char *
     pthread_mutex_unlock(&g_diag_lock);
 }
 
+static void *freeze_watchdog(void *unused);
+static void start_watchdog(void) {
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, freeze_watchdog, NULL) == 0) pthread_detach(thread);
+}
+
+static const char *const kGameWaits[] = {
+    [GLES_WAIT_NONE] = "running game code",
+    [GLES_WAIT_SYNC] = "waiting for a GL thread task",
+    [GLES_WAIT_FRAME] = "waiting for the GPU to finish a frame",
+    [GLES_WAIT_SPACE] = "waiting for room in the GL command queue",
+};
+
+static void *freeze_watchdog(void *unused) {
+    (void)unused;
+    int64_t resumed_ns = 0;
+    bool was_active = true;
+    uint64_t sequence_at_start = 0;
+    int64_t saved_ns = 0;
+    for (;;) {
+        sleep(1);
+        int64_t now = diag_now_ns();
+        bool active = win32_window_active();
+        if (active && !was_active) resumed_ns = now;   // time in the background is not a freeze
+        was_active = active;
+        int64_t last = atomic_load_explicit(&g_last_frame_ns, memory_order_relaxed);
+        if (resumed_ns > last) last = resumed_ns;
+        GlesQueueState gl;
+        gles_queue_state(&gl);
+        pthread_mutex_lock(&g_diag_lock);
+        if (!active || now - last < FREEZE_NS) {
+            if (g_frozen) {
+                g_frozen = false;
+                publish_locked(false);
+            }
+            pthread_mutex_unlock(&g_diag_lock);
+            continue;
+        }
+        if (!g_frozen) {
+            g_frozen = true;
+            ++g_freezes;
+            sequence_at_start = gl.sequence;
+            saved_ns = 0;
+        }
+        g_freeze_s = (double)(now - last) / 1e9;
+        if (g_freeze_s > g_longest_freeze_s) g_longest_freeze_s = g_freeze_s;
+        char command[96], task[96] = "";
+        describe_code(gl.command, command, sizeof(command));
+        if (gl.task) {
+            char name[88];
+            describe_code(gl.task, name, sizeof(name));
+            snprintf(task, sizeof(task), " task %s", name);
+        }
+        snprintf(g_freeze_where, sizeof(g_freeze_where),
+                 "game thread %s; GL thread %s%s%s, %" PRIu64 " GL commands since it began",
+                 gl.game_wait < sizeof(kGameWaits) / sizeof(kGameWaits[0]) ? kGameWaits[gl.game_wait] : "?",
+                 gl.command ? "in " : "", command, task, gl.sequence - sequence_at_start);
+        // Saved straight away and then every 5 s while it lasts.
+        if (!saved_ns || now - saved_ns >= FREEZE_NS) {
+            saved_ns = now;
+            recomp_android_log(ANDROID_LOG_WARN, "recomp", "Freeze %.0f s: %s", g_freeze_s, g_freeze_where);
+            publish_locked(false);
+        }
+        pthread_mutex_unlock(&g_diag_lock);
+    }
+    return NULL;
+}
+
 void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int render_h,
                               int display_w, int display_h, int fps_limit, int render_scale) {
     uint64_t work[DIAG_WORK_KINDS];
     for (unsigned i = 0; i < DIAG_WORK_KINDS; ++i) work[i] = atomic_exchange(&g_frame_work[i], 0);
+    atomic_store_explicit(&g_last_frame_ns, diag_now_ns(), memory_order_relaxed);
+    static pthread_once_t watchdog_once = PTHREAD_ONCE_INIT;
+    pthread_once(&watchdog_once, start_watchdog);
     if (dt_ns <= 0 || dt_ns > 5000000000LL) return;
     pthread_mutex_lock(&g_diag_lock);
     g_total_shaders += work[DIAG_WORK_SHADER];

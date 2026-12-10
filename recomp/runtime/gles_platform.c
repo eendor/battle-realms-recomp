@@ -128,7 +128,9 @@ typedef struct {
 static void run_sync_task(void *payload) {
     SyncTask *sync;
     memcpy(&sync, payload, sizeof(sync));
+    gles_queue_note_task(sync->task);
     sync->task(sync->arg);
+    gles_queue_note_task(NULL);
     gles_publish_phase(&sync->done, GLES_SUBMITTED);
 }
 
@@ -145,7 +147,9 @@ int gles_run(void (*task)(void *), void *arg) {
     // Everything submitted earlier runs first, so the task sees all of it.
     gles_queue_commit(run_sync_task);
     pthread_mutex_unlock(&submit_lock);
+    gles_queue_set_game_wait(GLES_WAIT_SYNC);
     gles_await_phase(&sync.done, GLES_SUBMITTED);
+    gles_queue_set_game_wait(GLES_WAIT_NONE);
     return 1;
 }
 

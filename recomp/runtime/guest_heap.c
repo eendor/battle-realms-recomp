@@ -6,6 +6,7 @@
 // allocate and release the archive indexes without scanning live blocks.
 #include "recomp_runtime.h"
 #include "recomp_profile.h"
+#include "guest_heap.h"
 
 #include <errno.h>
 #include <pthread.h>
@@ -36,6 +37,18 @@
 #define SNAP1_BASE      0x3C000000u
 #define SNAP1_LIMIT     0x50000000u
 #define SNAP_ARENA_COUNT 2u
+// Extra room for the main heap once it is full: a large modded match (8 AI
+// players on a 512x512 map, #31) outgrew 384 MiB, where the PC game can use
+// about 2 GiB. Both ranges are otherwise unused in the guest address space:
+// the executable ends at 0x00A40000, guest DLL images occupy 0x51000000 to
+// 0x549A9000, and VirtualAlloc starts at 0x58000000. Used only after the main
+// arena fails, so start-up (and the cached workbook/script snapshots, which
+// need an identical main heap) never touch them.
+#define OVERFLOW0_BASE  0x01000000u
+#define OVERFLOW0_LIMIT 0x10000000u
+#define OVERFLOW1_BASE  0x55000000u
+#define OVERFLOW1_LIMIT 0x58000000u
+#define OVERFLOW_ARENA_COUNT 2u
 
 #define ALIGNMENT       16u
 #define EXACT_BINS      16u
@@ -78,6 +91,14 @@ static HeapArena g_snap_arenas[SNAP_ARENA_COUNT] = {
     { .base = SNAP0_BASE, .limit = SNAP0_LIMIT, .committed_end = SNAP0_BASE, .heap_end = SNAP0_BASE },
     { .base = SNAP1_BASE, .limit = SNAP1_LIMIT, .committed_end = SNAP1_BASE, .heap_end = SNAP1_BASE },
 };
+
+static HeapArena g_overflow_arenas[OVERFLOW_ARENA_COUNT] = {
+    { .base = OVERFLOW0_BASE, .limit = OVERFLOW0_LIMIT, .committed_end = OVERFLOW0_BASE, .heap_end = OVERFLOW0_BASE },
+    { .base = OVERFLOW1_BASE, .limit = OVERFLOW1_LIMIT, .committed_end = OVERFLOW1_BASE, .heap_end = OVERFLOW1_BASE },
+};
+
+// Main-heap requests that found no room anywhere, and the largest of them.
+static uint32_t g_alloc_failures, g_largest_failure;
 
 static HeapArena *g_snap_capturing = NULL;
 static pthread_t g_snap_owner;
@@ -197,9 +218,23 @@ static uint32_t alloc_locked(HeapArena *a, uint32_t size) {
     return block + HEADER_SIZE;
 }
 
+// Main-heap allocation, continuing in the overflow arenas when it is full.
+static uint32_t alloc_any_locked(HeapArena *a, uint32_t size) {
+    uint32_t result = alloc_locked(a, size);
+    if (result || a != &g_main_arena) return result;
+    for (unsigned i = 0; i < OVERFLOW_ARENA_COUNT && !result; ++i)
+        result = alloc_locked(&g_overflow_arenas[i], size);
+    if (!result) {
+        if (g_alloc_failures++ < 4u)
+            HEAP_LOGI("guest_heap: out of memory for %u bytes", size);
+        if (size > g_largest_failure) g_largest_failure = size;
+    }
+    return result;
+}
+
 uint32_t guest_alloc(uint32_t size) {
     heap_lock();
-    uint32_t result = alloc_locked(active_arena_locked(), size);
+    uint32_t result = alloc_any_locked(active_arena_locked(), size);
     heap_unlock();
     return result;
 }
@@ -217,6 +252,11 @@ static HeapArena *arena_for_addr(uint32_t addr) {
     for (unsigned i = 0; i < SNAP_ARENA_COUNT; ++i) {
         if (addr >= g_snap_arenas[i].base + HEADER_SIZE && addr < g_snap_arenas[i].heap_end) {
             return &g_snap_arenas[i];
+        }
+    }
+    for (unsigned i = 0; i < OVERFLOW_ARENA_COUNT; ++i) {
+        if (addr >= g_overflow_arenas[i].base + HEADER_SIZE && addr < g_overflow_arenas[i].heap_end) {
+            return &g_overflow_arenas[i];
         }
     }
     return NULL;
@@ -315,7 +355,7 @@ uint32_t guest_realloc(uint32_t addr, uint32_t size) {
             }
             ++g_snap_foreign_ops;
         }
-        fresh = size <= h->size ? addr : alloc_locked(cur, size);
+        fresh = size <= h->size ? addr : alloc_any_locked(cur, size);
         if (fresh && fresh != addr) {
             memcpy(recomp_ptr(fresh), recomp_ptr(addr), h->size);
             free_locked(a, addr, h);
@@ -348,9 +388,29 @@ void guest_heap_stats(uint32_t *committed, uint32_t *blocks, uint32_t *in_use) {
     for (unsigned i = 0; i < SNAP_ARENA_COUNT; ++i) {
         arena_stats(&g_snap_arenas[i], &comm, &count, &used);
     }
+    for (unsigned i = 0; i < OVERFLOW_ARENA_COUNT; ++i) {
+        arena_stats(&g_overflow_arenas[i], &comm, &count, &used);
+    }
     if (committed) *committed = comm;
     if (blocks) *blocks = count;
     if (in_use) *in_use = used;
+    heap_unlock();
+}
+
+// Cheap figures for the diagnostics report: how far the main heap and the
+// overflow arenas have grown (their high-water marks, not live bytes), their
+// capacities, and failed main-heap requests.
+void guest_heap_usage(GuestHeapUsage *out) {
+    heap_lock();
+    out->main_used = g_main_arena.committed_end - g_main_arena.base;
+    out->main_capacity = g_main_arena.limit - g_main_arena.base;
+    out->extra_used = out->extra_capacity = 0;
+    for (unsigned i = 0; i < OVERFLOW_ARENA_COUNT; ++i) {
+        out->extra_used += g_overflow_arenas[i].committed_end - g_overflow_arenas[i].base;
+        out->extra_capacity += g_overflow_arenas[i].limit - g_overflow_arenas[i].base;
+    }
+    out->failures = g_alloc_failures;
+    out->largest_failure = g_largest_failure;
     heap_unlock();
 }
 

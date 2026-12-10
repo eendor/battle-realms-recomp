@@ -9,6 +9,7 @@
 #include "gles_provider.h"
 #endif
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <string.h>
 
@@ -77,6 +78,11 @@ typedef struct {
     bool dirty, gpu_written;
 } D3dLevel;
 
+// Ownership with the asynchronous command stream: the guest (API) thread
+// owns refs, owner, lod, filter, any_dirty and every level's shadow, lock and
+// dirty/gpu_written fields; the GL thread owns name, bgra_storage, r_lod and
+// uploaded_lod. Everything else is fixed at creation. The GL thread never
+// reads a shadow on its own: uploads carry a copy of the data.
 typedef struct {
     unsigned refs, levels, faces;
     uint32_t type, usage, pool, owner, lod, filter;
@@ -84,7 +90,7 @@ typedef struct {
     GLuint name;
     GLenum target;
     bool any_dirty, bgra_storage;
-    uint32_t uploaded_lod;
+    uint32_t uploaded_lod, r_lod;
     D3dLevel sub[];
 } D3dImage;
 
@@ -94,6 +100,7 @@ typedef struct {
     unsigned face, level;
 } D3dSurface;
 
+// The GL thread owns name; the rest belongs to the guest thread or is fixed.
 typedef struct {
     uint32_t device, priority, type, usage, format, pool, length, fvf;
     uint32_t data, lock_flags, lock_offset, lock_size;
@@ -139,6 +146,39 @@ typedef struct {
     uint32_t device_type, adapter, window, flags;
 } D3dCreation;
 
+// Change counters for groups of state that feed shader uniforms.
+typedef struct {
+    uint32_t world, view, proj, texmat;
+    uint32_t viewport, material, lights, fog;
+    uint32_t rs_misc, clip, tss_const, sampler_misc;
+} D3dEpochs;
+
+// Host objects behind the bound guest handles, resolved on the guest thread.
+// A host object outlives every command recorded while it was bound: its
+// final free is itself a command (see d3d9_stream.c).
+typedef struct {
+    D3dImage *textures[D3D_STAGES];
+    D3dBuffer *streams[D3D_STREAMS];
+    D3dBuffer *indices;
+    const D3dDeclaration *decl;
+    D3dSurface *target, *depth;
+} D3dBindings;
+
+#define D3D_BIND_SLOTS (D3D_STAGES + D3D_STREAMS + 4)
+#define D3D_STATE_CHUNK 64u
+#define D3D_STATE_CHUNKS ((sizeof(D3dState) + D3D_STATE_CHUNK - 1) / D3D_STATE_CHUNK)
+#define D3D_STATE_WORDS ((D3D_STATE_CHUNKS + 63) / 64)
+
+// One draw for the fixed-function executor. Vertex and index pointers refer
+// to copies owned by the command, never to guest memory.
+typedef struct {
+    uint32_t type, primitives, start, minimum, vertices, up_stride, up_format;
+    int32_t base;
+    bool indexed, up;
+    const uint8_t *up_vertices;  // DrawPrimitiveUP/DrawIndexedPrimitiveUP data
+    const uint8_t *cpu_indices;  // UP indices, or a copy for a negative base
+} D3dDrawCall;
+
 typedef struct {
     GLuint name;
     // Capacity zero selects an exact-size upload. Otherwise next is the
@@ -160,9 +200,22 @@ struct D3dDevice {
     uint32_t self, parent, swapchain, target, depth;
     D3dCreation creation;
     D3dPresent params;
+    // API state, owned by the guest thread. Changes reach the GL thread's
+    // copy (rstate) in 64-byte chunks recorded in state_dirty.
     D3dState state;
     bool scene;
     uint64_t frame;
+    D3dEpochs ep, sent_ep;
+    uint64_t state_dirty[D3D_STATE_WORDS];
+    D3dBindings bind, sent_bind;
+    uint32_t bind_handles[D3D_BIND_SLOTS];
+    uint32_t bind_serial;
+    uint32_t presents;
+    _Atomic uint32_t present_status;
+    // GL thread copies of the API state.
+    D3dState rstate;
+    D3dEpochs rep;
+    D3dBindings rbind;
     uint32_t recording;
     int32_t gpu_priority;
     uint32_t frame_latency;
@@ -193,9 +246,8 @@ struct D3dDevice {
     unsigned clock_generation;
     uint32_t frame_draws;
     bool gpu_info_recorded;
-    uint32_t ep_world, ep_view, ep_proj, ep_texmat;
-    uint32_t ep_viewport, ep_material, ep_lights, ep_fog;
-    uint32_t ep_rs_misc, ep_clip, ep_tss_const, ep_sampler_misc;
+    // Vertex-buffer attribute bindings already given to GL (stride 0: none).
+    struct { GLuint buffer; uint32_t stride; size_t pointer; uint8_t type; } vb_attr[5 + D3D_STAGES];
     uint32_t cached_normal_ep, cached_eye_ep, cached_lights_ep;
     float cached_normal_mat[9];
     float cached_eye[3];
@@ -222,6 +274,9 @@ extern ComClass d3d_ps_class;
     }                                                                       \
     static void impl_##iface##_##name(Cpu *cpu)
 
+// Synchronous GPU work: the guest waits until the GL thread has run every
+// earlier command and then this one. Reserved for readbacks, copies and
+// device management; draws, clears and presents are queued instead.
 #define D3D_GPU_METHOD(iface, name, argc)                                   \
     static void gpu_##iface##_##name(Cpu *cpu);                             \
     static void run_##iface##_##name(void *arg) { gpu_##iface##_##name(arg); } \
@@ -277,9 +332,17 @@ uint32_t d3d_new_declaration(uint32_t device, uint32_t elements, uint32_t out);
 uint32_t d3d_new_shader(uint32_t device, bool pixel, uint32_t code, uint32_t out);
 
 bool d3d_realize_image(D3dImage *image);
+// GL thread, inside a synchronous task: uploads pending shadow data.
 bool d3d_upload_image(D3dImage *image);
+// GL thread: creates storage and applies the LOD; data arrives by command.
+bool d3d_prepare_image(D3dImage *image);
+void d3d_upload_level(D3dImage *image, unsigned face, unsigned level, const uint8_t *data);
+// GL thread: binds a buffer (creating its store); data arrives by command.
 bool d3d_bind_buffer(D3dBuffer *buffer);
-bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth);
+void d3d_upload_buffer(D3dBuffer *buffer, bool discard, uint32_t offset, uint32_t size,
+                       const void *data);
+// `from_shadow` is only allowed in synchronous tasks (see d3d_upload_image).
+bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth, bool from_shadow);
 bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth);
 void d3d_invalidate_gl_cache(D3dDevice *dev);
 void d3d_surface_changed(D3dSurface *surface);
@@ -287,16 +350,38 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                           D3dSurface *dst, const D3dRect *dst_rect, bool linear, bool readback);
 uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst);
 uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
-uint32_t d3d_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
+// GL thread: composites and swaps one recorded present.
+uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
+                           bool has_dst, D3dRect requested);
 void d3d_present_destroy(D3dDevice *dev);
 void d3d_set_fps_limit(int fps);
 void d3d_set_stretch_to_fill(bool stretch);
 GLuint d3d_link_program(const char *vertex, const char *fragment);
 uint32_t d3d_rect(uint32_t address, const D3dLevel *level, D3dRect *rect);
-uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
-                      int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,
-                      uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
-                      uint32_t up_format, bool indexed);
+void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call);
 void d3d_ffp_destroy(D3dDevice *dev);
+void d3d_ffp_invalidate_buffer(D3dDevice *dev, GLuint name);
+
+// Command stream (d3d9_stream.c). Guest thread, under d3d_lock:
+extern _Atomic uint32_t d3d_destroy_serial;
+void d3d_mark_state(D3dDevice *dev, const void *member, size_t size);
+void d3d_mark_state_all(D3dDevice *dev);
+void d3d_mark_selected(D3dDevice *dev, const D3dState *values, const uint8_t *selected);
+void d3d_flush_image(D3dImage *image);
+uint32_t d3d_record_draw(D3dDevice *dev, uint32_t type, uint32_t primitives, int32_t base,
+                         uint32_t start, uint32_t minimum, uint32_t vertices, uint32_t up_data,
+                         uint32_t up_stride, uint32_t up_indices, uint32_t up_format, bool indexed);
+uint32_t d3d_record_clear(D3dDevice *dev, uint32_t count, uint32_t rects, uint32_t flags,
+                          uint32_t color, float z, uint32_t stencil);
+uint32_t d3d_record_present(D3dDevice *dev, uint32_t chain, uint32_t src, uint32_t dst);
+void d3d_record_lod(D3dImage *image);
+void d3d_record_mipmaps(D3dImage *image);
+// Releases host objects once every earlier command has run. GL names are
+// deleted on the GL thread; guest memory must already be freed.
+void d3d_retire_image(D3dImage *image);
+void d3d_retire_buffer(D3dBuffer *buffer);
+void d3d_retire_memory(void *memory);
+// GL thread: devices whose caches must forget deleted GL names.
+void d3d_track_device(D3dDevice *dev, bool live);
 
 #endif

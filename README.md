@@ -4,11 +4,11 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11-blue?style=flat-square)](#android-v011)
+[![Android build](https://img.shields.io/badge/Android-v0.11.1-blue?style=flat-square)](#android-v0111)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11:** [Download an APK](#android-downloads) or read [what changed](#android-v011).
+**Android v0.11.1:** [Download an APK](#android-downloads) or read [what changed](#android-v0111).
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -34,14 +34,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11 APK | What happens on launch | Import Mod |
+| v0.11.1 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-recomp/BattleRealmsRecomp-v0.11-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-recomp/BattleRealmsRecomp-v0.11-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-byo-folder/BattleRealmsRecomp-v0.11-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11-byo-folder/BattleRealmsRecomp-v0.11-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-recomp/BattleRealmsRecomp-v0.11.1-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-recomp/BattleRealmsRecomp-v0.11.1-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.1-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.1-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -50,15 +50,19 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-## Android v0.11
+## Android v0.11.1
+
+### Frame rate
+
+The game thread no longer waits for the GL thread after every draw call. Draws, clears and presents are queued and drawn while the game prepares the next frame, at most one frame ahead. Texture, vertex and index data are copied into the queue when the game submits them, so the GL thread never reads memory the game may still change. Readbacks and surface copies still wait for all earlier work. Fixed-function shaders blend colors at medium precision (texture coordinates, clip planes and fog stay at high precision) and skip unused vertex outputs. A clear that covers the whole render target no longer uses a scissor, so tile-based GPUs can skip reloading the old image. Render resolution is unchanged. Updating to v0.11.1 switches a saved VSync limit to Unlimited once; numeric caps are kept, and VSync can be selected again. These changes have not yet been measured on a handset.
 
 ### Graphics and frame pacing
 
-Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable; upgrades keep your saved choice.
+Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable.
 
 All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Android exposes a Turnip, PanVK or RADV Vulkan driver, and ANGLE on other hardware Vulkan devices. If a provider cannot initialize, the launcher tries the next one, ending with Android GLES. The APKs use the Vulkan driver available on the device; they do not install a new kernel or Vulkan driver. You can also select a provider in **Display settings → Graphics driver**. **Display settings → Share performance diagnostics** reports the renderer, resolution, 95th- and 99th-percentile frame times, worst frame, draw count and camera zoom range.
 
-A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement predates the v0.11 animation optimization.
+A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement predates the v0.11 animation optimization and the v0.11.1 render queue.
 
 ### Mods and maps
 

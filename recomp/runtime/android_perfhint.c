@@ -104,11 +104,11 @@ void recomp_perfhint_set_target_ns(int64_t target_ns) {
     }
     pthread_mutex_unlock(&g_hint_lock);
 }
-// The guest thread and the GL thread hand each draw back and forth
-// synchronously, so together they are the frame's critical path. Without an
-// ADPF session (unsupported on many MediaTek devices) the scheduler was seen
+// The guest thread records each frame while the GL thread draws the previous
+// one, so together they are the frame's critical path. Without an ADPF
+// session (unsupported on many MediaTek devices) the scheduler was seen
 // running the guest thread on a little core 41% of the time while the GL
-// thread's spin-wait held a big core. Pinning both to the big cores fixes that.
+// thread held a big core. Pinning both to the big cores fixes that.
 static pthread_once_t g_fast_once = PTHREAD_ONCE_INIT;
 static cpu_set_t g_fast_set, g_all_set;
 static bool g_fast_valid;

@@ -21,7 +21,6 @@ typedef struct {
 
 typedef struct {
     uint32_t device, type;
-    GLsync fence;
     bool issued;
 } D3dQuery;
 
@@ -29,10 +28,6 @@ typedef struct {
     uint32_t device, size;
     uint32_t code[];
 } D3dShader;
-
-static void delete_texture(void *data) { glDeleteTextures(1, data); }
-static void delete_buffer(void *data) { glDeleteBuffers(1, data); }
-static void delete_fence(void *data) { glDeleteSync(data); }
 
 D3dLevel *d3d_subresource(D3dImage *image, unsigned face, unsigned level) {
     if (!image || face >= image->faces || level >= image->levels) return NULL;
@@ -75,19 +70,22 @@ static D3dImage *new_image(uint32_t type, uint32_t width, uint32_t height, uint3
 
 static void release_image(D3dImage *image) {
     if (--image->refs) return;
-    if (image->name) gles_run(delete_texture, &image->name);
     for (unsigned i = 0; i < image->faces * image->levels; ++i) {
         free(image->sub[i].shadow);
+        image->sub[i].shadow = NULL;
         if (image->sub[i].locked_ptr) guest_free(image->sub[i].locked_ptr);
+        image->sub[i].locked_ptr = 0;
     }
-    free(image);
+    // Recorded commands may still name the image: the GL thread deletes its
+    // texture and frees it after them.
+    d3d_retire_image(image);
 }
 
 static void destroy_surface(void *impl, uint32_t object) {
     (void)object;
     D3dSurface *surface = impl;
     release_image(surface->image);
-    free(surface);
+    d3d_retire_memory(surface);
 }
 
 static void destroy_texture(void *impl, uint32_t object) {
@@ -214,45 +212,56 @@ static uint8_t *tex_scratch_buf(size_t bytes) {
     return g_tex_scratch;
 }
 
-bool d3d_upload_image(D3dImage *image) {
+bool d3d_prepare_image(D3dImage *image) {
     if (!d3d_realize_image(image)) return false;
-    bool need_lod = (image->uploaded_lod != image->lod);
-    if (!image->any_dirty && !need_lod) {
-        glBindTexture(image->target, image->name);
-        return true;
-    }
     glBindTexture(image->target, image->name);
-    if (need_lod) {
-        glTexParameteri(image->target, GL_TEXTURE_BASE_LEVEL, image->lod);
-        image->uploaded_lod = image->lod;
+    if (image->uploaded_lod != image->r_lod) {
+        glTexParameteri(image->target, GL_TEXTURE_BASE_LEVEL, image->r_lod);
+        image->uploaded_lod = image->r_lod;
     }
+    return true;
+}
+
+// Uploads one level from data laid out like its shadow (D3D format, pitch).
+void d3d_upload_level(D3dImage *image, unsigned face, unsigned level, const uint8_t *data) {
+    if (!d3d_realize_image(image)) return;
+    glBindTexture(image->target, image->name);
+    const D3dLevel *sub = d3d_subresource(image, face, level);
+    size_t slice = (size_t)sub->width * sub->height * 4;
+    const uint8_t *pixels = data;
+    GLenum layout = image->bgra_storage ? GL_BGRA_EXT : GL_RGBA;
+    if (!image->bgra_storage && image->format->id != D3D_A8B8G8R8) {
+        uint8_t *rgba = tex_scratch_buf(slice * sub->depth);
+        if (!rgba) return;
+        for (unsigned z = 0; z < sub->depth; ++z)
+            d3d_decode(image->format, data + (size_t)sub->slice_pitch * z,
+                       sub->width, sub->height, rgba + slice * z);
+        pixels = rgba;
+    }
+    recomp_diag_note(DIAG_WORK_UPLOAD_BYTES, slice * sub->depth);
+    if (image->target == GL_TEXTURE_3D)
+        glTexSubImage3D(image->target, level, 0, 0, 0, sub->width, sub->height,
+                        sub->depth, layout, GL_UNSIGNED_BYTE, pixels);
+    else
+        glTexSubImage2D(image_face(image, face), level, 0, 0, sub->width, sub->height,
+                        layout, GL_UNSIGNED_BYTE, pixels);
+}
+
+// Synchronous tasks only: the guest thread is waiting, so its shadows are
+// stable. Recorded commands carry copies instead (d3d_flush_image).
+bool d3d_upload_image(D3dImage *image) {
+    if (!d3d_prepare_image(image)) return false;
     if (image->any_dirty) {
         for (unsigned face = 0; face < image->faces; ++face) {
             for (unsigned level = 0; level < image->levels; ++level) {
                 D3dLevel *sub = d3d_subresource(image, face, level);
                 if (!sub->dirty || !sub->shadow || image->format->depth) continue;
-                size_t slice = (size_t)sub->width * sub->height * 4;
-                const uint8_t *pixels = sub->shadow;
-                GLenum layout = image->bgra_storage ? GL_BGRA_EXT : GL_RGBA;
-                if (!image->bgra_storage && image->format->id != D3D_A8B8G8R8) {
-                    uint8_t *rgba = tex_scratch_buf(slice * sub->depth);
-                    if (!rgba) return false;
-                    for (unsigned z = 0; z < sub->depth; ++z)
-                        d3d_decode(image->format, sub->shadow + (size_t)sub->slice_pitch * z,
-                                   sub->width, sub->height, rgba + slice * z);
-                    pixels = rgba;
-                }
-                recomp_diag_note(DIAG_WORK_UPLOAD_BYTES, slice * sub->depth);
-                if (image->target == GL_TEXTURE_3D)
-                    glTexSubImage3D(image->target, level, 0, 0, 0, sub->width, sub->height,
-                                   sub->depth, layout, GL_UNSIGNED_BYTE, pixels);
-                else
-                    glTexSubImage2D(image_face(image, face), level, 0, 0, sub->width, sub->height,
-                                   layout, GL_UNSIGNED_BYTE, pixels);
+                d3d_upload_level(image, face, level, sub->shadow);
                 sub->dirty = false;
             }
         }
         image->any_dirty = false;
+        glBindTexture(image->target, image->name);
     }
     return true;
 }
@@ -266,13 +275,10 @@ void d3d_invalidate_gl_cache(D3dDevice *dev) {
     memset(dev->gl_tex, 0, sizeof(dev->gl_tex));
 }
 
+// GL thread. Pending CPU writes to the target were sent before the command.
 bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth) {
     if (color && !color->image->name) {
         if (!d3d_realize_image(color->image)) return false;
-        dev->gl_tex[0] = 0;
-    }
-    if (color && color->image->any_dirty) {
-        if (!d3d_upload_image(color->image)) return false;
         dev->gl_tex[0] = 0;
     }
     if (depth && !depth->image->name) {
@@ -294,7 +300,7 @@ bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth) {
         dev->gl_fbo_stencil == stencil) {
         return true;
     }
-    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, color, depth)) {
+    if (!d3d_attach(GL_FRAMEBUFFER, dev->framebuffer, color, depth, false)) {
         dev->gl_fbo_bound = false;
         return false;
     }
@@ -310,9 +316,10 @@ bool d3d_bind_draw_fbo(D3dDevice *dev, D3dSurface *color, D3dSurface *depth) {
     return true;
 }
 
-bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth) {
+bool d3d_attach(GLenum binding, GLuint fb, D3dSurface *color, D3dSurface *depth, bool from_shadow) {
     glBindFramebuffer(binding, fb);
-    if (color && !d3d_upload_image(color->image)) return false;
+    if (color && !(from_shadow ? d3d_upload_image(color->image) : d3d_prepare_image(color->image)))
+        return false;
     if (depth && !d3d_realize_image(depth->image)) return false;
     glFramebufferTexture2D(binding, GL_COLOR_ATTACHMENT0,
                            color ? image_face(color->image, color->face) : GL_TEXTURE_2D,
@@ -355,7 +362,7 @@ static bool read_shadow(D3dSurface *view) {
     if (!pixels) return false;
     GLuint fbo;
     glGenFramebuffers(1, &fbo);
-    bool ok = d3d_attach(GL_READ_FRAMEBUFFER, fbo, view, NULL);
+    bool ok = d3d_attach(GL_READ_FRAMEBUFFER, fbo, view, NULL, true);
     if (ok) {
         glReadPixels(0, 0, sub->width, sub->height, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
         ok = glGetError() == GL_NO_ERROR;
@@ -525,8 +532,8 @@ uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
     }
     GLuint fb[2];
     glGenFramebuffers(2, fb);
-    bool ok = d3d_attach(GL_READ_FRAMEBUFFER, fb[0], src, NULL) &&
-              d3d_attach(GL_DRAW_FRAMEBUFFER, fb[1], dst, NULL);
+    bool ok = d3d_attach(GL_READ_FRAMEBUFFER, fb[0], src, NULL, true) &&
+              d3d_attach(GL_DRAW_FRAMEBUFFER, fb[1], dst, NULL, true);
     if (ok) {
         glDisable(GL_SCISSOR_TEST);
         glBlitFramebuffer(src_rect->left, src_rect->top, src_rect->right, src_rect->bottom,
@@ -567,10 +574,7 @@ uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst) {
             to->gpu_written = false;
             dst->any_dirty = true;
         }
-    if (dst->usage & D3D_USAGE_AUTOGEN) {
-        if (!d3d_upload_image(dst)) return D3D_OUTOFVIDEOMEMORY;
-        glGenerateMipmap(dst->target);
-    }
+    // The caller regenerates AUTOGEN mipmaps through the command stream.
     return S_OK;
 }
 
@@ -578,7 +582,7 @@ uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color) 
     if (dst->image->format->block != 1 || dst->image->format->depth) return D3D_INVALIDCALL;
     GLuint fb;
     glGenFramebuffers(1, &fb);
-    bool ok = d3d_attach(GL_DRAW_FRAMEBUFFER, fb, dst, NULL);
+    bool ok = d3d_attach(GL_DRAW_FRAMEBUFFER, fb, dst, NULL, true);
     if (ok) {
         float rgba[4];
         d3d_argb(color, rgba);
@@ -690,8 +694,8 @@ D3D_METHOD(Texture, GetPriority) {
     D3dTexture *t = com_impl(ARG32(0), NULL);
     return_stdcall(cpu, t->priority, 1);
 }
-D3D_GPU_METHOD(Texture, PreLoad, 1) {
-    d3d_upload_image(d3d_texture(ARG32(0)));
+D3D_METHOD(Texture, PreLoad) {
+    d3d_flush_image(d3d_texture(ARG32(0)));
     return_stdcall_void(cpu, 1);
 }
 D3D_METHOD(Texture, GetType) { return_stdcall(cpu, d3d_texture(ARG32(0))->type, 1); }
@@ -699,6 +703,7 @@ D3D_METHOD(Texture, SetLOD) {
     D3dImage *image = d3d_texture(ARG32(0));
     uint32_t old = image->lod, lod = ARG32(1);
     if (image->pool == 1) image->lod = lod < image->levels ? lod : image->levels - 1;
+    if (image->lod != old) d3d_record_lod(image);
     return_stdcall(cpu, old, 2);
 }
 D3D_METHOD(Texture, GetLOD) { return_stdcall(cpu, d3d_texture(ARG32(0))->lod, 1); }
@@ -717,9 +722,9 @@ D3D_METHOD(Texture, SetAutoGenFilterType) {
 D3D_METHOD(Texture, GetAutoGenFilterType) {
     return_stdcall(cpu, d3d_texture(ARG32(0))->filter, 1);
 }
-D3D_GPU_METHOD(Texture, GenerateMipSubLevels, 1) {
+D3D_METHOD(Texture, GenerateMipSubLevels) {
     D3dImage *t = d3d_texture(ARG32(0));
-    if ((t->usage & D3D_USAGE_AUTOGEN) && d3d_upload_image(t)) glGenerateMipmap(t->target);
+    if (t->usage & D3D_USAGE_AUTOGEN) d3d_record_mipmaps(t);
     return_stdcall_void(cpu, 1);
 }
 D3D_METHOD(Texture, GetLevelDesc) {
@@ -771,9 +776,9 @@ D3D_METHOD(Cube, AddDirtyRect) {
 static void destroy_buffer(void *impl, uint32_t object) {
     (void)object;
     D3dBuffer *buffer = impl;
-    if (buffer->name) gles_run(delete_buffer, &buffer->name);
     guest_free(buffer->data);
-    free(buffer);
+    buffer->data = 0;
+    d3d_retire_buffer(buffer);
 }
 
 D3dBuffer *d3d_buffer(uint32_t object, bool index) {
@@ -806,28 +811,32 @@ uint32_t d3d_new_buffer(uint32_t device, bool index, uint32_t length, uint32_t u
     return S_OK;
 }
 
-bool d3d_bind_buffer(D3dBuffer *buffer) {
-    if (!buffer || buffer->locked) return false;
+// GL thread. Dirty ranges arrive as upload commands (d3d9_stream.c).
+void d3d_upload_buffer(D3dBuffer *buffer, bool discard, uint32_t offset, uint32_t size,
+                       const void *data) {
     GLenum target = buffer->type == 7 ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER;
     bool initial = !buffer->name;
     bool dynamic = (buffer->usage & D3D_USAGE_DYNAMIC) != 0;
     if (initial) glGenBuffers(1, &buffer->name);
     glBindBuffer(target, buffer->name);
-    if (initial || buffer->discard) {
+    if (initial || discard) {
         glBufferData(target, buffer->length, NULL, dynamic ? GL_STREAM_DRAW : GL_STATIC_DRAW);
         if (initial && glGetError() != GL_NO_ERROR) {
             glDeleteBuffers(1, &buffer->name);
             buffer->name = 0;
-            return false;
+            return;
         }
-        buffer->discard = false;
     }
-    if (buffer->dirty_end > buffer->dirty_begin) {
-        glBufferSubData(target, buffer->dirty_begin, buffer->dirty_end - buffer->dirty_begin,
-                        guest_ptr(buffer->data + buffer->dirty_begin));
-        buffer->dirty_begin = buffer->dirty_end = 0;
-        buffer->nooverwrite = false;
+    if (size) glBufferSubData(target, offset, size, data);
+}
+
+bool d3d_bind_buffer(D3dBuffer *buffer) {
+    if (!buffer) return false;
+    if (!buffer->name) {
+        d3d_upload_buffer(buffer, false, 0, 0, NULL);
+        return buffer->name != 0;
     }
+    glBindBuffer(buffer->type == 7 ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER, buffer->name);
     return true;
 }
 
@@ -936,9 +945,9 @@ const D3dPresent *d3d_swapchain_params(uint32_t object) {
     return chain ? &chain->params : NULL;
 }
 
-D3D_GPU_METHOD(Swap, Present, 6) {
+D3D_METHOD(Swap, Present) {
     D3dSwapChain *chain = com_impl(ARG32(0), &swap_class);
-    return_stdcall(cpu, d3d_present(d3d_device(chain->device), ARG32(0), ARG32(1), ARG32(2)), 6);
+    return_stdcall(cpu, d3d_record_present(d3d_device(chain->device), ARG32(0), ARG32(1), ARG32(2)), 6);
 }
 D3D_GPU_METHOD(Swap, GetFrontBufferData, 2) {
     D3dSurface *from = d3d_surface(d3d_backbuffer(ARG32(0), 0));
@@ -979,7 +988,7 @@ D3D_METHOD(Swap, GetLastPresentCount) {
     D3dSwapChain *chain = com_impl(ARG32(0), &swap_class);
     D3dDevice *dev = d3d_device(chain->device);
     uint32_t out = ARG32(1);
-    if (dev && out) recomp_write32(out, (uint32_t)dev->frame);
+    if (dev && out) recomp_write32(out, dev->presents);
     return_stdcall(cpu, dev && out ? S_OK : D3D_INVALIDCALL, 2);
 }
 D3D_UNSUPPORTED(Swap, GetPresentStats, 2)
@@ -992,9 +1001,7 @@ D3D_METHOD(Swap, GetDisplayModeEx) {
 
 static void destroy_query(void *impl, uint32_t object) {
     (void)object;
-    D3dQuery *q = impl;
-    if (q->fence) gles_run(delete_fence, q->fence);
-    free(q);
+    free(impl);
 }
 
 uint32_t d3d_new_query(uint32_t device, uint32_t type, uint32_t out) {
@@ -1017,38 +1024,33 @@ D3D_METHOD(Query, GetDevice) {
 }
 D3D_METHOD(Query, GetType) { return_stdcall(cpu, 8, 1); }
 D3D_METHOD(Query, GetDataSize) { return_stdcall(cpu, 4, 1); }
-D3D_GPU_METHOD(Query, Issue, 2) {
+// Event queries let a game wait for the GPU. Presents already bound how far
+// the guest runs ahead of the GL thread, so an issued event reports done at
+// once instead of stalling the command stream.
+D3D_METHOD(Query, Issue) {
     D3dQuery *q = com_impl(ARG32(0), &query_class);
     if (ARG32(1) != 1) {
         return_stdcall(cpu, D3D_INVALIDCALL, 2);
         return;
     }
-    if (q->fence) glDeleteSync(q->fence);
-    q->fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-    q->issued = q->fence != NULL;
-    return_stdcall(cpu, q->issued ? S_OK : D3D_NOTAVAILABLE, 2);
+    q->issued = true;
+    return_stdcall(cpu, S_OK, 2);
 }
-D3D_GPU_METHOD(Query, GetData, 4) {
+D3D_METHOD(Query, GetData) {
     D3dQuery *q = com_impl(ARG32(0), &query_class);
     uint32_t out = ARG32(1), size = ARG32(2);
+    (void)q;
     if ((out && size < 4) || (!out && size)) {
         return_stdcall(cpu, D3D_INVALIDCALL, 4);
         return;
     }
-    uint32_t hr = q->issued ? S_FALSE : S_OK;
-    if (q->fence) {
-        GLenum result = glClientWaitSync(q->fence, ARG32(3) & 1 ? GL_SYNC_FLUSH_COMMANDS_BIT : 0, 0);
-        if (result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED) {
-            glDeleteSync(q->fence);
-            q->fence = NULL;
-            hr = S_OK;
-        } else if (result == GL_WAIT_FAILED) hr = D3D_INVALIDCALL;
-    } else hr = S_OK;
-    if (out && hr == S_OK) recomp_write32(out, 1);
-    return_stdcall(cpu, hr, 4);
+    if (out) recomp_write32(out, 1);
+    return_stdcall(cpu, S_OK, 4);
 }
 
 static void destroy_plain(void *impl, uint32_t object) { (void)object; free(impl); }
+// Recorded draws may still read a declaration.
+static void destroy_declaration(void *impl, uint32_t object) { (void)object; d3d_retire_memory(impl); }
 
 uint32_t d3d_new_declaration(uint32_t device, uint32_t elements, uint32_t out) {
     if (!elements || !out) return D3D_INVALIDCALL;
@@ -1209,6 +1211,6 @@ static ComClass swap_class = CLASS_INIT("IDirect3DSwapChain9Ex", swap_slots, des
                                         &iid_swap, &iid_swap_ex);
 static ComClass query_class = CLASS_INIT("IDirect3DQuery9", query_slots, destroy_query, &iid_query);
 ComClass d3d_decl_class = CLASS_INIT("IDirect3DVertexDeclaration9", declaration_slots,
-                                     destroy_plain, &iid_decl);
+                                     destroy_declaration, &iid_decl);
 ComClass d3d_vs_class = CLASS_INIT("IDirect3DVertexShader9", shader_slots, destroy_plain, &iid_vs);
 ComClass d3d_ps_class = CLASS_INIT("IDirect3DPixelShader9", shader_slots, destroy_plain, &iid_ps);

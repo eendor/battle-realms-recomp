@@ -78,9 +78,8 @@ static void fvf_element(VertexLayout *l, unsigned *offset, unsigned type, unsign
     *offset += element_types[type].bytes;
 }
 
-static bool vertex_layout(const D3dState *s, VertexLayout *l) {
+static bool vertex_layout(const D3dState *s, const D3dDeclaration *decl, VertexLayout *l) {
     if (s->declaration) {
-        const D3dDeclaration *decl = com_impl(s->declaration, &d3d_decl_class);
         if (!decl) return false;
         l->count = decl->count - 1;
         memcpy(l->elements, decl->elements, l->count * sizeof(l->elements[0]));
@@ -127,8 +126,8 @@ static unsigned attr_location(const D3dElement *e) {
     }
 }
 
-static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *k,
-                     D3dImage *images[D3D_STAGES]) {
+static void make_key(const D3dState *s, D3dImage *const bound[D3D_STAGES],
+                     const VertexLayout *layout, ProgramKey *k, D3dImage *images[D3D_STAGES]) {
     memset(k, 0, sizeof(*k));
     k->rhw = layout->rhw;
     k->lighting = !layout->rhw && layout->normal && s->rs[137];
@@ -155,7 +154,7 @@ static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *
     for (unsigned i = 0; i < D3D_STAGES; ++i) {
         const uint32_t *t = s->tss[i], *sampler = s->sampler[i];
         if (t[1] <= 1) break;
-        D3dImage *image = s->textures[i] ? d3d_texture(s->textures[i]) : NULL;
+        D3dImage *image = s->textures[i] ? bound[i] : NULL;
         if (!image && (t[2] & 15) == 2) break;
         images[i] = image;
         StageKey *stage = &k->stage[k->stages++];
@@ -177,18 +176,34 @@ static void make_key(const D3dState *s, const VertexLayout *layout, ProgramKey *
     }
 }
 
+// v_specular feeds the specular add and D3DTA_SPECULAR arguments; v_fog only
+// vertex fog. Each unused varying costs tiler memory traffic per vertex.
+static bool uses_specular(const ProgramKey *k) {
+    if (k->specular) return true;
+    for (unsigned i = 0; i < k->stages; ++i)
+        for (unsigned a = 0; a < 3; ++a)
+            if ((k->stage[i].ca[a] & 15) == 4 || (k->stage[i].aa[a] & 15) == 4) return true;
+    return false;
+}
+
+static bool uses_vertex_fog(const ProgramKey *k) {
+    return k->fog_specular || (k->fog_mode && !k->fog_pixel);
+}
+
+// Colors travel at medium precision; coordinates stay high precision.
 static void varying_declarations(Source *s, const ProgramKey *k, const char *direction) {
     const char *flat = k->flat ? "flat " : "";
-    emit(s, "%s%s vec4 v_color;\n%s%s vec4 v_specular;\n%s float v_fog;\n",
-         flat, direction, flat, direction, direction);
-    if (k->clip) emit(s, "%s vec4 v_world;\n", direction);
-    for (unsigned i = 0; i < k->stages; ++i) emit(s, "%s vec4 v_uv%u;\n", direction, i);
+    emit(s, "%s%s mediump vec4 v_color;\n", flat, direction);
+    if (uses_specular(k)) emit(s, "%s%s mediump vec4 v_specular;\n", flat, direction);
+    if (uses_vertex_fog(k)) emit(s, "%s mediump float v_fog;\n", direction);
+    if (k->clip) emit(s, "%s highp vec4 v_world;\n", direction);
+    for (unsigned i = 0; i < k->stages; ++i) emit(s, "%s highp vec4 v_uv%u;\n", direction, i);
 }
 
 static const char *fog_fn =
-    "float fog(float z,int mode,vec3 p){"
+    "highp float fog(highp float z,int mode,highp vec3 p){"
     "if(mode==1)return clamp(exp(-p.z*z),0.0,1.0);"
-    "if(mode==2){float a=p.z*z;return clamp(exp(-a*a),0.0,1.0);}"
+    "if(mode==2){highp float a=p.z*z;return clamp(exp(-a*a),0.0,1.0);}"
     "if(mode==3)return clamp((p.y-z)/max(p.y-p.x,0.000001),0.0,1.0);return 1.0;}\n";
 
 static void vertex_source(Source *s, const ProgramKey *k) {
@@ -259,14 +274,16 @@ static void vertex_source(Source *s, const ProgramKey *k) {
                  "float h=max(dot(n,normalize(l+viewer)),0.0);"
                  "highlights+=a*pow(h,max(u_mat[4].x,0.000001))*ms.rgb*u_lights[o+1].rgb;}\n");
         }
-        emit(s, "}v_color=clamp(vec4(lit,md.a),0.0,1.0);"
-             "v_specular=vec4(clamp(highlights,0.0,1.0),spec.a);\n");
-    } else emit(s, "v_color=color; v_specular=spec;\n");
+        emit(s, "}v_color=clamp(vec4(lit,md.a),0.0,1.0);\n");
+        if (uses_specular(k)) emit(s, "v_specular=vec4(clamp(highlights,0.0,1.0),spec.a);\n");
+    } else {
+        emit(s, "v_color=color;\n");
+        if (uses_specular(k)) emit(s, "v_specular=spec;\n");
+    }
     if (k->fog_specular) emit(s, "v_fog=spec.a;\n");
     else if (k->fog_mode && !k->fog_pixel)
         emit(s, "v_fog=fog(%s,%u,u_fog);\n", k->fog_range ? "length(camera.xyz)" : "abs(camera.z)",
              k->fog_mode);
-    else emit(s, "v_fog=1.0;\n");
 
     for (unsigned i = 0; i < k->stages; ++i) {
         unsigned coord = k->stage[i].coord;
@@ -313,17 +330,21 @@ static void shader_arg(char out[80], unsigned arg, unsigned stage) {
 }
 
 static void fragment_source(Source *s, const ProgramKey *k) {
-    emit(s, "#version 300 es\nprecision highp float;\nprecision highp int;\n");
+    // 8-bit color math is exact enough at medium precision, which Mali and
+    // Adreno run at twice the rate. Coordinates, clip planes and fog stay high.
+    emit(s, "#version 300 es\nprecision mediump float;\nprecision mediump int;\n");
     varying_declarations(s, k, "in");
     emit(s, "layout(location=0) out vec4 frag;\n"
-         "uniform vec4 u_factor,u_const[8],u_fog_color,u_borders[8],u_clip[6];\n"
-         "uniform vec3 u_fog;\nuniform int u_alpha_ref;\nuniform float u_bias[8];\n");
+         "uniform vec4 u_factor,u_const[8],u_fog_color,u_borders[8];\n"
+         "uniform highp vec4 u_clip[6];\nuniform highp vec3 u_fog;\n"
+         "uniform int u_alpha_ref;\nuniform float u_bias[8];\n");
     for (unsigned i = 0; i < k->stages; ++i) {
         unsigned kind = k->stage[i].kind;
-        if (kind) emit(s, "uniform highp %s u_tex%u;\n",
+        if (kind) emit(s, "uniform mediump %s u_tex%u;\n",
                        kind == 5 ? "samplerCube" : kind == 4 ? "sampler3D" : "sampler2D", i);
     }
-    emit(s, "%s%svoid main(){\nvec4 current=v_color,temp=vec4(0.0);\n", fog_fn, combine_fn);
+    emit(s, "%s%svoid main(){\nvec4 current=v_color,temp=vec4(0.0);\n",
+         k->fog_pixel ? fog_fn : "", combine_fn);
     for (unsigned c = 0; c < 6; ++c)
         if (k->clip & (1 << c)) emit(s, "if(dot(v_world,u_clip[%u])<0.0)discard;\n", c);
     for (unsigned i = 0; i < k->stages; ++i) {
@@ -335,7 +356,7 @@ static void fragment_source(Source *s, const ProgramKey *k) {
         }
         emit(s, "{\n");
         if (t->kind) {
-            emit(s, "vec4 uv=v_uv%u;\n", i);
+            emit(s, "highp vec4 uv=v_uv%u;\n", i);
             unsigned dims = t->transform & 0xff;
             if ((t->transform & 0x100) && dims >= 2 && dims <= 4)
                 emit(s, "uv/=(abs(uv[%u])>0.000001?uv[%u]:0.000001);\n", dims - 1, dims - 1);
@@ -510,82 +531,83 @@ static void compute_eye_pos(const float v[16], float eye[3]) {
 }
 
 static void program_state(D3dDevice *dev, Program *p) {
-    const D3dState *s = &dev->state;
+    const D3dState *s = &dev->rstate;
+    const D3dEpochs *ep = &dev->rep;
     if (dev->gl_program != p->handle) {
         glUseProgram(p->handle);
         dev->gl_program = p->handle;
     }
     // D3D stores row-major row-vector matrices. Uploading those bytes as
     // column-major gives their transposes, so GLSL uses P*(V*(W*p)).
-    if (p->ep_world != dev->ep_world) {
+    if (p->ep_world != ep->world) {
         if (p->world >= 0) glUniformMatrix4fv(p->world, 1, GL_FALSE, s->transforms[256]);
         if (p->normal_mat >= 0) {
-            if (dev->cached_normal_ep != dev->ep_world) {
+            if (dev->cached_normal_ep != ep->world) {
                 compute_normal_mat3(s->transforms[256], dev->cached_normal_mat);
-                dev->cached_normal_ep = dev->ep_world;
+                dev->cached_normal_ep = ep->world;
             }
             glUniformMatrix3fv(p->normal_mat, 1, GL_FALSE, dev->cached_normal_mat);
         }
-        p->ep_world = dev->ep_world;
+        p->ep_world = ep->world;
     }
-    if (p->ep_view != dev->ep_view) {
+    if (p->ep_view != ep->view) {
         if (p->view >= 0) glUniformMatrix4fv(p->view, 1, GL_FALSE, s->transforms[2]);
         if (p->eye >= 0) {
-            if (dev->cached_eye_ep != dev->ep_view) {
+            if (dev->cached_eye_ep != ep->view) {
                 compute_eye_pos(s->transforms[2], dev->cached_eye);
-                dev->cached_eye_ep = dev->ep_view;
+                dev->cached_eye_ep = ep->view;
             }
             glUniform3fv(p->eye, 1, dev->cached_eye);
         }
-        p->ep_view = dev->ep_view;
+        p->ep_view = ep->view;
     }
-    if (p->ep_proj != dev->ep_proj) {
+    if (p->ep_proj != ep->proj) {
         if (p->projection >= 0) glUniformMatrix4fv(p->projection, 1, GL_FALSE, s->transforms[3]);
-        p->ep_proj = dev->ep_proj;
+        p->ep_proj = ep->proj;
     }
-    if (p->ep_texmat != dev->ep_texmat) {
+    if (p->ep_texmat != ep->texmat) {
         if (p->tex_matrices >= 0)
             glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
-        p->ep_texmat = dev->ep_texmat;
+        p->ep_texmat = ep->texmat;
     }
-    if (p->ep_viewport != dev->ep_viewport) {
+    if (p->ep_viewport != ep->viewport) {
         const D3dViewport *v = &s->viewport;
         if (p->viewport >= 0) glUniform4f(p->viewport, v->x, v->y, v->width, v->height);
         if (p->depth >= 0) glUniform2f(p->depth, v->min_z, v->max_z);
-        p->ep_viewport = dev->ep_viewport;
+        p->ep_viewport = ep->viewport;
     }
-    if (p->ep_rs_misc != dev->ep_rs_misc) {
+    if (p->ep_rs_misc != ep->rs_misc) {
         float color[4];
         if (p->point_size >= 0) glUniform1f(p->point_size, fmaxf(float_state(s->rs[154]), 1));
         if (p->alpha_ref >= 0) glUniform1i(p->alpha_ref, s->rs[24] & 255);
         if (p->factor >= 0)    { d3d_argb(s->rs[60], color); glUniform4fv(p->factor, 1, color); }
         if (p->ambient >= 0)   { d3d_argb(s->rs[139], color); glUniform4fv(p->ambient, 1, color); }
-        p->ep_rs_misc = dev->ep_rs_misc;
+        p->ep_rs_misc = ep->rs_misc;
     }
-    if (p->ep_fog != dev->ep_fog) {
+    if (p->ep_fog != ep->fog) {
         if (p->fog >= 0) glUniform3f(p->fog, float_state(s->rs[36]), float_state(s->rs[37]), float_state(s->rs[38]));
         if (p->fog_color >= 0) {
             float color[4];
             d3d_argb(s->rs[34], color);
             glUniform4fv(p->fog_color, 1, color);
         }
-        p->ep_fog = dev->ep_fog;
+        p->ep_fog = ep->fog;
     }
-    if (p->ep_clip != dev->ep_clip) {
+    if (p->ep_clip != ep->clip) {
         if (p->clip_planes >= 0) glUniform4fv(p->clip_planes, 6, s->clip[0]);
-        p->ep_clip = dev->ep_clip;
+        p->ep_clip = ep->clip;
     }
-    if (p->ep_material != dev->ep_material) {
+    if (p->ep_material != ep->material) {
         if (p->material >= 0) {
             float material[5][4] = {{0}};
             memcpy(material, &s->material, sizeof(s->material));
             glUniform4fv(p->material, 5, material[0]);
         }
-        p->ep_material = dev->ep_material;
+        p->ep_material = ep->material;
     }
-    if (p->ep_lights != dev->ep_lights) {
+    if (p->ep_lights != ep->lights) {
         if (p->lights >= 0 || p->light_count >= 0) {
-            if (dev->cached_lights_ep != dev->ep_lights) {
+            if (dev->cached_lights_ep != ep->lights) {
                 int active = 0;
                 for (unsigned i = 0; i < D3D_LIGHTS; ++i) {
                     if (!s->light_enabled[i]) continue;
@@ -608,23 +630,23 @@ static void program_state(D3dDevice *dev, Program *p) {
                     ++active;
                 }
                 dev->cached_light_count = active;
-                dev->cached_lights_ep = dev->ep_lights;
+                dev->cached_lights_ep = ep->lights;
             }
             if (p->light_count >= 0) glUniform1i(p->light_count, dev->cached_light_count);
             if (p->lights >= 0 && dev->cached_light_count > 0)
                 glUniform4fv(p->lights, dev->cached_light_count * 7, dev->cached_lights[0][0]);
         }
-        p->ep_lights = dev->ep_lights;
+        p->ep_lights = ep->lights;
     }
-    if (p->ep_tss_const != dev->ep_tss_const) {
+    if (p->ep_tss_const != ep->tss_const) {
         if (p->constants >= 0) {
             float constants[D3D_STAGES][4];
             for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->tss[i][32], constants[i]);
             glUniform4fv(p->constants, D3D_STAGES, constants[0]);
         }
-        p->ep_tss_const = dev->ep_tss_const;
+        p->ep_tss_const = ep->tss_const;
     }
-    if (p->ep_sampler_misc != dev->ep_sampler_misc) {
+    if (p->ep_sampler_misc != ep->sampler_misc) {
         if (p->borders >= 0) {
             float borders[D3D_STAGES][4];
             for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->sampler[i][4], borders[i]);
@@ -635,7 +657,7 @@ static void program_state(D3dDevice *dev, Program *p) {
             for (unsigned i = 0; i < D3D_STAGES; ++i) bias[i] = float_state(s->sampler[i][8]);
             glUniform1fv(p->bias, D3D_STAGES, bias);
         }
-        p->ep_sampler_misc = dev->ep_sampler_misc;
+        p->ep_sampler_misc = ep->sampler_misc;
     }
 }
 
@@ -645,17 +667,18 @@ static GLenum address_mode(unsigned d3d) {
 
 static bool bind_textures(D3dDevice *dev, const ProgramKey *key, D3dSurface *target,
                           D3dImage *const images[D3D_STAGES]) {
-    const D3dState *s = &dev->state;
+    const D3dState *s = &dev->rstate;
     unsigned last_active = 0;
     for (unsigned i = 0; i < key->stages; ++i) {
         D3dImage *image = images[i];
         if (!image) continue;
         if (image == target->image) return false;
-        bool need_upload = !image->name || image->any_dirty || image->uploaded_lod != image->lod;
+        // Texel data arrives in upload commands ahead of the draw.
+        bool need_upload = !image->name || image->uploaded_lod != image->r_lod;
         if (need_upload || dev->gl_tex[i] != image->name) {
             if (last_active != i) { glActiveTexture(GL_TEXTURE0 + i); last_active = i; }
             if (need_upload) {
-                if (!d3d_upload_image(image)) return false;
+                if (!d3d_prepare_image(image)) return false;
             } else {
                 glBindTexture(image->target, image->name);
             }
@@ -727,7 +750,7 @@ static void capability(GLenum cap, bool enabled) {
 }
 
 static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
-    const D3dState *s = &dev->state;
+    const D3dState *s = &dev->rstate;
     const uint32_t *r = s->rs;
     const D3dViewport *v = &s->viewport;
     uint32_t snap[24] = {
@@ -907,8 +930,13 @@ fallback:
     return glGetError() == GL_NO_ERROR ? 0 : SIZE_MAX;
 }
 
+void d3d_ffp_invalidate_buffer(D3dDevice *dev, GLuint name) {
+    for (unsigned i = 0; i < ARRAY_COUNT(dev->vb_attr); ++i)
+        if (dev->vb_attr[i].buffer == name) dev->vb_attr[i].stride = 0;
+}
+
 static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
-                          uint32_t first, uint32_t end, uint32_t up_data, uint32_t up_stride,
+                          uint32_t first, uint32_t end, const uint8_t *up_data, uint32_t up_stride,
                           uint32_t *stream_vertex) {
     if (!dev->gl_vao_inited) {
         for (unsigned i = 0; i < ATTR_COUNT; ++i) {
@@ -927,7 +955,7 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
         if (!up_stride || up_stride > 2048 || vertex_bytes > 64 * 1024 * 1024) return false;
         // Pass the append offset to DrawArrays/DrawElementsBaseVertex rather
         // than redefining every VAO attribute for each tiny streamed draw.
-        up_base = stream_up_buffer(GL_ARRAY_BUFFER, &dev->up_vb, guest_ptr(up_data),
+        up_base = stream_up_buffer(GL_ARRAY_BUFFER, &dev->up_vb, up_data,
                                    vertex_bytes, stream_vertex ? up_stride : 16);
         if (up_base == SIZE_MAX) return false;
         if (dev->up_attr_buffer != dev->up_vb.bound_name) {
@@ -947,14 +975,14 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
         unsigned attr = attr_location(e);
         if (attr == ATTR_COUNT) continue;
         if (up_data && e->stream) return false;
-        const D3dStream *stream = &dev->state.streams[e->stream];
+        const D3dStream *stream = &dev->rstate.streams[e->stream];
         unsigned stride = up_data ? up_stride : stream->stride;
         size_t offset = up_data ? up_base : stream->offset;
         unsigned size = element_types[e->type].bytes;
         if (!stride || (uint32_t)e->offset + size > stride) return false;
         if (!up_data) {
             if (!buffer || stream->object != bound) {
-                buffer = d3d_buffer(stream->object, false);
+                buffer = stream->object ? dev->rbind.streams[e->stream] : NULL;
                 if (!buffer || !d3d_bind_buffer(buffer)) return false;
                 bound = stream->object;
             }
@@ -962,14 +990,30 @@ static bool bind_vertices(D3dDevice *dev, const VertexLayout *layout,
                 buffer->length) return false;
         }
         size_t ptr = offset + (size_t)first * stride + e->offset;
-        bool fixed_up = up_data && ptr == e->offset;
-        if (!fixed_up || dev->up_attr[attr].stride != stride ||
-            dev->up_attr[attr].offset != e->offset || dev->up_attr[attr].type != e->type) {
-            glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
-                                  element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
-            dev->up_attr[attr].stride = fixed_up ? (uint16_t)stride : 0;
-            dev->up_attr[attr].offset = e->offset;
-            dev->up_attr[attr].type = e->type;
+        if (!up_data) {
+            // A vertex-buffer attribute keeps its binding across draws that
+            // reuse the same buffer, stride and offset.
+            if (dev->vb_attr[attr].stride != stride || dev->vb_attr[attr].buffer != buffer->name ||
+                dev->vb_attr[attr].pointer != ptr || dev->vb_attr[attr].type != e->type) {
+                glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
+                                      element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
+                dev->vb_attr[attr].buffer = buffer->name;
+                dev->vb_attr[attr].stride = stride;
+                dev->vb_attr[attr].pointer = ptr;
+                dev->vb_attr[attr].type = e->type;
+            }
+            dev->up_attr[attr].stride = 0;
+        } else {
+            bool fixed_up = ptr == e->offset;
+            if (!fixed_up || dev->up_attr[attr].stride != stride ||
+                dev->up_attr[attr].offset != e->offset || dev->up_attr[attr].type != e->type) {
+                glVertexAttribPointer(attr, element_types[e->type].count, element_types[e->type].type,
+                                      element_types[e->type].norm, stride, (void *)(uintptr_t)ptr);
+                dev->up_attr[attr].stride = fixed_up ? (uint16_t)stride : 0;
+                dev->up_attr[attr].offset = e->offset;
+                dev->up_attr[attr].type = e->type;
+            }
+            dev->vb_attr[attr].stride = 0;
         }
         uint32_t bit = 1u << attr;
         if (!(dev->gl_attr_mask & bit)) glEnableVertexAttribArray(attr);
@@ -1004,16 +1048,18 @@ static uint32_t index_at(const void *data, unsigned i, unsigned size) {
 
 static bool draw_indexed(D3dDevice *dev, const VertexLayout *layout, GLenum mode,
                          unsigned count, int32_t base, unsigned start, unsigned minimum,
-                         unsigned vertices, uint32_t up_data, uint32_t up_stride,
-                         uint32_t up_indices, uint32_t up_format) {
-    D3dBuffer *ib = up_data ? NULL : d3d_buffer(dev->state.indices, true);
-    if (up_data ? !up_indices : !ib || ib->locked) return false;
+                         unsigned vertices, const uint8_t *up_data, uint32_t up_stride,
+                         const uint8_t *cpu_indices, uint32_t up_format) {
+    D3dBuffer *ib = up_data ? NULL : (dev->rstate.indices ? dev->rbind.indices : NULL);
+    if (up_data ? !cpu_indices : !ib) return false;
     uint32_t format = up_data ? up_format : ib->format;
     if (format != 101 && format != 102) return false;
     unsigned size = format == 101 ? 2 : 4;
     uint64_t byte_start = (uint64_t)start * size, byte_count = (uint64_t)count * size;
     if (ib && byte_start + byte_count > ib->length) return false;
-    const void *data = guest_ptr(up_data ? up_indices : ib->data + (uint32_t)byte_start);
+    // UP indices, or the recorded copy of the guest's range for a negative base.
+    const void *data = cpu_indices;
+    if (base < 0 && !data) return false;
     if (!vertices || (int64_t)base + minimum < 0 ||
         (int64_t)base + minimum + vertices > UINT32_MAX) return false;
     bool native_base = ib && base && gles_ext.draw_elements_base_vertex;
@@ -1065,7 +1111,7 @@ static bool audit_shape(const D3dDevice *dev, const VertexLayout *layout, uint32
     if (!recomp_audit_draws) return false;
     static uint64_t seen[96];
     static unsigned used;
-    const D3dState *s = &dev->state;
+    const D3dState *s = &dev->rstate;
     bool offscreen = s->viewport.width != dev->params.width;
     bool world = !offscreen && s->viewport.height != dev->params.height;
     uint64_t shape = s->fvf | ((uint64_t)*result << 32) | ((uint64_t)type << 40) |
@@ -1082,10 +1128,10 @@ static bool audit_shape(const D3dDevice *dev, const VertexLayout *layout, uint32
 
 static void audit_state(const D3dDevice *dev, const VertexLayout *layout, uint32_t type,
                         bool indexed, uint32_t up_stride, unsigned count, int samples) {
-    const D3dState *s = &dev->state;
+    const D3dState *s = &dev->rstate;
     const D3dViewport *v = &s->viewport;
     const float *p = s->transforms[3], *view = s->transforms[2], *world = s->transforms[256];
-    D3dImage *tex = d3d_texture(s->textures[0]);
+    D3dImage *tex = s->textures[0] ? dev->rbind.textures[0] : NULL;
     recomp_android_log(ANDROID_LOG_INFO, "recomp",
         "Draw OK frame=%llu fvf=%#x decl=%#x RHW=%d UP=%u indexed=%d count=%u type=%u "
         "vp=%u,%u/%ux%u samples=%d depth=%u/%u/%u cull=%u scissor=%u light=%u "
@@ -1107,9 +1153,11 @@ static void row_multiply(float v[4], const float m[16]) {
     memcpy(v, out, sizeof(out));
 }
 
-static void audit_vertices(const D3dState *s, const VertexLayout *l, int32_t base, uint32_t start,
-                           uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
-                           uint32_t up_format, bool indexed, unsigned count) {
+// Draw audits run with BR_GLES_SYNC semantics (see gles_platform.c), so the
+// guest buffers still hold the data this draw was recorded with.
+static void audit_vertices(const D3dDevice *dev, const VertexLayout *l, const D3dDrawCall *call,
+                           unsigned count) {
+    const D3dState *s = &dev->rstate;
     if (l->rhw) return;
     const D3dElement *p = NULL, *color = NULL;
     for (unsigned i = 0; i < l->count; ++i) {
@@ -1119,18 +1167,20 @@ static void audit_vertices(const D3dState *s, const VertexLayout *l, int32_t bas
     }
     if (!p || p->type != 2) return;
     const D3dStream *stream = &s->streams[p->stream];
-    D3dBuffer *vb = up_data ? NULL : d3d_buffer(stream->object, false);
-    D3dBuffer *ib = indexed && !up_data ? d3d_buffer(s->indices, true) : NULL;
-    const uint8_t *vertices = guest_ptr(up_data ? up_data : vb->data + stream->offset);
-    unsigned stride = up_data ? up_stride : stream->stride;
-    const void *indices = guest_ptr(ib ? ib->data : up_indices);
-    unsigned size = (ib ? ib->format : up_format) == 101 ? 2 : 4;
+    D3dBuffer *vb = call->up ? NULL : dev->rbind.streams[p->stream];
+    D3dBuffer *ib = call->indexed && !call->up ? dev->rbind.indices : NULL;
+    if ((!call->up && !vb) || (call->indexed && !call->up && !ib)) return;
+    const uint8_t *vertices = call->up ? call->up_vertices : guest_ptr(vb->data + stream->offset);
+    unsigned stride = call->up ? call->up_stride : stream->stride;
+    const void *indices = ib ? guest_ptr(ib->data) : call->cpu_indices;
+    unsigned size = (ib ? ib->format : call->up_format) == 101 ? 2 : 4;
+    unsigned start = ib || !call->indexed ? call->start : 0;
     float clip[3][4] = {{0}};
     float xy[3][2] = {{0}};
     uint32_t indices_seen[3] = {0};
     uint32_t diffuse[3] = {0};
     for (unsigned i = 0; i < 3 && i < count; ++i) {
-        int64_t vi = (int64_t)base + (indexed ? index_at(indices, start + i, size) : start + i);
+        int64_t vi = (int64_t)call->base + (call->indexed ? index_at(indices, start + i, size) : start + i);
         if (vi < 0 || (vb && (uint64_t)vi * stride + p->offset + 12 + stream->offset > vb->length))
             return;
         const uint8_t *data = vertices + (size_t)vi * stride;
@@ -1160,54 +1210,46 @@ static void audit_reject(const D3dDevice *dev, const VertexLayout *layout, uint3
     if (!audit_shape(dev, layout, type, indexed, up_stride, result)) return;
     recomp_android_log(ANDROID_LOG_INFO, "recomp",
         "Draw %s frame=%llu fvf=%#x RHW=%d UP=%u indexed=%d count=%u type=%u",
-        result, (unsigned long long)dev->frame, dev->state.fvf, layout->rhw,
+        result, (unsigned long long)dev->frame, dev->rstate.fvf, layout->rhw,
         up_stride, indexed, count, type);
 }
 
-uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
-                      int32_t base, uint32_t start, uint32_t minimum, uint32_t vertices,
-                      uint32_t up_data, uint32_t up_stride, uint32_t up_indices,
-                      uint32_t up_format, bool indexed) {
+// GL thread. The guest validated the call and sent the state, bindings and
+// resource contents it needs; a draw that still cannot be expressed in GL is
+// dropped (and described once when draw audits are enabled).
+void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
     static const GLenum modes[] = {0, GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES,
                                    GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN};
-    if (type == 0 || type >= ARRAY_COUNT(modes) || primitives > 0xfffff) return D3D_INVALIDCALL;
-    if (!primitives) return S_OK;
-    if (dev->state.vs || dev->state.ps) {
-        static unsigned warnings;
-        if (warnings < 4) {
-            ++warnings;
-            recomp_android_log(ANDROID_LOG_ERROR, "recomp",
-                               "Guest tried to draw with D3D shader bytecode (VS=%08x PS=%08x)",
-                               dev->state.vs, dev->state.ps);
-        }
-        return D3D_NOTAVAILABLE;
-    }
-    D3dSurface *target = d3d_surface(dev->target), *depth = d3d_surface(dev->depth);
+    uint32_t type = call->type;
+    bool indexed = call->indexed;
+    uint32_t up_stride = call->up ? call->up_stride : 0;
+    if (type == 0 || type >= ARRAY_COUNT(modes) || !call->primitives) return;
+    const D3dState *s = &dev->rstate;
+    if (s->vs || s->ps) return;
+    D3dSurface *target = dev->rbind.target, *depth = dev->rbind.depth;
     VertexLayout layout = {0};
-    unsigned count = draw_count(type, primitives);
+    unsigned count = draw_count(type, call->primitives);
 #define AUDIT(result) audit_reject(dev, &layout, type, indexed, up_stride, count, result)
-    if (!dev->scene || !target || !vertex_layout(&dev->state, &layout)) {
+    if (!target || !vertex_layout(s, dev->rbind.decl, &layout)) {
         AUDIT("Layout");
-        return D3D_INVALIDCALL;
+        return;
     }
     if (!d3d_bind_draw_fbo(dev, target, depth)) {
         AUDIT("Framebuffer");
-        return D3D_INVALIDCALL;
+        return;
     }
     ProgramKey key;
-    // The D3D lock keeps each binding alive for this draw. Resolve each
-    // enabled texture once, including on draws that follow a state block.
     D3dImage *images[D3D_STAGES];
-    make_key(&dev->state, &layout, &key, images);
+    make_key(s, dev->rbind.textures, &layout, &key, images);
     Program *program = find_program(dev, &key);
     if (!program || !program->handle) {
         AUDIT("Program");
-        return D3D_NOTAVAILABLE;
+        return;
     }
     program_state(dev, program);
     if (!bind_textures(dev, &key, target, images)) {
         AUDIT("Textures");
-        return D3D_INVALIDCALL;
+        return;
     }
     unsigned id = target->image->format->id;
     raster_state(dev, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
@@ -1221,15 +1263,16 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
         glGenQueries(1, &query);
         glBeginQuery(GL_ANY_SAMPLES_PASSED, query);
     }
+    const uint8_t *up_data = call->up ? call->up_vertices : NULL;
     bool drew = false;
     if (indexed) {
-        drew = draw_indexed(dev, &layout, modes[type], count, base, start, minimum, vertices,
-                            up_data, up_stride, up_indices, up_format);
+        drew = draw_indexed(dev, &layout, modes[type], count, call->base, call->start, call->minimum,
+                            call->vertices, up_data, up_stride, call->cpu_indices, call->up_format);
     } else {
         uint32_t stream_vertex = 0;
-        drew = (uint64_t)start + count <= UINT32_MAX &&
-               bind_vertices(dev, &layout, 0, start + count, up_data, up_stride, &stream_vertex);
-        if (drew) glDrawArrays(modes[type], start + stream_vertex, count);
+        drew = (uint64_t)call->start + count <= UINT32_MAX &&
+               bind_vertices(dev, &layout, 0, call->start + count, up_data, up_stride, &stream_vertex);
+        if (drew) glDrawArrays(modes[type], call->start + stream_vertex, count);
     }
     if (query) {
         glEndQuery(GL_ANY_SAMPLES_PASSED);
@@ -1243,24 +1286,21 @@ uint32_t d3d_ffp_draw(D3dDevice *dev, uint32_t type, uint32_t primitives,
             if (errors < 8) {
                 ++errors;
                 recomp_android_log(ANDROID_LOG_ERROR, "recomp", "GLES draw error %#x (FVF %#x)",
-                                   error, dev->state.fvf);
+                                   error, s->fvf);
             }
-            return D3D_INVALIDCALL;
+            return;
         }
     }
     if (!drew) {
         AUDIT(indexed ? "Indices/vertices" : "Vertices");
-        return D3D_INVALIDCALL;
+        return;
     }
     if (audit) {
         audit_state(dev, &layout, type, indexed, up_stride, count, (int)samples);
-        audit_vertices(&dev->state, &layout, base, start, up_data, up_stride, up_indices,
-                       up_format, indexed, count);
+        audit_vertices(dev, &layout, call, count);
     }
 #undef AUDIT
-    d3d_surface_changed(target);
     ++dev->frame_draws;
-    return S_OK;
 }
 
 void d3d_ffp_destroy(D3dDevice *dev) {

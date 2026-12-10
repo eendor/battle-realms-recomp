@@ -2,6 +2,9 @@
 #include "gles_handoff.h"
 #include "gles_queue.h"
 #include "gles_provider.h"
+#ifdef RECOMP_PACKAGED_GPU
+#include "gles_blob_cache.h"
+#endif
 #include "gles_extensions.h"
 #include "android_perfhint.h"
 #include "recomp_profile.h"
@@ -245,6 +248,10 @@ void gles_display_size(uint32_t *width, uint32_t *height) {
     }
 }
 
+#ifdef RECOMP_PACKAGED_GPU
+static void *angle_proc(const char *name) { return (void *)eglGetProcAddress(name); }
+#endif
+
 static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     EGLContext new_context = EGL_NO_CONTEXT;
     EGLSurface new_surface = EGL_NO_SURFACE, new_window = EGL_NO_SURFACE;
@@ -263,6 +270,10 @@ static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     EGLint count;
     if (new_display == EGL_NO_DISPLAY || !eglInitialize(new_display, NULL, NULL) ||
         !eglBindAPI(EGL_OPENGL_ES_API)) goto fail;
+#ifdef RECOMP_PACKAGED_GPU
+    // Android already caches shaders for its own EGL; ANGLE needs ours.
+    if (provider == GPU_ANGLE) gles_blob_cache_attach(new_display, angle_proc);
+#endif
     // EGL silently clamps a requested interval to the config's limits. Prefer
     // a window that accepts immediate swaps; keep vsync-only devices working.
     if (!eglChooseConfig(new_display, config_attrs, &new_config, 1, &count) || !count) {

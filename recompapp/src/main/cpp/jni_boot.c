@@ -85,7 +85,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeHardwareKey(
 }
 
 // Mouse primary-button state. Only touched from the Android UI thread.
-static bool mouse_left_down, mouse_right_down;
+static bool mouse_left_down, mouse_right_down, mouse_middle_down;
 
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, jclass clazz) {
@@ -93,23 +93,21 @@ Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, 
     recomp_hardware_reset();
     mouse_right_down = false;
     recomp_touch_mouse_hover(-1, -1);
-    if (mouse_left_down) {
+    if (mouse_left_down || mouse_middle_down) {
         recomp_touch_cancel();
-        mouse_left_down = false;
+        mouse_left_down = mouse_middle_down = false;
     }
 }
 
-// Mouse input. The primary button drives the same pointer path as a finger:
-// press is a touch down, motion while held is a touch move, release is a touch
-// up. That reuses the touch gesture rules (tap, drag, box select, orders).
-// The secondary button issues the contextual order on press, and the wheel
-// zooms. Hover positions the guest cursor without issuing a click.
+// Mouse input, with desktop rules. Left click selects, left drag draws a
+// selection box, right click issues the contextual order, the wheel zooms.
+// Hover moves the guest cursor and the building placement preview.
 // Android MotionEvent action values, as game_touch.c expects them.
 enum { MOUSE_ACTION_DOWN = 0, MOUSE_ACTION_UP = 1, MOUSE_ACTION_MOVE = 2, MOUSE_ACTION_CANCEL = 3 };
-enum { MOUSE_BUTTON_PRIMARY = 1, MOUSE_BUTTON_SECONDARY = 2 };
+enum { MOUSE_BUTTON_PRIMARY = 1, MOUSE_BUTTON_SECONDARY = 2, MOUSE_BUTTON_TERTIARY = 4 };
 
 static void mouse_pointer(int action, float x, float y, int64_t time_ms) {
-    recomp_touch_event(action, 1, x, y, 0, 0, time_ms);
+    recomp_touch_mouse_button(action, x, y, time_ms);
 }
 
 JNIEXPORT void JNICALL
@@ -126,6 +124,14 @@ Java_org_battlerealms_recomp_BootActivity_nativeMouse(
     }
     mouse_right_down = right;
     if (wheel != 0) recomp_touch_mouse_wheel(wheel);
+    // Middle drag pans the camera only. Ignored while the left button owns
+    // the pointer.
+    bool middle = (buttons & MOUSE_BUTTON_TERTIARY) != 0 && !mouse_left_down;
+    if (middle && !mouse_middle_down) recomp_touch_mouse_pan(MOUSE_ACTION_DOWN, x, y, time_ms);
+    else if (middle) recomp_touch_mouse_pan(MOUSE_ACTION_MOVE, x, y, time_ms);
+    else if (mouse_middle_down) recomp_touch_mouse_pan(MOUSE_ACTION_UP, x, y, time_ms);
+    mouse_middle_down = middle;
+    if (middle) return;
     bool left = (buttons & MOUSE_BUTTON_PRIMARY) != 0;
     if (left && !mouse_left_down) {
         mouse_pointer(MOUSE_ACTION_DOWN, x, y, time_ms);
@@ -143,9 +149,9 @@ Java_org_battlerealms_recomp_BootActivity_nativeMouseLeave(JNIEnv *env, jclass c
     (void)env; (void)clazz;
     mouse_right_down = false;
     recomp_touch_mouse_hover(-1, -1);
-    if (mouse_left_down) {
+    if (mouse_left_down || mouse_middle_down) {
         mouse_pointer(MOUSE_ACTION_CANCEL, 0, 0, 0);
-        mouse_left_down = false;
+        mouse_left_down = mouse_middle_down = false;
     }
 }
 

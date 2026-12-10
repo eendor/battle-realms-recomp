@@ -224,6 +224,8 @@ uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
         dev->last_present_ns = dev->pace_deadline_ns = 0;
         dev->clock_generation = generation;
     }
+    // The scene's render pass ends here anyway, so the fences cost nothing.
+    d3d_fence_upload_streams(dev);
     int fps_limit = atomic_load_explicit(&g_fps_limit, memory_order_relaxed);
     // Only VSync asks EGL to wait for refresh. Numeric caps use pace_frame.
     int swap_iv = fps_limit == 0 ? 1 : 0;

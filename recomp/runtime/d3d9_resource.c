@@ -483,41 +483,88 @@ static uint32_t unlock_image(D3dImage *image, unsigned face, unsigned level) {
     return S_OK;
 }
 
+static bool copy_args_valid(const D3dSurface *src, const D3dRect *src_rect,
+                            const D3dSurface *dst, const D3dRect *dst_rect) {
+    D3dLevel *s = d3d_subresource(src->image, src->face, src->level);
+    D3dLevel *d = d3d_subresource(dst->image, dst->face, dst->level);
+    const D3dFormat *format = src->image->format;
+    return s != d && !s->locked_ptr && !d->locked_ptr && !format->depth &&
+           !dst->image->format->depth && block_rect(src_rect, s, format->block) &&
+           block_rect(dst_rect, d, dst->image->format->block);
+}
+
+static bool same_extent(const D3dRect *a, const D3dRect *b) {
+    return a->right - a->left == b->right - b->left && a->bottom - a->top == b->bottom - b->top;
+}
+
+// Copies texels between shadows. Both shadows exist and are current.
+static void copy_shadow_rect(D3dSurface *src, const D3dRect *src_rect,
+                             D3dSurface *dst, const D3dRect *dst_rect) {
+    D3dLevel *s = d3d_subresource(src->image, src->face, src->level);
+    D3dLevel *d = d3d_subresource(dst->image, dst->face, dst->level);
+    const D3dFormat *format = src->image->format;
+    unsigned width = src_rect->right - src_rect->left, height = src_rect->bottom - src_rect->top;
+    unsigned block = format->block;
+    unsigned rows = (height + block - 1) / block;
+    unsigned bytes = ((width + block - 1) / block) * format->bytes;
+    const uint8_t *p = s->shadow + s->pitch * (src_rect->top / block) +
+                       (src_rect->left / block) * format->bytes;
+    uint8_t *q = d->shadow + d->pitch * (dst_rect->top / block) +
+                 (dst_rect->left / block) * format->bytes;
+    if (s->pitch == bytes && d->pitch == bytes)
+        memcpy(q, p, (size_t)rows * bytes);
+    else
+        for (unsigned i = 0; i < rows; ++i, p += s->pitch, q += d->pitch)
+            memcpy(q, p, bytes);
+    d->gpu_written = false;
+    d->dirty = true;
+    dst->image->any_dirty = true;
+}
+
+// Guest thread. A same-size, same-format copy whose source was written by
+// the CPU only touches shadows, which the guest owns; the destination is
+// uploaded with its next use like any locked texture. Returns false when the
+// copy reads GPU data and must run through d3d_copy_surface on the GL thread.
+bool d3d_try_copy_shadow(D3dSurface *src, const D3dRect *src_rect,
+                         D3dSurface *dst, const D3dRect *dst_rect, uint32_t *hr) {
+    if (!copy_args_valid(src, src_rect, dst, dst_rect)) {
+        *hr = D3D_INVALIDCALL;
+        return true;
+    }
+    D3dLevel *s = d3d_subresource(src->image, src->face, src->level);
+    D3dLevel *d = d3d_subresource(dst->image, dst->face, dst->level);
+    bool full_dst = !dst_rect->left && !dst_rect->top &&
+                    (unsigned)(dst_rect->right - dst_rect->left) == d->width &&
+                    (unsigned)(dst_rect->bottom - dst_rect->top) == d->height;
+    if (!same_extent(src_rect, dst_rect) || src->image->format != dst->image->format ||
+        s->gpu_written || (d->gpu_written && !full_dst))
+        return false;
+    if (!make_shadow(s) || !make_shadow(d)) {
+        *hr = E_OUTOFMEMORY;
+        return true;
+    }
+    copy_shadow_rect(src, src_rect, dst, dst_rect);
+    *hr = S_OK;
+    return true;
+}
+
 uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                           D3dSurface *dst, const D3dRect *dst_rect, bool linear, bool readback) {
     D3dLevel *s = d3d_subresource(src->image, src->face, src->level);
     D3dLevel *d = d3d_subresource(dst->image, dst->face, dst->level);
     const D3dFormat *format = src->image->format;
-    if (s == d || s->locked_ptr || d->locked_ptr || format->depth || dst->image->format->depth ||
-        !block_rect(src_rect, s, format->block) ||
-        !block_rect(dst_rect, d, dst->image->format->block))
-        return D3D_INVALIDCALL;
+    if (!copy_args_valid(src, src_rect, dst, dst_rect)) return D3D_INVALIDCALL;
     unsigned width = src_rect->right - src_rect->left, height = src_rect->bottom - src_rect->top;
-    bool same_extent = width == (unsigned)(dst_rect->right - dst_rect->left) &&
-                       height == (unsigned)(dst_rect->bottom - dst_rect->top);
-    if (same_extent && format == dst->image->format && !s->gpu_written) {
+    bool same = same_extent(src_rect, dst_rect);
+    if (same && format == dst->image->format && !s->gpu_written) {
         if (!make_shadow(s) || !make_shadow(d)) return E_OUTOFMEMORY;
         bool full_dst = !dst_rect->left && !dst_rect->top && width == d->width && height == d->height;
         if (d->gpu_written && !full_dst && !read_shadow(dst)) return D3D_INVALIDCALL;
-        unsigned block = format->block;
-        unsigned rows = (height + block - 1) / block;
-        unsigned bytes = ((width + block - 1) / block) * format->bytes;
-        const uint8_t *p = s->shadow + s->pitch * (src_rect->top / block) +
-                           (src_rect->left / block) * format->bytes;
-        uint8_t *q = d->shadow + d->pitch * (dst_rect->top / block) +
-                     (dst_rect->left / block) * format->bytes;
-        if (s->pitch == bytes && d->pitch == bytes)
-            memcpy(q, p, (size_t)rows * bytes);
-        else
-            for (unsigned i = 0; i < rows; ++i, p += s->pitch, q += d->pitch)
-                memcpy(q, p, bytes);
-        d->gpu_written = false;
-        d->dirty = true;
-        dst->image->any_dirty = true;
+        copy_shadow_rect(src, src_rect, dst, dst_rect);
         return S_OK;
     }
     if (dst->image->format->block != 1) return D3D_INVALIDCALL;
-    if (gles_ext.copy_image && s->gpu_written && same_extent && format == dst->image->format &&
+    if (gles_ext.copy_image && s->gpu_written && same && format == dst->image->format &&
         src->image->target != GL_TEXTURE_3D && dst->image->target != GL_TEXTURE_3D &&
         d3d_upload_image(dst->image) && src->image->bgra_storage == dst->image->bgra_storage) {
         // Copy texels as-is. Scaling and format conversion still go through the blitter.

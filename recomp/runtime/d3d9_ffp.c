@@ -825,6 +825,25 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
     memcpy(dev->gl_rs_cached, snap, sizeof(snap));
 }
 
+static void fence_stream(D3dUploadStream *s) {
+    for (unsigned i = 0; s->unfenced && i < ARRAY_COUNT(s->fences); ++i) {
+        if (!(s->unfenced & (1u << i))) continue;
+        s->unfenced &= ~(1u << i);
+        if (s->fences[i]) glDeleteSync(s->fences[i]);
+        s->fences[i] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+        if (!s->fences[i]) {
+            // Without a fence the region can never be reused safely.
+            (void)glGetError();
+            s->mapping_failed = true;
+        }
+    }
+}
+
+void d3d_fence_upload_streams(D3dDevice *dev) {
+    fence_stream(&dev->up_vb);
+    fence_stream(&dev->up_ib);
+}
+
 void d3d_destroy_upload_stream(D3dUploadStream *stream) {
     for (unsigned i = 0; i < ARRAY_COUNT(stream->fences); ++i)
         if (stream->fences[i]) glDeleteSync(stream->fences[i]);
@@ -862,6 +881,8 @@ static size_t coherent_upload(GLenum target, D3dUploadStream *s,
     size_t base = align_upload(s->cursor, alignment);
     if (base + bytes > (s->region + 1) * region_size) {
         unsigned next = (s->region + 1) % ARRAY_COUNT(s->fences);
+        // A region left in this frame has no fence until the next present.
+        if (s->unfenced & (1u << next)) return SIZE_MAX;
         if (s->fences[next]) {
             GLenum status = glClientWaitSync(s->fences[next], 0, 0);
             if (status == GL_TIMEOUT_EXPIRED) return SIZE_MAX;
@@ -869,8 +890,9 @@ static size_t coherent_upload(GLenum target, D3dUploadStream *s,
             glDeleteSync(s->fences[next]);
             s->fences[next] = NULL;
         }
-        s->fences[s->region] = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
-        if (!s->fences[s->region]) goto fail;
+        // ANGLE ends the open render pass for a fence, and a tiled GPU then
+        // stores and reloads the whole frame. Fence at the frame boundary.
+        s->unfenced |= 1u << s->region;
         s->region = next;
         base = align_upload(next * region_size, alignment);
     }

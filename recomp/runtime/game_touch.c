@@ -47,6 +47,10 @@ enum {
     CameraZoomNear = 0x843070,
     CameraZoomFar = 0x843074,
     UserSkipEnabled = 0x7dd720,
+    // Toggled by the original G (guard) and F (force attack) commands and
+    // consumed by the next order (0x53231b); reset with the order state (0x530776).
+    GuardMode = 0x844934,
+    ForceAttackMode = 0x844938,
 };
 
 typedef struct { float x, y; } Point;
@@ -55,6 +59,8 @@ typedef struct {
     int action, count;
     Point first, second;
     int64_t time_ms;
+    bool mouse;  // primary mouse button rather than a finger
+    bool pan;    // middle mouse button: camera pan only
 } TouchEvent;
 
 typedef struct {
@@ -100,7 +106,7 @@ static struct {
     int slot;
     int64_t start_ms;
     int64_t hold_start_ms;
-    bool dragged, box, panning, deferred_press;
+    bool dragged, box, panning, deferred_press, mouse, pan_button;
     Point pan_prev;
     bool placing, place_has_world, place_rotating;
     Pixel place_pixel;
@@ -199,13 +205,14 @@ void recomp_touch_mouse_wheel(float steps) {
     pthread_mutex_unlock(&event_lock);
 }
 
-void recomp_touch_event(int action, int pointers, float x, float y,
-                        float second_x, float second_y, int64_t time_ms) {
+static void queue_event(TouchEvent event) {
     if (!recomp_touch_enabled()) return;
-    TouchEvent event = { action, pointers, {x, y}, {second_x, second_y}, time_ms };
     pthread_mutex_lock(&event_lock);
-    if (action == AMOTION_EVENT_ACTION_MOVE && event_count &&
-        events[event_count - 1].action == action && events[event_count - 1].count == pointers) {
+    if (event.action == AMOTION_EVENT_ACTION_MOVE && event_count &&
+        events[event_count - 1].action == event.action &&
+        events[event_count - 1].count == event.count &&
+        events[event_count - 1].mouse == event.mouse &&
+        events[event_count - 1].pan == event.pan) {
         events[event_count - 1] = event;
     } else {
         if (event_count == QUEUE_SIZE) {
@@ -215,6 +222,19 @@ void recomp_touch_event(int action, int pointers, float x, float y,
         events[event_count++] = event;
     }
     pthread_mutex_unlock(&event_lock);
+}
+
+void recomp_touch_event(int action, int pointers, float x, float y,
+                        float second_x, float second_y, int64_t time_ms) {
+    queue_event((TouchEvent){ action, pointers, {x, y}, {second_x, second_y}, time_ms, false, false });
+}
+
+void recomp_touch_mouse_button(int action, float x, float y, int64_t time_ms) {
+    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, true, false });
+}
+
+void recomp_touch_mouse_pan(int action, float x, float y, int64_t time_ms) {
+    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, false, true });
 }
 
 static bool contains(GlesRect rect, Point p) {
@@ -269,7 +289,14 @@ static float guest_float(uint32_t address);
 // pillarboxed 4:3 menu viewport (UiViewportX/UiViewportW) when active.
 // Remapping cursor X here ensures sliders, scrollbars, and hover hit-tests in
 // 0x64d827 see the exact same normalized coordinates as DeskPress.
+static void desk_set_cursor_inset(GlesFrame frame, Pixel p, int inset);
 static void desk_set_cursor(GlesFrame frame, Pixel p) {
+    desk_set_cursor_inset(frame, p, 0);
+}
+
+// A finger held on the match HUD shows the control's description. `inset`
+// keeps that pointer off the window border, where the game edge-scrolls.
+static void desk_set_cursor_inset(GlesFrame frame, Pixel p, int inset) {
     if (p.x != off_desk.x || p.y != off_desk.y) {
         float ow = guest_float(UiViewportW);
         if (ow > 0.0f && isfinite(ow)) {
@@ -281,8 +308,19 @@ static void desk_set_cursor(GlesFrame frame, Pixel p) {
             }
         }
     }
+    if (inset && (p.x != off_desk.x || p.y != off_desk.y)) {
+        int w = frame.source.right - frame.source.left;
+        int h = frame.source.bottom - frame.source.top;
+        if (w > 2 * inset && h > 2 * inset) {
+            p.x = p.x < inset ? inset : p.x > w - 1 - inset ? w - 1 - inset : p.x;
+            p.y = p.y < inset ? inset : p.y > h - 1 - inset ? h - 1 - inset : p.y;
+        }
+    }
     win32_set_cursor_pos(p.x, p.y);
 }
+
+enum { HUD_INFO_HOLD_MS = 600, HUD_EDGE_INSET = 16 };
+static int64_t monotonic_ms(void);
 
 static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
     if (gesture.desk && gesture.desk == active_desk() &&
@@ -325,6 +363,13 @@ static void world_point(Pixel p) {
 
 static bool has_selection(void) {
     return recomp_read32(SelectedUnits) || recomp_read32(SelectedBuilding);
+}
+
+// A targeting cursor, or the G/F order toggles: the next click is an order,
+// even on the player's own unit (guard it, or force-attack it).
+static bool order_pending(void) {
+    return recomp_read32(Targeting) ||
+           (has_selection() && (recomp_read32(GuardMode) || recomp_read32(ForceAttackMode)));
 }
 
 static uint32_t pick_unit(Cpu *cpu) {
@@ -437,8 +482,14 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
         call(cpu, 0x533f0d, WorldInput, 0, NULL);
     } else if (gesture.panning) {
         // 1-finger camera pan: never issue an order or click on release.
-    } else if (recomp_read32(Targeting) ||
-               (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
+    } else if (order_pending()) {
+        last_deselect_ptr = 0;
+        smart_order(cpu, 0);
+    } else if (gesture.mouse) {
+        // Desktop rules: left click selects; right click (mouse_order) orders.
+        last_deselect_ptr = 0;
+        call(cpu, 0x533ec9, WorldInput, 0, NULL);
+    } else if ((!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
         last_deselect_ptr = 0;
         smart_order(cpu, 0);
@@ -765,7 +816,17 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.pan_prev = event.first;
         gesture.placing = false;
         gesture.place_rotating = false;
-        if (!popup && cutscene_skippable(cpu)) {
+        gesture.mouse = event.mouse;
+        gesture.pan_button = event.pan;
+        if (event.pan) {
+            // Middle drag moves the camera over the map and nothing else.
+            if (world && on_frame && slot < 0 && !hud_hit(cpu, p)) {
+                gesture.mode = World;
+                gesture.panning = true;
+            } else {
+                gesture.mode = WaitForUp;
+            }
+        } else if (!popup && cutscene_skippable(cpu)) {
             gesture.mode = CutsceneSkip;
         } else if (world && slot >= 0) {
             gesture.mode = Group;
@@ -781,11 +842,12 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 // motion so sliders (Game Speed, audio) and scrollbars drag & jump properly.
                 gesture.deferred_press = popup;
                 if (!gesture.deferred_press) {
-                    desk_set_cursor(frame, p);
+                    desk_set_cursor_inset(frame, p, world && !event.mouse ? HUD_EDGE_INSET : 0);
                     desk_event(cpu, DeskMove, p);
                     desk_event(cpu, DeskPress, p);
                     desk_tick(cpu);
-                    if (world) win32_clear_cursor_pos();
+                    // In a match the pointer stays on the HUD control while the
+                    // finger is down, so the game shows its hover description.
                 }
             } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
                 gesture.mode = World;
@@ -853,16 +915,24 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 }
                 if (ended) win32_clear_cursor_pos();
             } else if (ended) {
-                desk_set_cursor(frame, target);
-                desk_event(cpu, DeskMove, target);
-                desk_tick(cpu);
-                desk_event(cpu, DeskRelease, target);
-                win32_clear_cursor_pos();
+                // Holding a match HUD button shows its description; lifting
+                // after that must not press it, so release away from it.
+                bool read_only = world && !gesture.mouse && !gesture.dragged &&
+                                 monotonic_ms() - gesture.hold_start_ms >= HUD_INFO_HOLD_MS;
+                if (read_only) {
+                    desk_event(cpu, DeskRelease, off_desk);
+                    win32_clear_cursor_pos();
+                } else {
+                    desk_set_cursor(frame, target);
+                    desk_event(cpu, DeskMove, target);
+                    desk_tick(cpu);
+                    desk_event(cpu, DeskRelease, target);
+                    if (!gesture.mouse) win32_clear_cursor_pos();
+                }
             } else {
-                desk_set_cursor(frame, target);
+                desk_set_cursor_inset(frame, target, world && !gesture.mouse ? HUD_EDGE_INSET : 0);
                 desk_event(cpu, DeskMove, target);
                 desk_tick(cpu);
-                if (world) win32_clear_cursor_pos();
             }
             break;
         }
@@ -880,6 +950,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 }
                 break;
             }
+            if (gesture.mouse && gesture.dragged && !gesture.box && !order_pending())
+                box_select();
             if (gesture.box) {
                 world_point(p);
                 if (ended && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
@@ -887,7 +959,8 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 }
                 break;
             }
-            if (gesture.dragged && !recomp_read32(Placing) && !recomp_read32(Targeting)) {
+            if (gesture.pan_button ||
+                (gesture.dragged && !recomp_read32(Placing) && !order_pending())) {
                 gesture.panning = true;
                 if (!ended) {
                     pan_camera_points(cpu, frame, gesture.pan_prev, event.first);
@@ -1134,8 +1207,14 @@ void recomp_touch_frame(Cpu *cpu) {
         GlesFrame frame = gles_presented_frame();
         if (contains(frame.destination, hover)) {
             Pixel p = map_point(frame, hover);
-            if (world_ready(top_panel(active_desk()))) win32_set_cursor_pos(p.x, p.y);
-            else desk_set_cursor(frame, p);
+            if (world_ready(top_panel(active_desk()))) {
+                win32_set_cursor_pos(p.x, p.y);
+                if (gesture.mode == Idle && !hud_hit(cpu, p) && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
+                    world_point(p);
+                    // Move the building preview (and its validity) with the pointer.
+                    if (recomp_read32(Placing)) call(cpu, 0x533feb, 0, 0, NULL);
+                }
+            } else desk_set_cursor(frame, p);
         } else win32_clear_cursor_pos();
     }
     if (ocount) {
@@ -1305,9 +1384,10 @@ void recomp_touch_frame(Cpu *cpu) {
         sample_groups(cpu);
     }
     update_text_input(cpu, tapped_edit);
-    if (gesture.mode == World && !gesture.dragged && !gesture.panning &&
+    // Touch only: a mouse draws its box as soon as it drags.
+    if (gesture.mode == World && !gesture.mouse && !gesture.dragged && !gesture.panning &&
         !gesture.box && !gesture.placing && !recomp_read32(Placing) &&
-        !recomp_read32(Targeting)) {
+        !order_pending()) {
         uint32_t desk = active_desk(), panel = top_panel(desk);
         if (world_ready(panel) && monotonic_ms() - gesture.hold_start_ms >= 240) {
             box_select();

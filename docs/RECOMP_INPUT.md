@@ -24,6 +24,7 @@ registers and lazy flags after processing touch.
 | `0x515208` | Center the camera on a group. The original center-and-recall sequence at `0x51AFB0` calls this before `0x5A7AB5`. |
 | `0x52C50D` | Master Escape / Back handler (`1, 0, 0, 0x844510`): skips active skippable cutscenes (`0x4C379A`, `0x7DD720`), otherwise dispatches Escape to the active desk (`0x52F27D → 0x6512FE`). |
 | `0x52F079`, `0x52F0C1`, `0x52F0FE`, `0x52F1F2`, `0x52F238` | Focused edit-box text input (`0x844510`): UTF-16 character insert, Backspace, Delete, and Enter down/up. Active editable text boxes are detected via `[top_panel + 0x100]` control type `3` (`vtable+4`) with read-only `[ctrl + 0x170] == 0`. |
+| `0x51A695`, `0x51A659` → `0x844934`, `0x844938` | G (guard) and F (force attack) toggle these flags; the next order (`0x53231B`) consumes them and `0x530776` resets them. While either is set with a selection, a tap on the player's own unit is sent as an order instead of a selection. With no unit under the point, force attack looks only for other objects (`0x53624A`, `0x5362BC`); there is no ground-attack branch. |
 | `0x544542`, `0x54490E` | Skip the software cursor compositor on mobile. Script-visible cursor state is not cleared. |
 
 The mobile `VideoState` mode comes from the usable dimensions of the Android

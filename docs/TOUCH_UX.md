@@ -18,6 +18,8 @@ keyboard events.
 | Hold & drag while placing a building, then release | Locks the building at the touch spot, rotates its facing direction while you drag, and builds on release if valid. Quick tap places at default facing; dragging onto the HUD or adding a second finger cancels without building. |
 | Pinch or deliberately twist with two fingers on the world | Zoom or rotate the camera (rotation starts after about 8 degrees of twist; two-finger drag also pans). |
 | Hold 1 finger for ~0.75 s during a cutscene | Skip skippable in-engine cutscenes. |
+| Tap **G** or **F** in the shortcut HUD, then tap a unit | Guard (follow and protect) or force-attack it, even if it is your own. Without G/F, tapping your own unit selects it. |
+| Press & hold a match HUD button (~0.6 s) | Show its description (techniques, upgrades, training). Lifting after the hold does not press it. |
 | Android Back button / gesture | Maps to Escape (close dialogs, go back in menus, cancel placement, pause menu). |
 | Tap an editable text field (Save Game, player name) | Opens Android's soft keyboard and routes text, Backspace, Delete, and Enter to the focused control. |
 
@@ -32,6 +34,21 @@ scales the existing game image to the whole Android surface without cropping;
 this can distort the image and put game controls behind a physical cutout.
 The shortcut HUD stays inside the safe area in either mode, and touch uses
 the inverse of the displayed image's transform.
+
+## Mouse
+
+| Input | Action |
+| --- | --- |
+| Left click | Select (units, buildings, HUD controls). |
+| Left drag on the world | Selection box, starting at once. |
+| Right click | Contextual order (move, attack, gather, guard after G). Shift/Ctrl/Alt are passed to the order. |
+| Middle drag | Pan the camera. |
+| Wheel | Zoom. |
+| Hover | Moves the game cursor; the building outline follows it while placing, and left click places. |
+
+While the pointer is held on a match HUD button, the guest cursor stays at
+least 16 pixels inside the window, so a held finger cannot start edge
+scrolling. A released finger leaves the cursor at the window centre, as before.
 
 See [the input bindings](RECOMP_INPUT.md) for native/guest entry points and the
 scope of verification.

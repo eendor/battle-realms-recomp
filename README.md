@@ -33,8 +33,8 @@ You supply the PC game folder on your phone. BYO reads it in place without downl
 
 ## Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.1-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.1-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.1-byo-folder/BattleRealmsRecomp-v0.11.1-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.2-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-byo-folder/BattleRealmsRecomp-v0.11.2-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.2-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2-byo-folder/BattleRealmsRecomp-v0.11.2-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -43,7 +43,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.1-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.2-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -60,7 +60,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### Updating
 
-Install the v0.11.1 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app APK updater, so a v0.11 BYO install is not notified of this update.
+Install the v0.11.2 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app APK updater, so an earlier BYO install is not notified of this update.
 
 ### If the folder is rejected
 
@@ -83,7 +83,14 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## What's new in v0.11.1-byo-folder
+## What's new in v0.11.2-byo-folder
+
+- **Frame rate in battles.** When the game updates the fog of war, it refreshes a small texture once for each unit. Each refresh copied the texture with `UpdateSurface`, which made the game wait for the GPU to finish all queued drawing, so a large battle meant many waits in one frame. The copy now runs in the game's own copy of the texture and is uploaded with the next draw. On ANGLE/Vulkan, the streaming vertex buffers place their fences once per frame instead of ending the render pass in the middle of a frame. ANGLE also keeps compiled shaders and Vulkan pipelines in the app cache between sessions (at most 96 MB). Render resolution and the FPS limit are unchanged. These changes have not been measured on a handset.
+- **Guard and Force Attack.** After **G** or **F**, the next tap is an order even on your own unit; before, that tap selected the unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next. The original game has no order to attack bare ground, and this port does not add one. G and F are in the BYO-Folder+HUD shortcut HUD; with a hardware keyboard the keys work in both editions.
+- **Reading buttons.** Press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press it.
+- **Mouse.** Left drag draws a selection box at once, left click selects, right click orders, middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
+
+### Included from v0.11.1-byo-folder
 
 - The game thread no longer waits for the GL thread after every draw call. Draws, clears and presents are queued and drawn while the game prepares the next frame, at most one frame ahead. Texture, vertex and index data are copied into the queue when the game submits them, so the GL thread never reads memory the game may still change. Fixed-function shaders blend colors at medium precision (texture coordinates, clip planes and fog stay at high precision) and skip unused vertex outputs, and whole-target clears no longer use a scissor. Render resolution is unchanged. Updating switches a saved VSync limit to Unlimited once; numeric caps are kept. These changes have not yet been measured on a handset.
 

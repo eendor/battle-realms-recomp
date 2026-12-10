@@ -47,6 +47,11 @@ void recomp_touch_cancel(void);
 // Mouse-only actions in Android surface pixels, applied on the next frame.
 // Secondary click issues the original contextual order for the selection;
 // wheel steps (positive = away from the user) zoom within the game's range.
+// Primary mouse button: press/move/release with desktop rules (drag = box select,
+// click = select). Android MotionEvent action values.
+void recomp_touch_mouse_button(int action, float x, float y, int64_t time_ms);
+// Middle mouse button: drag pans the camera; never selects, orders or presses.
+void recomp_touch_mouse_pan(int action, float x, float y, int64_t time_ms);
 void recomp_touch_mouse_hover(float x, float y);
 void recomp_touch_mouse_order(float x, float y, uint32_t modifiers);
 void recomp_touch_mouse_wheel(float steps);

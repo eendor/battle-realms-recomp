@@ -189,12 +189,15 @@ typedef struct {
     GLuint persistent_name, bound_name;
     uint8_t *mapped;
     GLsync fences[3];
-    unsigned region;
+    // Regions left during this frame; they get a fence at the next present.
+    unsigned region, unfenced;
     size_t cursor;
     bool mapping_failed;
 } D3dUploadStream;
 
 void d3d_destroy_upload_stream(D3dUploadStream *stream);
+// GL thread, once per frame before the final blit: fences filled UP regions.
+void d3d_fence_upload_streams(D3dDevice *dev);
 
 struct D3dDevice {
     uint32_t self, parent, swapchain, target, depth;
@@ -348,6 +351,9 @@ void d3d_invalidate_gl_cache(D3dDevice *dev);
 void d3d_surface_changed(D3dSurface *surface);
 uint32_t d3d_copy_surface(D3dSurface *src, const D3dRect *src_rect,
                           D3dSurface *dst, const D3dRect *dst_rect, bool linear, bool readback);
+// Guest thread: the shadow-only case of d3d_copy_surface. False = needs GL.
+bool d3d_try_copy_shadow(D3dSurface *src, const D3dRect *src_rect,
+                         D3dSurface *dst, const D3dRect *dst_rect, uint32_t *hr);
 uint32_t d3d_update_texture(D3dImage *src, D3dImage *dst);
 uint32_t d3d_fill_surface(D3dSurface *dst, const D3dRect *rect, uint32_t color);
 // GL thread: composites and swaps one recorded present.

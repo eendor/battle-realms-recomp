@@ -427,11 +427,28 @@ D3D_METHOD(Device, CreateOffscreenPlainSurface) {
     RETURN(create_surface(cpu, ARG32(5), 0, ARG32(4), 0), 7);
 }
 
-D3D_GPU_METHOD(Device, UpdateSurface, 5) {
+typedef struct {
+    D3dDevice *dev;
+    D3dSurface *src, *dst;
+    D3dRect from, to;
+    uint32_t result;
+} SurfaceCopy;
+
+static void run_surface_copy(void *arg) {
+    SurfaceCopy *c = arg;
+    c->result = d3d_copy_surface(c->src, &c->from, c->dst, &c->to, false, false);
+    d3d_invalidate_gl_cache(c->dev);
+}
+
+// The game refreshes its fog-of-war and minimap textures with a system-memory
+// texture and UpdateSurface, once per unit in a fight. Those copies only touch
+// shadows, so they run here without waiting for the GL thread; copies that
+// read GPU data still go through gles_run.
+D3D_METHOD(Device, UpdateSurface) {
     DEV;
     D3dSurface *src = d3d_surface(ARG32(1)), *dst = d3d_surface(ARG32(3));
     uint32_t result = D3D_INVALIDCALL;
-    if (src && dst) {
+    if (dev && src && dst) {
         D3dRect from, to;
         D3dLevel *s = d3d_subresource(src->image, src->face, src->level);
         D3dLevel *d = d3d_subresource(dst->image, dst->face, dst->level);
@@ -443,8 +460,10 @@ D3D_GPU_METHOD(Device, UpdateSurface, 5) {
         int64_t bottom = (int64_t)y + from.bottom - from.top;
         if (!result && x >= 0 && y >= 0 && right <= d->width && bottom <= d->height) {
             to = (D3dRect){ x, y, (int32_t)right, (int32_t)bottom };
-            result = d3d_copy_surface(src, &from, dst, &to, false, false);
-            d3d_invalidate_gl_cache(dev);
+            if (!d3d_try_copy_shadow(src, &from, dst, &to, &result)) {
+                SurfaceCopy copy = { dev, src, dst, from, to, D3D_INVALIDCALL };
+                result = gles_run(run_surface_copy, &copy) ? copy.result : E_OUTOFMEMORY;
+            }
         } else result = D3D_INVALIDCALL;
     }
     RETURN(result, 5);

@@ -4,11 +4,11 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.2.1-blue?style=flat-square)](#android-v01121)
+[![Android build](https://img.shields.io/badge/Android-v0.11.3-blue?style=flat-square)](#android-v0113)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.2.1:** [Download an APK](#android-downloads) or read [what changed](#android-v01121).
+**Android v0.11.3:** [Download an APK](#android-downloads) or read [what changed](#android-v0113).
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -34,14 +34,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11.2.1 APK | What happens on launch | Import Mod |
+| v0.11.3 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2.1-recomp/BattleRealmsRecomp-v0.11.2.1-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2.1-recomp/BattleRealmsRecomp-v0.11.2.1-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2.1-byo-folder/BattleRealmsRecomp-v0.11.2.1-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.2.1-byo-folder/BattleRealmsRecomp-v0.11.2.1-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-recomp/BattleRealmsRecomp-v0.11.3-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-recomp/BattleRealmsRecomp-v0.11.3-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-byo-folder/BattleRealmsRecomp-v0.11.3-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-byo-folder/BattleRealmsRecomp-v0.11.3-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.2.1-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.2.1-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.3-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.3-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -50,13 +50,16 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-## Android v0.11.2.1
+## Android v0.11.3
 
-On a Mali-G76 phone (ANGLE/Vulkan, 2280×1026, Unlimited), the first v0.11.2 build averaged **140.6 FPS** in recent frames, with a 99th-percentile frame of 18 ms. Under v0.11.1 on the same phone those were 44.1 FPS and 64 ms. Frames over 33 ms fell from 1.05% to 0.35% (the sessions played different scenes).
+v0.11.3 is the v0.11.2.1 build renumbered, so v0.11.2 installs offer it as an update.
+
+
+On a Mali-G76 phone (ANGLE/Vulkan, 2280×1026, Unlimited), the first v0.11.2 build averaged **140.6 FPS** in recent frames, with a 99th-percentile frame of 18 ms. Under v0.11.1 on the same phone those were 44.1 FPS and 64 ms. Frames over 33 ms fell from 1.05% to 0.35% (the sessions played different scenes). With the changes below (as v0.11.2.1), the same phone averaged **153.0 FPS** with a 14 ms 99th-percentile frame. No slow frame came from a shader build or a file read; 31 of the 46 frames over 50 ms were the game thread itself.
 
 ### Remaining slow frames
 
-v0.11.2.1 goes after the frames that are still slow:
+This release goes after the frames that are still slow:
 
 - **Shaders:** programs built in earlier sessions are rebuilt at the first draw (the boot screen) instead of when an effect first appears. With the cache above, this mostly loads stored binaries. The list is kept in the app cache.
 - **Game files:** the archives are read from flash the first time the game needs a model, effect or sound, which can stall a frame in a battle. The game now records which parts of each archive it reads. The next session reads those parts into memory in the background (at most 160 MB per archive and 512 MB in total). Android can drop that memory again when it needs it.
@@ -69,7 +72,7 @@ Render resolution and the FPS limit are unchanged.
 - **Main menu labels (#28):** on screens wider than 16:9 the game pulls the labels toward the centre by moving their left edge, so the text sat to the right of its icon. It did this again each time you returned to the menu, until "Quit" touched "Options". The labels are now placed from their original position, centred under their icons.
 - **Campaign cutscenes (#30):** while a cutscene could be skipped, every touch became a skip attempt, so buttons on panels shown during it (such as the campaign scroll) could not be tapped. A tap on a control now reaches it; holding still for 0.75 s still skips, without pressing the control.
 
-**Updating:** v0.11 and v0.11.1 offer this release at startup. v0.11.2 compares only the first three version numbers, so it reads 0.11.2.1 as 0.11.2 and does not offer it; install the APK over the app instead. From 0.11.2.1 on, the updater compares four numbers.
+**Updating:** v0.11, v0.11.1, v0.11.2 and v0.11.2.1 offer this release at startup with **Update Now**. The updater now compares four version numbers, so later point releases are offered too.
 
 ## Android v0.11.2
 

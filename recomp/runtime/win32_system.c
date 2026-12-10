@@ -7,6 +7,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <sched.h>
 #include <stdio.h>
 #include <string.h>
@@ -110,11 +111,16 @@ static uint32_t virtual_alloc(uint32_t address, uint32_t size, uint32_t type, ui
     return start;
 }
 
+// New regions VirtualAlloc could not place, for the diagnostics report.
+static _Atomic uint32_t g_virtual_failures;
+uint32_t win32_virtual_alloc_failures(void) { return atomic_load(&g_virtual_failures); }
+
 WIN32_IMPORT(kernel32, VirtualAlloc) {
     uint32_t address = ARG32(0);
     pthread_mutex_lock(&g_virtual_lock);
     uint32_t result = virtual_alloc(address, ARG32(1), ARG32(2), ARG32(3));
     pthread_mutex_unlock(&g_virtual_lock);
+    if (!result && !address) atomic_fetch_add(&g_virtual_failures, 1);
     if (!result) win32_set_last_error(address ? 487u : ERROR_NOT_ENOUGH_MEMORY);
     return_stdcall(cpu, result, 4);
 }

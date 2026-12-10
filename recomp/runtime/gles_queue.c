@@ -44,14 +44,19 @@ static int64_t monotonic_ns(void) {
 // flag, or the other side sees the flag after publishing the position.
 static void wait_for_space(uint64_t end) {
     for (unsigned spin = 0;; ++spin) {
-        if (end - atomic_load(&tail) <= QUEUE_BYTES) return;
+        if (end - atomic_load(&tail) <= QUEUE_BYTES) {
+            if (spin >= 4096) gles_queue_set_game_wait(GLES_WAIT_NONE);
+            return;
+        }
         if (spin < 4096) {
             gles_cpu_relax();
             continue;
         }
+        gles_queue_set_game_wait(GLES_WAIT_SPACE);
         atomic_store(&producer_parked, 1);
         if (end - atomic_load(&tail) <= QUEUE_BYTES) {
             atomic_store_explicit(&producer_parked, 0, memory_order_relaxed);
+            gles_queue_set_game_wait(GLES_WAIT_NONE);
             return;
         }
         gles_futex_wait(&producer_parked, 1);
@@ -90,12 +95,32 @@ void gles_queue_commit(GlesCommand fn) {
     }
 }
 
+static _Atomic uintptr_t gl_command, gl_task;
+static _Atomic uint64_t gl_sequence;
+static _Atomic unsigned game_wait;
+
+void gles_queue_state(GlesQueueState *out) {
+    out->command = atomic_load_explicit(&gl_command, memory_order_relaxed);
+    out->task = atomic_load_explicit(&gl_task, memory_order_relaxed);
+    out->sequence = atomic_load_explicit(&gl_sequence, memory_order_relaxed);
+    out->game_wait = atomic_load_explicit(&game_wait, memory_order_relaxed);
+}
+
+void gles_queue_set_game_wait(unsigned wait) {
+    atomic_store_explicit(&game_wait, wait, memory_order_relaxed);
+}
+
+void gles_queue_note_task(void (*task)(void *)) {
+    atomic_store_explicit(&gl_task, (uintptr_t)task, memory_order_relaxed);
+}
+
 static uint64_t await_more(uint64_t consumed);
 
 static uint64_t await_work(uint64_t consumed) {
     uint64_t available = atomic_load_explicit(&head, memory_order_acquire);
     if (available != consumed) return available;
     // Out of work: the time until the game sends more counts as game-bound.
+    atomic_store_explicit(&gl_command, 0, memory_order_relaxed);
     int64_t idle_from = monotonic_ns();
     available = await_more(consumed);
     recomp_diag_note(DIAG_WORK_IDLE_NS, (uint64_t)(monotonic_ns() - idle_from));
@@ -133,7 +158,11 @@ void gles_queue_consume(void) {
             Packet *packet = (Packet *)(ring + (consumed & QUEUE_MASK));
             GlesCommand fn = packet->fn;
             uint64_t size = packet->size;
-            if (fn) fn(packet + 1);
+            if (fn) {
+                atomic_store_explicit(&gl_command, (uintptr_t)fn, memory_order_relaxed);
+                atomic_fetch_add_explicit(&gl_sequence, 1, memory_order_relaxed);
+                fn(packet + 1);
+            }
             consumed += size;
             atomic_store(&tail, consumed);
             if (atomic_load(&producer_parked)) {
@@ -160,14 +189,21 @@ void gles_queue_wait_frames(uint32_t ahead) {
     uint32_t submitted = atomic_load(&frames_submitted);
     for (unsigned spin = 0;; ++spin) {
         uint32_t done = atomic_load(&frames_retired);
-        if (submitted - done <= ahead) return;
+        if (submitted - done <= ahead) {
+            if (spin >= 2048) gles_queue_set_game_wait(GLES_WAIT_NONE);
+            return;
+        }
         if (spin < 2048) {
             gles_cpu_relax();
             continue;
         }
+        gles_queue_set_game_wait(GLES_WAIT_FRAME);
         atomic_store(&frame_waiter, 1);
         done = atomic_load(&frames_retired);
-        if (submitted - done <= ahead) return;
+        if (submitted - done <= ahead) {
+            gles_queue_set_game_wait(GLES_WAIT_NONE);
+            return;
+        }
         gles_futex_wait(&frames_retired, done);
     }
 }

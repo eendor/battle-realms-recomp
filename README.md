@@ -4,11 +4,11 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.3-blue?style=flat-square)](#android-v0113)
+[![Android build](https://img.shields.io/badge/Android-v0.11.4-blue?style=flat-square)](#android-v0114)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.3:** [Download an APK](#android-downloads) or read [what changed](#android-v0113).
+**Android v0.11.4:** [Download an APK](#android-downloads) or read [what changed](#android-v0114).
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -34,14 +34,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11.3 APK | What happens on launch | Import Mod |
+| v0.11.4 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-recomp/BattleRealmsRecomp-v0.11.3-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-recomp/BattleRealmsRecomp-v0.11.3-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-byo-folder/BattleRealmsRecomp-v0.11.3-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.3-byo-folder/BattleRealmsRecomp-v0.11.3-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-recomp/BattleRealmsRecomp-v0.11.4-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-recomp/BattleRealmsRecomp-v0.11.4-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.3-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.3-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.4-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.4-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -49,6 +49,24 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 **Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
+
+## Android v0.11.4
+
+### Large modded matches (#31)
+
+The game is a 32-bit program. On Windows it can use about 2 GB; this port gave its main heap a fixed 384 MB. A modded match with 8 players on a 512×512 map can outgrow that. When the heap was full, the game's next allocation failed and the session froze.
+
+The main heap now continues into two unused parts of the game's address space when it fills: 240 MB below it and 48 MB above the game's DLLs, 672 MB in total. Start-up and the boot caches still use only the original heap, so existing `workbook.cache` and `scriptcmd.cache` files stay valid. Memory is only used when the game asks for it.
+
+### Diagnostics
+
+A freeze or a kill used to leave the last 5-second report behind, with "Stop Reason: none". The report now also shows:
+
+- **Memory:** how far the game heap and the extra heap have grown, game allocations that failed, and the app's memory use and peak.
+- **Freezes:** when no frame is drawn for 5 s while the game is in the foreground, the report is saved straight away and every 5 s after. It records how long the freeze has lasted and what the game thread is doing: running game code or waiting for the GL thread, the GPU or room in the command queue. It also records the GL command being run. The hub summary shows the freeze count.
+- **Previous app exit:** how Android says the last session ended (Android 11 and later). For example: low on memory, native crash, not responding, or closed by the user.
+
+**Updating:** v0.11 and later offer this release at startup with **Update Now**.
 
 ## Android v0.11.3
 

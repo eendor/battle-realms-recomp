@@ -1,4 +1,6 @@
 #include "win32_archive.h"
+#include "archive_warm.h"
+#include "recomp_diag.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -6,15 +8,17 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <time.h>
 
 struct Win32Archive {
     const uint8_t *bytes;
     size_t size;
     _Atomic int64_t position;
     atomic_uint refs;
+    ArchiveWarm *warm;
 };
 
-Win32Archive *win32_archive_map(int fd) {
+Win32Archive *win32_archive_map(int fd, const char *path) {
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) ||
         st.st_size <= 0 || (uint64_t)st.st_size > SIZE_MAX) return NULL;
@@ -26,6 +30,7 @@ Win32Archive *win32_archive_map(int fd) {
     archive->size = (size_t)st.st_size;
     atomic_init(&archive->position, 0);
     atomic_init(&archive->refs, 1);
+    archive->warm = archive_warm_open(path, fd, archive->size);
     return archive;
 }
 
@@ -49,7 +54,14 @@ ssize_t win32_archive_read(Win32Archive *archive, void *out, uint32_t count) {
         bytes = left < count ? left : count;
     } while (!atomic_compare_exchange_weak_explicit(&archive->position, &pos, pos + bytes,
                                                     memory_order_relaxed, memory_order_relaxed));
+    // Pages not yet in memory are read from flash inside this copy.
+    struct timespec from, to;
+    clock_gettime(CLOCK_MONOTONIC, &from);
     memcpy(out, archive->bytes + pos, bytes);
+    archive_warm_touch(archive->warm, (uint64_t)pos, bytes);
+    clock_gettime(CLOCK_MONOTONIC, &to);
+    recomp_diag_note(DIAG_WORK_DISK_NS, (uint64_t)((to.tv_sec - from.tv_sec) * 1000000000LL +
+                                                   (to.tv_nsec - from.tv_nsec)));
     return (ssize_t)bytes;
 }
 

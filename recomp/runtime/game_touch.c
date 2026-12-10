@@ -107,6 +107,7 @@ static struct {
     int64_t start_ms;
     int64_t hold_start_ms;
     bool dragged, box, panning, deferred_press, mouse, pan_button;
+    bool skip_armed;  // a Desk press during a skippable cutscene: holding still skips
     Point pan_prev;
     bool placing, place_has_world, place_rotating;
     Pixel place_pixel;
@@ -818,6 +819,10 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.place_rotating = false;
         gesture.mouse = event.mouse;
         gesture.pan_button = event.pan;
+        // A control shown during a skippable cutscene (the campaign scroll's
+        // buttons, #30) still gets the tap; only a still hold skips.
+        bool skippable = !event.pan && !popup && cutscene_skippable(cpu);
+        gesture.skip_armed = false;
         if (event.pan) {
             // Middle drag moves the camera over the map and nothing else.
             if (world && on_frame && slot < 0 && !hud_hit(cpu, p)) {
@@ -826,7 +831,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
             } else {
                 gesture.mode = WaitForUp;
             }
-        } else if (!popup && cutscene_skippable(cpu)) {
+        } else if (skippable && !(on_frame && panel && (!world || hud_hit(cpu, p)))) {
             gesture.mode = CutsceneSkip;
         } else if (world && slot >= 0) {
             gesture.mode = Group;
@@ -837,6 +842,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 gesture.mode = Desk;
                 gesture.desk = desk;
                 gesture.panel = panel;
+                gesture.skip_armed = skippable;
                 // Only defer press until lift on modal yes/no popups; normal menus
                 // (Settings, Skirmish, Main Menu, Options) need immediate press + live
                 // motion so sliders (Game Speed, audio) and scrollbars drag & jump properly.
@@ -1071,21 +1077,32 @@ static bool point_near_control(uint32_t ctrl, GlesFrame frame, Pixel p) {
            ny >= ey - 0.02f && ny <= ey + eh + 0.02f;
 }
 
+// On displays wider than 16:9, the game's 0x545fb1 moves the five main-menu
+// labels toward the centre: x = (x - 0.5) * s + 0.5 with s = (16/9) / aspect.
+// It scales the label box's left edge but not its width, so the text lands
+// (w/2)(1 - s) right of its icon. It also reads the current position, and
+// the main menu runs it again when you come back from a mission or skirmish,
+// so the labels crept further in each time ("Quit" ended up against
+// "Options", #28). This keeps each label's original position and places it
+// where scaling its centre would: x = g(x0) - (w/2)(1 - s).
+enum { VideoWidthGlobal = 0x7d8b94, VideoHeightGlobal = 0x7d8b98 };
+static struct { uint32_t ctrl; float original, placed; } menu_labels[5];
+
+// About 4 px at 2280 wide: allows for pixel snapping in the setter, and is far
+// below the 0.02+ step one rescale makes.
+static bool near_x(float a, float b) { return fabsf(a - b) < 0.002f; }
+
 static void fix_main_menu_labels(Cpu *cpu) {
-    // On displays wider than 16:9, Battle Realms's fn_00545fb1 scales the 5 main
-    // menu labels' left edge toward 0.5 by (16/9)/aspect, pushing "Multiplayer"
-    // and "Load Game" into the central Yin Yang medallion. Check continuously
-    // while the main menu is active because returning from Skirmish/Campaign
-    // recreates the panel with the same panel ID and resets the label positions.
     uint32_t menu_id = recomp_read32(0x7ddcb8);
     if (!menu_id) return;
     if (!call(cpu, 0x651628, 0, 1, &menu_id)) return;
 
-    uint32_t width = 0, height = 0;
-    gles_display_size(&width, &height);
+    // The same mode size the game's scaling read (0x67eac5 for the mobile mode).
+    uint32_t width = recomp_read32(VideoWidthGlobal), height = recomp_read32(VideoHeightGlobal);
     if (!width || !height) return;
     float aspect = (float)width / (float)height;
-    if (aspect <= 1.78f) return;
+    if (aspect <= 1.778777838f) return;  // the game leaves 16:9 and narrower alone
+    const float scale = 1.777777791f / aspect;
 
     // The Yin Yang gear radius is ~0.240 of screen height; reserve 0.252/aspect
     // from screen center x = 0.5 on each side so the labels have clean margin.
@@ -1096,21 +1113,38 @@ static void fix_main_menu_labels(Cpu *cpu) {
     for (int i = 0; i < 5; ++i) {
         uint32_t wrapper = recomp_read32(label_globals[i]);
         uint32_t ctrl = wrapper ? recomp_read32(wrapper + 8) : 0;
-        if (!ctrl) continue;
+        if (!ctrl) {
+            menu_labels[i].ctrl = 0;
+            continue;
+        }
         float x = guest_float(ctrl + 0x1c);
         float y = guest_float(ctrl + 0x20);
         float w = guest_float(ctrl + 0x74);
         if (!(isfinite(x) && isfinite(y) && isfinite(w) && w > 0.0f && w < 0.5f)) continue;
-        if (y < 0.42f || y > 0.62f) continue; // only middle-row Multiplayer & Load Game
-        float new_x = x;
-        float center = x + w * 0.5f;
-        if (center < 0.5f) {
-            float max_right = 0.5f - half_gap;
-            if (x + w > max_right) new_x = max_right - w;
+        float original;
+        if (menu_labels[i].ctrl == ctrl &&
+            (near_x(x, menu_labels[i].placed) ||
+             near_x(x, (menu_labels[i].placed - 0.5f) * scale + 0.5f) ||
+             near_x(x, (menu_labels[i].original - 0.5f) * scale + 0.5f))) {
+            // Ours, ours scaled again, or the same layout scaled once more.
+            original = menu_labels[i].original;
         } else {
-            float min_left = 0.5f + half_gap;
-            if (x < min_left) new_x = min_left;
+            // A new layout the game has scaled once.
+            original = (x - 0.5f) / scale + 0.5f;
         }
+        float new_x = (original - 0.5f) * scale + 0.5f - 0.5f * w * (1.0f - scale);
+        if (y >= 0.42f && y <= 0.62f) {  // middle row: Multiplayer and Load Game
+            if (new_x + w * 0.5f < 0.5f) {
+                float max_right = 0.5f - half_gap;
+                if (new_x + w > max_right) new_x = max_right - w;
+            } else {
+                float min_left = 0.5f + half_gap;
+                if (new_x < min_left) new_x = min_left;
+            }
+        }
+        menu_labels[i].ctrl = ctrl;
+        menu_labels[i].original = original;
+        menu_labels[i].placed = new_x;
         if (fabsf(new_x - x) > 0.0005f) {
             uint32_t vt = recomp_read32(ctrl);
             uint32_t set_pos = vt ? recomp_read32(vt + 0x18) : 0;
@@ -1391,6 +1425,17 @@ void recomp_touch_frame(Cpu *cpu) {
         uint32_t desk = active_desk(), panel = top_panel(desk);
         if (world_ready(panel) && monotonic_ms() - gesture.hold_start_ms >= 240) {
             box_select();
+        }
+    }
+    if (gesture.mode == Desk && gesture.skip_armed) {
+        if (gesture.dragged || !cutscene_skippable(cpu)) {
+            gesture.skip_armed = false;
+        } else if (monotonic_ms() - gesture.hold_start_ms >= 750) {
+            // Let go of the control without clicking it, then skip.
+            desk_event(cpu, DeskRelease, off_desk);
+            win32_clear_cursor_pos();
+            trigger_cutscene_skip(cpu);
+            gesture.mode = WaitForUp;
         }
     }
     if (gesture.mode == CutsceneSkip) {

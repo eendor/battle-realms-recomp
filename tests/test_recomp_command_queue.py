@@ -27,6 +27,9 @@ typedef struct {
 
 static _Atomic uint32_t consumed, failures, frames_seen;
 
+// The queue reports GL-thread idle time to the diagnostics.
+void recomp_diag_note(unsigned kind, uint64_t amount) { (void)kind; (void)amount; }
+
 static void fail(const char *what, uint32_t sequence) {
     if (atomic_fetch_add(&failures, 1) < 8) fprintf(stderr, "%s at %u\n", what, sequence);
 }

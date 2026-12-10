@@ -17,7 +17,7 @@ keyboard events.
 | Press & hold 1 finger (~0.24 s), then drag | Box-select units inside the marquee. |
 | Hold & drag while placing a building, then release | Locks the building at the touch spot, rotates its facing direction while you drag, and builds on release if valid. Quick tap places at default facing; dragging onto the HUD or adding a second finger cancels without building. |
 | Pinch or deliberately twist with two fingers on the world | Zoom or rotate the camera (rotation starts after about 8 degrees of twist; two-finger drag also pans). |
-| Hold 1 finger for ~0.75 s during a cutscene | Skip skippable in-engine cutscenes. |
+| Hold 1 finger still for ~0.75 s during a cutscene | Skip skippable in-engine cutscenes. A tap on a control shown during the cutscene (such as the campaign scroll) still presses it; holding on a control skips without pressing it. |
 | Tap **G** or **F** in the shortcut HUD, then tap a unit | Guard (follow and protect) or force-attack it, even if it is your own. Without G/F, tapping your own unit selects it. |
 | Press & hold a match HUD button (~0.6 s) | Show its description (techniques, upgrades, training). Lifting after the hold does not press it. |
 | Android Back button / gesture | Maps to Escape (close dialogs, go back in menus, cancel placement, pause menu). |

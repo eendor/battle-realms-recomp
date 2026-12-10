@@ -1,6 +1,7 @@
 // Single-consumer command ring for the GL worker. See gles_queue.h.
 #include "gles_queue.h"
 #include "gles_handoff.h"
+#include "recomp_diag.h"
 
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -89,7 +90,19 @@ void gles_queue_commit(GlesCommand fn) {
     }
 }
 
+static uint64_t await_more(uint64_t consumed);
+
 static uint64_t await_work(uint64_t consumed) {
+    uint64_t available = atomic_load_explicit(&head, memory_order_acquire);
+    if (available != consumed) return available;
+    // Out of work: the time until the game sends more counts as game-bound.
+    int64_t idle_from = monotonic_ns();
+    available = await_more(consumed);
+    recomp_diag_note(DIAG_WORK_IDLE_NS, (uint64_t)(monotonic_ns() - idle_from));
+    return available;
+}
+
+static uint64_t await_more(uint64_t consumed) {
     int64_t deadline = 0;
     for (unsigned spin = 1;; ++spin) {
         uint64_t available = atomic_load_explicit(&head, memory_order_acquire);

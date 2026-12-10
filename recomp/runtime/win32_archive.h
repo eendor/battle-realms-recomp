@@ -7,7 +7,8 @@
 typedef struct Win32Archive Win32Archive;
 
 // An immutable, read-only packaged archive with its own file position.
-Win32Archive *win32_archive_map(int fd);
+// `path` names the file for the read-ahead record (archive_warm.h).
+Win32Archive *win32_archive_map(int fd, const char *path);
 void win32_archive_retain(Win32Archive *archive);
 void win32_archive_release(Win32Archive *archive);
 ssize_t win32_archive_read(Win32Archive *archive, void *out, uint32_t count);

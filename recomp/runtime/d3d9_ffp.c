@@ -4,6 +4,9 @@
 #include "recomp_profile.h"
 
 #include <android/log.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -434,6 +437,120 @@ GLuint d3d_link_program(const char *vertex, const char *fragment) {
     return program;
 }
 
+// Programs used in earlier sessions, saved under the app cache and built at the
+// first draw of the next one (the boot screen), so a battle does not pause to
+// compile the shader for an effect seen before. With ANGLE's blob cache or
+// Android's own shader cache, that build mostly loads a stored binary.
+enum { WARM_MAX = 256, WARM_VERSION = 1 };
+static pthread_mutex_t warm_lock = PTHREAD_MUTEX_INITIALIZER;
+static ProgramKey warm_keys[WARM_MAX];
+static unsigned warm_count;
+static bool warm_loaded, warm_save_pending;
+
+typedef struct {
+    char magic[4];
+    uint32_t version, key_size, stages, count;
+    uint64_t checksum;
+} WarmHeader;
+
+static uint64_t warm_checksum(const void *data, size_t size) {
+    uint64_t hash = 0xcbf29ce484222325ull;
+    const uint8_t *p = data;
+    for (size_t i = 0; i < size; ++i) hash = (hash ^ p[i]) * 0x100000001b3ull;
+    return hash;
+}
+
+static bool warm_path(char *out, size_t size, const char *suffix) {
+#ifdef RECOMP_PACKAGED_GPU
+    const char *dir = gles_provider_cache_dir();
+    return dir && dir[0] && snprintf(out, size, "%s/ffp-programs.bin%s", dir, suffix) < (int)size;
+#else
+    (void)out; (void)size; (void)suffix;
+    return false;
+#endif
+}
+
+// Called with warm_lock held.
+static void warm_load(void) {
+    warm_loaded = true;
+    char path[512];
+    if (!warm_path(path, sizeof(path), "")) return;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return;
+    WarmHeader h;
+    static ProgramKey keys[WARM_MAX];
+    if (read(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) && !memcmp(h.magic, "BRFP", 4) &&
+        h.version == WARM_VERSION && h.key_size == sizeof(ProgramKey) &&
+        h.stages == D3D_STAGES && h.count <= WARM_MAX) {
+        size_t bytes = h.count * sizeof(ProgramKey);
+        if (read(fd, keys, bytes) == (ssize_t)bytes && warm_checksum(keys, bytes) == h.checksum) {
+            for (unsigned i = 0; i < h.count; ++i)
+                if (keys[i].stages <= D3D_STAGES) warm_keys[warm_count++] = keys[i];
+        }
+    }
+    close(fd);
+}
+
+static void *warm_save(void *unused) {
+    (void)unused;
+    sleep(2);  // gather the programs a new scene builds together
+    static ProgramKey keys[WARM_MAX];
+    pthread_mutex_lock(&warm_lock);
+    unsigned count = warm_count;
+    memcpy(keys, warm_keys, count * sizeof(ProgramKey));
+    warm_save_pending = false;
+    pthread_mutex_unlock(&warm_lock);
+    char path[512], temp[520];
+    if (!warm_path(path, sizeof(path), "") || !warm_path(temp, sizeof(temp), ".tmp")) return NULL;
+    WarmHeader h = { {'B', 'R', 'F', 'P'}, WARM_VERSION, sizeof(ProgramKey), D3D_STAGES, count,
+                     warm_checksum(keys, count * sizeof(ProgramKey)) };
+    int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    bool ok = write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h) &&
+              write(fd, keys, count * sizeof(ProgramKey)) == (ssize_t)(count * sizeof(ProgramKey));
+    ok = fsync(fd) == 0 && ok;
+    if (close(fd) != 0) ok = false;
+    if (!ok || rename(temp, path) != 0) unlink(temp);
+    return NULL;
+}
+
+static void warm_record(const ProgramKey *k) {
+    pthread_mutex_lock(&warm_lock);
+    if (!warm_loaded) warm_load();
+    // Same comparison as find_program: disabled stages don't affect GLSL.
+    size_t size = offsetof(ProgramKey, stage) + k->stages * sizeof(k->stage[0]);
+    for (unsigned i = 0; i < warm_count; ++i)
+        if (warm_keys[i].stages == k->stages && !memcmp(&warm_keys[i], k, size)) {
+            pthread_mutex_unlock(&warm_lock);
+            return;
+        }
+    if (warm_count < WARM_MAX) {
+        warm_keys[warm_count++] = *k;
+        if (!warm_save_pending) {
+            pthread_t thread;
+            pthread_attr_t attr;
+            pthread_attr_init(&attr);
+            pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+            warm_save_pending = pthread_create(&thread, &attr, warm_save, NULL) == 0;
+            pthread_attr_destroy(&attr);
+        }
+    }
+    pthread_mutex_unlock(&warm_lock);
+}
+
+static Program *find_program(D3dDevice *dev, const ProgramKey *k);
+
+static void warm_programs(D3dDevice *dev) {
+    static ProgramKey keys[WARM_MAX];
+    pthread_mutex_lock(&warm_lock);
+    if (!warm_loaded) warm_load();
+    unsigned count = warm_count;
+    memcpy(keys, warm_keys, count * sizeof(ProgramKey));
+    pthread_mutex_unlock(&warm_lock);
+    for (unsigned i = 0; i < count; ++i) find_program(dev, &keys[i]);
+    if (count) recomp_android_log(ANDROID_LOG_INFO, "recomp", "Prebuilt %u shader programs", count);
+}
+
 static uint32_t hash_key(const ProgramKey *k, size_t size) {
     uint32_t hash = 2166136261u;
     const uint8_t *bytes = (const uint8_t *)k;
@@ -442,8 +559,11 @@ static uint32_t hash_key(const ProgramKey *k, size_t size) {
 }
 
 static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
-    if (!dev->programs) dev->programs = calloc(1, sizeof(*dev->programs));
-    if (!dev->programs) return NULL;
+    if (!dev->programs) {
+        dev->programs = calloc(1, sizeof(*dev->programs));
+        if (!dev->programs) return NULL;
+        warm_programs(dev);
+    }
     // The header includes the stage count. Disabled stages don't affect GLSL.
     size_t size = offsetof(ProgramKey, stage) + k->stages * sizeof(k->stage[0]);
     Program *last = dev->programs->last;
@@ -483,6 +603,7 @@ static Program *find_program(D3dDevice *dev, const ProgramKey *k) {
         }
     }
     memcpy(&p->key, k, sizeof(*k));
+    if (p->handle) warm_record(k);
     p->next = *head;
     *head = p;
     dev->programs->last = p;

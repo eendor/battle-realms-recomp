@@ -8,6 +8,7 @@
 #include "gles_extensions.h"
 #include "android_perfhint.h"
 #include "recomp_profile.h"
+#include "recomp_diag.h"
 
 #include <EGL/egl.h>
 #include <android/log.h>
@@ -435,7 +436,13 @@ int gles_end_present(uint64_t frame, int width, int height) {
         glFlush();
         return 1;
     }
-    if (eglSwapBuffers(display, onscreen)) {
+    struct timespec swap_from, swap_to;
+    clock_gettime(CLOCK_MONOTONIC, &swap_from);
+    EGLBoolean swapped = eglSwapBuffers(display, onscreen);
+    clock_gettime(CLOCK_MONOTONIC, &swap_to);
+    recomp_diag_note(DIAG_WORK_SWAP_NS, (uint64_t)((swap_to.tv_sec - swap_from.tv_sec) * 1000000000LL +
+                                                   (swap_to.tv_nsec - swap_from.tv_nsec)));
+    if (swapped) {
 #ifdef RECOMP_PACKAGED_GPU
         if (frame == 1) gles_provider_finish_trial();
 #endif

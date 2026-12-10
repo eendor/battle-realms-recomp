@@ -1260,13 +1260,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private static int[] parseVersionNumbers(String version) {
-        int[] nums = new int[]{0, 0, 0};
+        // Four parts, so a point release such as 0.11.2.1 is newer than 0.11.2.
+        int[] nums = new int[]{0, 0, 0, 0};
         if (version == null) return nums;
-        Matcher m = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?").matcher(version);
+        Matcher m = Pattern.compile("(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(?:\\.(\\d+))?").matcher(version);
         if (m.find()) {
-            nums[0] = Integer.parseInt(m.group(1));
-            if (m.group(2) != null) nums[1] = Integer.parseInt(m.group(2));
-            if (m.group(3) != null) nums[2] = Integer.parseInt(m.group(3));
+            for (int i = 0; i < 4; ++i)
+                if (m.group(i + 1) != null) nums[i] = Integer.parseInt(m.group(i + 1));
         }
         return nums;
     }
@@ -1274,7 +1274,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static boolean isNewerVersion(String remoteTag, String localVersion) {
         int[] r = parseVersionNumbers(remoteTag);
         int[] l = parseVersionNumbers(localVersion);
-        for (int i = 0; i < 3; ++i) {
+        for (int i = 0; i < 4; ++i) {
             if (r[i] != l[i]) return r[i] > l[i];
         }
         return false;

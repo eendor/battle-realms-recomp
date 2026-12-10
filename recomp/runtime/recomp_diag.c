@@ -47,6 +47,8 @@ static int64_t  g_last_flush_ns;
 #define UPLOAD_HEAVY_BYTES (4u << 20)
 static _Atomic uint64_t g_frame_work[DIAG_WORK_KINDS];
 static uint64_t g_slow_shader, g_slow_readback, g_slow_upload, g_slow_unexplained;
+// Slow frames left unexplained above, split by where the time went.
+static uint64_t g_slow_disk, g_slow_game, g_slow_gpu;
 static uint64_t g_total_shaders, g_total_readbacks;
 
 static uint64_t g_live_frames;
@@ -133,7 +135,9 @@ static void publish_locked(bool wait) {
             "Stutter Frames (>33ms / >50ms): %" PRIu64 " / %" PRIu64 "\n"
             "Avg Draw Calls/Frame: %.1f (recent %.1f)\n"
             "Recent gameplay zoom (100%% = farthest): %s\n"
-            "Slow (>50ms) frames with shader compile / GPU readback / >4MiB upload / none: "
+            "Slow (>50ms) frames with shader compile / GPU readback / >4MiB upload: "
+            "%" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n"
+            "Other slow frames by wait (file reads / game thread / GPU / other): "
             "%" PRIu64 " / %" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n"
             "Shader programs built: %" PRIu64 ", GPU readbacks: %" PRIu64 "\n"
             "--- Cache Status ---\n"
@@ -151,7 +155,8 @@ static void publish_locked(bool wait) {
             session_max_ms,
             g_stutter_frames_33ms, g_stutter_frames_50ms,
             avg_draws_all, g_last_avg_draws, g_last_zoom,
-            g_slow_shader, g_slow_readback, g_slow_upload, g_slow_unexplained,
+            g_slow_shader, g_slow_readback, g_slow_upload,
+            g_slow_disk, g_slow_game, g_slow_gpu, g_slow_unexplained,
             g_total_shaders, g_total_readbacks,
             g_cache_status[0], g_cache_status[1],
             g_stop_reason, g_stop_detail[0] ? g_stop_detail : "(running / clean exit)");
@@ -201,7 +206,13 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         if (work[DIAG_WORK_SHADER]) { ++g_slow_shader; explained = true; }
         if (work[DIAG_WORK_READBACK]) { ++g_slow_readback; explained = true; }
         if (work[DIAG_WORK_UPLOAD_BYTES] > UPLOAD_HEAVY_BYTES) { ++g_slow_upload; explained = true; }
-        if (!explained) ++g_slow_unexplained;
+        if (!explained) {
+            uint64_t dt = (uint64_t)dt_ns;
+            if (work[DIAG_WORK_DISK_NS] * 4 > dt) ++g_slow_disk;          // a quarter of it reading files
+            else if (work[DIAG_WORK_IDLE_NS] * 2 > dt) ++g_slow_game;     // GL thread mostly waiting for the game
+            else if (work[DIAG_WORK_SWAP_NS] * 2 > dt) ++g_slow_gpu;      // mostly waiting for the GPU
+            else ++g_slow_unexplained;
+        }
     }
     // Short window for the on-screen FPS counter.
     ++g_live_frames;

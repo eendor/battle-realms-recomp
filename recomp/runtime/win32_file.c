@@ -10,6 +10,7 @@
 #include "win32_abi.h"
 #include "win32_archive.h"
 #include "recomp_profile.h"
+#include "recomp_diag.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -20,6 +21,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 uint32_t guest_alloc_zeroed(uint32_t size);
@@ -329,7 +331,7 @@ static void do_create_file(Cpu *cpu, const char *path, uint32_t access,
     // Only the synchronous read-only data path. Ordinary files, writable
     // handles, and mmap failures retain the kernel read/lseek behavior.
     Win32Archive *archive = h2o && access == GENERIC_READ && disposition == OPEN_EXISTING &&
-                            !(flags & 0x40000000u) ? win32_archive_map(fd) : NULL;
+                            !(flags & 0x40000000u) ? win32_archive_map(fd, path) : NULL;
     uint32_t handle = archive ? win32_handle_create_archive(fd, archive)
                               : win32_handle_create_file(fd);
     if (handle == INVALID_HANDLE_VALUE) {
@@ -394,7 +396,12 @@ WIN32_IMPORT(kernel32, ReadFile) {
         recomp_boot_count(BOOT_H2O_READ, 1);
         recomp_boot_count(BOOT_H2O_BYTES, (uint64_t)got);
     } else {
+        struct timespec from, to;
+        clock_gettime(CLOCK_MONOTONIC, &from);
         got = read(fd, guest_ptr(buffer), count);
+        clock_gettime(CLOCK_MONOTONIC, &to);
+        recomp_diag_note(DIAG_WORK_DISK_NS, (uint64_t)((to.tv_sec - from.tv_sec) * 1000000000LL +
+                                                       (to.tv_nsec - from.tv_nsec)));
     }
     if (got < 0) {
         win32_set_last_error(ERROR_ACCESS_DENIED);

@@ -31,6 +31,9 @@ unaffiliated with Ed Del Castillo or Liquid Entertainment.
 
 You supply the PC game folder on your phone. BYO reads it in place without downloading the base game or making a second copy. Imported mods are kept separately in app storage.
 
+> [!NOTE]
+> **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 removes the two v0.11.4 additions behind that block and installs normally. If Play Protect blocks a release, report the exact message in an issue.
+
 ## Download (Bring-Your-Own-Folder Edition)
 
 - **[BattleRealmsRecomp-v0.11.5-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
@@ -85,41 +88,25 @@ edges.
 
 ## What's new in v0.11.5-byo-folder
 
-- **Play Protect.** v0.11.4 was blocked by Play Protect ("Harmful app blocked"); v0.11.3 was not. Of the two v0.11.4 additions that touch Android, this release removes both: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. The report keeps peak memory (from `getrusage`) and every other v0.11.4 line. The APKs are signed with the same key as v0.11.3 and earlier, so they update in place. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
-- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC (the game's own double-click handler). Further quick taps keep running. A double right click with a mouse also runs.
-- **Mouse (#32):**
-  - A right click while an ability or command cursor is armed now cancels it, as on PC. Before, it was sent as an order. If that order had no valid target, the cursor stayed armed, every left click then became an order too, and nothing could be selected.
-  - Pushing the pointer past the edge of the game image (black bars or a display cutout) keeps the game cursor on that edge, so the camera scrolls. Before, the cursor was cleared there and edge scrolling stopped.
+- **Heavy scenes:** at the farthest zoom in a large battle, the game can issue over 900 draw calls per frame. On a Mali-G76 phone the frame rate there fell to about 60 FPS. Two changes reduce the work per frame:
+  - **Render state:** when a draw changes blending, depth, stencil or culling, the port now sends only the settings that changed, instead of all of them (about 20 GL calls).
+  - **CPU cores:** the archive read-ahead, shader-cache, diagnostics and freeze-watchdog threads no longer run on the fast CPU cores kept for the game and GL threads. On phones with only two fast cores they competed with the game for them.
 
-### Included from v0.11.4-byo-folder
+  These changes have not yet been measured on a handset. The diagnostics report has a new **Recent frame split** line: how long the GL thread was busy per frame, and how long the game thread waited for it. It shows which thread limits a heavy scene.
+- **Play Protect:** v0.11.4 was blocked ("Harmful app blocked"); v0.11.3 was not. This release removes the two v0.11.4 additions that query the system: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. Peak memory now comes from `getrusage`. The APKs are signed with the same key as v0.11.3, and the app no longer allows unencrypted (HTTP) connections.
+- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC. Further quick taps keep running. A double right click with a mouse also runs.
+- **Mouse (#32):** a right click while an ability or command cursor is armed now cancels it, as on PC; before, an armed cursor could turn every left click into an order so nothing could be selected. Pushing the pointer past the edge of the game image (black bars or a display cutout) now keeps the cursor on that edge, so the camera scrolls.
+- **Memory (#31):** when the game's 384 MB main heap fills (for example a modded 8-player match on a 512×512 map), it continues into 288 MB of unused address space instead of failing. The report shows heap use and freezes (no frame for 5 s).
 
-- **Large modded matches (#31).** The game is a 32-bit program. On Windows it can use about 2 GB; this port gave its main heap a fixed 384 MB, which a modded match with 8 players on a 512×512 map can outgrow. The session then froze. The heap now continues into two unused parts of the game's address space (240 MB and 48 MB, 672 MB in total). Start-up and the boot caches still use only the original heap, so existing caches stay valid.
-- **Diagnostics.** The report now shows memory use (game heap, extra heap, failed game allocations, app memory and peak) and freezes. When no frame is drawn for 5 s in the foreground, the report is saved at once and every 5 s after, with how long the freeze lasted, what the game thread is waiting for and the GL command being run. It also shows how Android says the previous session ended (Android 11 and later), such as low memory, a native crash or not responding.
+If you installed v0.11.5 before it was re-released with the frame-rate changes, install it again from the links above.
 
-### Included from v0.11.3-byo-folder
+## Controls
 
-The v0.11.2.1 build, renumbered to match the standard release.
-
-- **Remaining slow frames.** Shader programs built in earlier sessions are rebuilt at the first draw (the boot screen) instead of when an effect first appears. The game also records which parts of each archive it reads, and the next session reads those parts into memory in the background (at most 160 MB per archive, 512 MB in total), so a first read in a battle does not wait for flash. Diagnostics now split other slow frames into file reads, game thread, GPU and other. On a Mali-G76 phone (ANGLE/Vulkan, 2280×1026), the first v0.11.2 build averaged 140.6 FPS with a 99th-percentile frame of 18 ms, against 44.1 FPS and 64 ms under v0.11.1.
-- **Main menu labels (#28).** On screens wider than 16:9 the labels sat right of their icons and crept toward the centre each time you returned to the menu. They are now placed from their original positions, centred under the icons.
-- **Campaign cutscenes (#30).** While a cutscene could be skipped, every touch became a skip attempt, so buttons on panels shown during it (such as the campaign scroll) could not be tapped. Taps now reach the control; holding still for 0.75 s still skips.
-
-### Included from v0.11.2-byo-folder
-
-- **Frame rate in battles.** When the game updates the fog of war, it refreshes a small texture once for each unit. Each refresh copied the texture with `UpdateSurface`, which made the game wait for the GPU to finish all queued drawing, so a large battle meant many waits in one frame. The copy now runs in the game's own copy of the texture and is uploaded with the next draw. On ANGLE/Vulkan, the streaming vertex buffers place their fences once per frame instead of ending the render pass in the middle of a frame. ANGLE also keeps compiled shaders and Vulkan pipelines in the app cache between sessions (at most 96 MB). Render resolution and the FPS limit are unchanged. These changes have not been measured on a handset.
-- **Guard and Force Attack.** After **G** or **F**, the next tap is an order even on your own unit; before, that tap selected the unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next. The original game has no order to attack bare ground, and this port does not add one. G and F are in the BYO-Folder+HUD shortcut HUD; with a hardware keyboard the keys work in both editions.
-- **Reading buttons.** Press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press it.
-- **Mouse.** Left drag draws a selection box at once, left click selects, right click orders, middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
-
-### Included from v0.11.1-byo-folder
-
-- The game thread no longer waits for the GL thread after every draw call. Draws, clears and presents are queued and drawn while the game prepares the next frame, at most one frame ahead. Texture, vertex and index data are copied into the queue when the game submits them, so the GL thread never reads memory the game may still change. Fixed-function shaders blend colors at medium precision (texture coordinates, clip planes and fog stay at high precision) and skip unused vertex outputs, and whole-target clears no longer use a scissor. Render resolution is unchanged. Updating switches a saved VSync limit to Unlimited once; numeric caps are kept. These changes have not yet been measured on a handset.
-
-### Included from v0.11-byo-folder
-
-- Import one data pack for the next session without overwriting the original folder. BYO-Folder still boots directly after setup.
-- Both editions now expose 60%, 75%, native or automatic render resolution, frame-time diagnostics, and an FPS limit in **Display settings**. Unlimited is the default. A render-thread handoff fix addresses a startup stall.
-- Improved mouse and keyboard event handling. **Display settings → Test mouse and keyboard** reports the events Android delivers. The APKs include ANGLE/Vulkan and Mesa Zink, with Android GLES as the fallback. **Display settings → Graphics driver** selects the provider for the next game start. Diagnostics report the renderer, frame times and zoom range. See the [standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11-recomp) for the handset measurement.
+- **Orders:** tap terrain or a target with units selected for the contextual order. Tap the same spot again within 0.4 s (or double right click) to repeat it as a run.
+- **Guard and Force Attack:** after **G** or **F**, the next tap is an order even on your own unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next. The original game has no order to attack bare ground. Both buttons are in the BYO-Folder+HUD shortcut HUD; with a hardware keyboard the G and F keys work in both editions.
+- **Reading buttons:** press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press it.
+- **Mouse:** left click selects, left drag draws a selection box, right click orders (and cancels an armed ability cursor), middle drag pans, and the wheel zooms. Pushing the pointer to the screen edge scrolls the camera. While placing a building, the outline follows the pointer and left click places it.
+- **Settings:** **Display settings** has 60%, 75%, native or automatic render resolution, an FPS limit (Unlimited by default), the graphics driver (ANGLE/Vulkan, Mesa Zink or Android GLES), **Test mouse and keyboard**, and **Share performance diagnostics**.
 
 ## Building from source
 

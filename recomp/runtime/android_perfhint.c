@@ -110,7 +110,7 @@ void recomp_perfhint_set_target_ns(int64_t target_ns) {
 // running the guest thread on a little core 41% of the time while the GL
 // thread held a big core. Pinning both to the big cores fixes that.
 static pthread_once_t g_fast_once = PTHREAD_ONCE_INIT;
-static cpu_set_t g_fast_set, g_all_set;
+static cpu_set_t g_fast_set, g_all_set, g_gl_set;
 static bool g_fast_valid;
 static atomic_bool g_pinned_any;
 
@@ -139,12 +139,13 @@ static void probe_fast_cpus(void) {
     }
     CPU_ZERO(&g_fast_set);
     CPU_ZERO(&g_all_set);
-    int fast = 0;
+    int fast = 0, reserved = -1;
     char list[160] = "";
     for (int i = 0; i < n; ++i) {
         CPU_SET(i, &g_all_set);
         if (capacity[i] * 2 <= top) continue;  // little cores: at most half the top capacity
         CPU_SET(i, &g_fast_set);
+        if (capacity[i] == top) reserved = i;   // the last of the fastest cores
         size_t used = strlen(list);
         snprintf(list + used, sizeof(list) - used, "%s%d", fast ? "," : "", i);
         fast++;
@@ -152,17 +153,23 @@ static void probe_fast_cpus(void) {
     // The two synchronous render threads cannot hand off efficiently if both
     // are confined to one fast core. Leave those devices to the scheduler.
     g_fast_valid = fast >= 2 && fast < n;
-    __android_log_print(ANDROID_LOG_INFO, "recomp", "CPU capacity %ld..%ld: %s%s", low, top,
+    // The game thread limits busy scenes. The GL thread and every driver
+    // thread it starts (shader compilers, Vulkan submission) stay off one
+    // fastest core, so the game thread always has a fast core to itself and
+    // can still use the others when they are idle.
+    g_gl_set = g_fast_set;
+    if (g_fast_valid && reserved >= 0) CPU_CLR(reserved, &g_gl_set);
+    __android_log_print(ANDROID_LOG_INFO, "recomp", "CPU capacity %ld..%ld: %s%s; core %d kept for the game thread", low, top,
                         g_fast_valid ? "guest and GL threads prefer big cores " : "threads not pinned",
-                        g_fast_valid ? list : "");
+                        g_fast_valid ? list : "", g_fast_valid ? reserved : -1);
 }
 
-void recomp_cpu_prefer_fast(int tid) {
+static void prefer(int tid, const cpu_set_t *set) {
     pthread_once(&g_fast_once, probe_fast_cpus);
     if (!g_fast_valid || tid < 0) return;
     // A failure (cores offline, restricted cpuset) leaves the old mask in
     // place; callers retry periodically.
-    if (sched_setaffinity(tid, sizeof(g_fast_set), &g_fast_set) == 0) {
+    if (sched_setaffinity(tid, sizeof(*set), set) == 0) {
         atomic_store_explicit(&g_pinned_any, true, memory_order_release);
         return;
     }
@@ -172,6 +179,9 @@ void recomp_cpu_prefer_fast(int tid) {
         __android_log_print(ANDROID_LOG_INFO, "recomp", "Big-core affinity unavailable (errno %d)", errno);
     }
 }
+
+void recomp_cpu_prefer_fast(int tid) { prefer(tid, &g_fast_set); }
+void recomp_cpu_prefer_fast_gl(int tid) { prefer(tid, &g_gl_set); }
 
 void recomp_cpu_allow_all(void) {
     // A new thread inherits its creator's mask, so without this every thread
@@ -185,5 +195,6 @@ void recomp_perfhint_register_thread(void) {}
 void recomp_perfhint_frame_done(int64_t work_duration_ns) { (void)work_duration_ns; }
 void recomp_perfhint_set_target_ns(int64_t target_ns) { (void)target_ns; }
 void recomp_cpu_prefer_fast(int tid) { (void)tid; }
+void recomp_cpu_prefer_fast_gl(int tid) { (void)tid; }
 void recomp_cpu_allow_all(void) {}
 #endif

@@ -114,6 +114,7 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 <img align="right" src="https://media.giphy.com/media/14cix8XqL8Rt6w/200.gif" width="180" alt="Rocket launch">
 
+- 🎯 **Fast core for the game:** in busy scenes such as the burning huts in Kenji's first journey, the game thread limits the frame rate (about 11 ms per frame, against 6 ms for graphics). The game and GL threads shared the same fast CPU cores, and GPU driver threads started later (shader compilers, Vulkan submission) inherited that pinning, so all of them competed with the game. The fastest core is now kept for the game thread: the GL thread and every thread it starts stay off it, and the game thread can still use the other fast cores when they are idle.
 - 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
 - ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
 

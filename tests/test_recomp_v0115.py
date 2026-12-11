@@ -68,6 +68,13 @@ class HeavySceneFrames(unittest.TestCase):
         self.assertIn("Recent frame split: GL thread busy %.1f ms, game thread waiting for GL %.1f ms", diag)
         self.assertIn("recomp_diag_note(DIAG_WORK_GAME_WAIT_NS", (RUNTIME / "gles_queue.c").read_text(encoding="utf-8"))
 
+    def test_game_thread_keeps_the_fastest_core(self):
+        hint = (RUNTIME / "android_perfhint.c").read_text(encoding="utf-8")
+        self.assertIn("if (g_fast_valid && reserved >= 0) CPU_CLR(reserved, &g_gl_set);", hint)
+        present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
+        self.assertIn("recomp_cpu_prefer_fast_gl(0);", present)
+        self.assertIn("recomp_cpu_prefer_fast(gles_last_submitter_tid());", present)
+
     def test_background_threads_leave_the_big_cores(self):
         for name, entry in (("recomp_diag.c", "static void *report_writer(void *unused) {"),
                             ("recomp_diag.c", "static void *freeze_watchdog(void *unused) {"),

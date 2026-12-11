@@ -133,10 +133,18 @@ edges.
 
 ## 🆕 What's new in v0.11.6-byo-folder
 
-- 🔥 **Full CPU speed with Unlimited FPS:** the port tells Android's performance hints (ADPF) which frame time to aim for. With the FPS limit on Unlimited it asked for 16.7 ms, so whenever frames finished sooner, Android could lower the CPU clocks until they took about that long. That held Unlimited at about 60 FPS and let busy scenes such as the burning huts in Kenji's first journey fall below 60 while the clocks ramped back up. Unlimited now asks for the shortest target (4 ms); VSync and the fixed caps keep their own frame times. On phones without ADPF this changes nothing.
-- 🎯 **Fast core for the game:** in busy scenes such as the burning huts in Kenji's first journey, the game thread limits the frame rate (about 11 ms per frame, against 6 ms for graphics). The game and GL threads shared the same fast CPU cores, and GPU driver threads started later (shader compilers, Vulkan submission) inherited that pinning, so all of them competed with the game. The fastest core is now kept for the game thread: the GL thread and every thread it starts stay off it, and the game thread can still use the other fast cores when they are idle.
-- 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
-- ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
+- ⏪ **v0.11.2.1 frame rate:** v0.11.4–v0.11.6 builds ran slower than v0.11.2 and v0.11.2.1 in busy scenes, such as the burning huts in Kenji's first journey. All of the performance code is back to exactly what v0.11.2.1 shipped:
+  - the render queue and the Direct3D 9 → OpenGL ES layer;
+  - frame pacing and the CPU performance hints;
+  - CPU core pinning and background threads.
+
+  The game code itself is the same as in every release since v0.11.
+- ✅ **Fixes kept from v0.11.4–v0.11.6:**
+  - **Run orders (#33):** tap the same spot again (or double right click) to run.
+  - **Mouse (#32):** right click cancels an armed ability cursor, and edge scrolling works at the screen edge.
+  - **Large modded matches (#31):** extra game heap when the 384 MB heap fills.
+  - **Diagnostics:** memory lines and freeze detection (no frame for 5 s).
+  - **Play Protect:** the fix for the "Harmful app blocked" message, with the same signing key as v0.11.3.
 
 ## 🎮 Controls
 

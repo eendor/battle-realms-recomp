@@ -5,6 +5,7 @@
 
 #include <android/log.h>
 #include <dlfcn.h>
+#include <sys/resource.h>
 #include <inttypes.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -97,17 +98,10 @@ static void describe_code(uintptr_t address, char *out, size_t size) {
     } else snprintf(out, size, "%#lx", (unsigned long)address);
 }
 
-static void read_process_memory(unsigned *rss_mb, unsigned *peak_mb) {
-    *rss_mb = *peak_mb = 0;
-    FILE *status = fopen("/proc/self/status", "r");
-    if (!status) return;
-    char line[128];
-    unsigned long kb;
-    while (fgets(line, sizeof(line), status)) {
-        if (sscanf(line, "VmRSS: %lu", &kb) == 1) *rss_mb = (unsigned)(kb >> 10);
-        else if (sscanf(line, "VmHWM: %lu", &kb) == 1) *peak_mb = (unsigned)(kb >> 10);
-    }
-    fclose(status);
+// Peak resident memory of the app, from the kernel's resource accounting.
+static unsigned peak_memory_mb(void) {
+    struct rusage usage;
+    return getrusage(RUSAGE_SELF, &usage) == 0 ? (unsigned)(usage.ru_maxrss >> 10) : 0;
 }
 
 static DiagReport pending_report;
@@ -160,8 +154,7 @@ static void publish_locked(bool wait) {
     double avg_draws_all = g_total_frames ? (double)g_total_draws / (double)g_total_frames : 0.0;
     GuestHeapUsage heap;
     guest_heap_usage(&heap);
-    unsigned rss_mb, peak_mb;
-    read_process_memory(&rss_mb, &peak_mb);
+    unsigned peak_mb = peak_memory_mb();
     char freeze[400];
     if (!g_freezes) snprintf(freeze, sizeof(freeze), "none");
     else snprintf(freeze, sizeof(freeze), "%" PRIu64 ", longest %.1f s; %s %.1f s: %s",
@@ -192,7 +185,7 @@ static void publish_locked(bool wait) {
             "--- Memory ---\n"
             "Game heap: %u / %u MiB, extra heap: %u / %u MiB\n"
             "Failed game allocations: %u (largest %u KiB), failed VirtualAlloc: %u\n"
-            "App memory: %u MiB (peak %u MiB)\n"
+            "App memory peak: %u MiB\n"
             "Freezes (no frame for 5 s): %s\n"
             "--- Cache Status ---\n"
             "workbook.cache: %s\n"
@@ -215,7 +208,7 @@ static void publish_locked(bool wait) {
             heap.main_used >> 20, heap.main_capacity >> 20,
             heap.extra_used >> 20, heap.extra_capacity >> 20,
             heap.failures, heap.largest_failure >> 10, win32_virtual_alloc_failures(),
-            rss_mb, peak_mb, freeze,
+            peak_mb, freeze,
             g_cache_status[0], g_cache_status[1],
             g_stop_reason, g_stop_detail[0] ? g_stop_detail : "(running / clean exit)");
     if (!writer_started) {

@@ -85,7 +85,7 @@ edges.
 
 ## What's new in v0.11.5-byo-folder
 
-- **Play Protect.** Earlier APKs were signed with a development (debug) key, and they ask for all-files access and permission to install updates. Play Protect treats unknown, debug-signed apps with those permissions as risky. From v0.11.5 the APKs are signed with a dedicated release key. Android 9 and later use it through APK signature rotation, so an installed v0.11.4 or earlier updates in place, keeping settings and saves. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
+- **Play Protect.** v0.11.4 was blocked by Play Protect ("Harmful app blocked"); v0.11.3 was not. Of the two v0.11.4 additions that touch Android, this release removes both: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. The report keeps peak memory (from `getrusage`) and every other v0.11.4 line. The APKs are signed with the same key as v0.11.3 and earlier, so they update in place. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
 - **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC (the game's own double-click handler). Further quick taps keep running. A double right click with a mouse also runs.
 - **Mouse (#32):**
   - A right click while an ability or command cursor is armed now cancels it, as on PC. Before, it was sent as an order. If that order had no valid target, the cursor stayed armed, every left click then became an order too, and nothing could be selected.

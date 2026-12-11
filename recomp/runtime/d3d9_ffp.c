@@ -873,109 +873,73 @@ static void capability(GLenum cap, bool enabled) {
     else glDisable(cap);
 }
 
-// Applies only the GL state that differs from what this function last set.
-// Heavy scenes alternate blend, depth and stencil settings between hundreds
-// of draws; re-sending all ~20 calls for any change cost ANGLE validation and
-// pipeline lookups on every one. Code that changes GL state elsewhere clears
-// gl_raster_valid (d3d_invalidate_gl_cache), which re-applies everything.
 static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
     const D3dState *s = &dev->rstate;
     const uint32_t *r = s->rs;
     const D3dViewport *v = &s->viewport;
-    enum { ZENABLE, ZWRITE, SRCBLEND, DSTBLEND, CULL, ZFUNC, DITHER, BLEND,
-           STENCIL, SFAIL, SZFAIL, SPASS, SFUNC, SREF, SMASK, SWMASK,
-           COLORWRITE, BLENDOP, SCISSOR, SLOPEBIAS, TWOSIDED, BLENDFACTOR, DEPTHBIAS, SEPALPHA,
-           CCW_SFAIL, CCW_SZFAIL, CCW_SPASS, CCW_SFUNC, SNAP_WORDS };
-    uint32_t snap[SNAP_WORDS] = {
+    uint32_t snap[24] = {
         r[7], r[14], r[19], r[20], r[22], r[23], r[26], r[27],
         r[52], r[53], r[54], r[55], r[56], r[57], r[58], r[59],
         r[168], r[171], r[174], r[175], r[185], r[193], r[195],
-        (r[206] ? ((r[207] & 255u) | ((r[208] & 255u) << 8) | ((r[209] & 255u) << 16) | 0x80000000u) : 0u),
-        r[186], r[187], r[188], r[189]
+        (r[206] ? ((r[207] & 255u) | ((r[208] & 255u) << 8) | ((r[209] & 255u) << 16) | 0x80000000u) : 0u)
     };
-    _Static_assert(sizeof(snap) == sizeof(dev->gl_rs_cached), "raster snapshot size");
-    const uint32_t *o = dev->gl_rs_cached;
-    bool all = !dev->gl_raster_valid;
-    bool viewport_changed = all || memcmp(&dev->gl_viewport, v, sizeof(*v)) != 0;
-    bool scissor_changed = all || memcmp(&dev->gl_scissor, &s->scissor, sizeof(s->scissor)) != 0;
-    if (!all && !viewport_changed && dev->gl_depth_buf == depth_buffer &&
-        dev->gl_has_alpha == has_alpha && (!r[174] || !scissor_changed) &&
-        memcmp(o, snap, sizeof(snap)) == 0)
+    if (dev->gl_raster_valid &&
+        dev->gl_depth_buf == depth_buffer &&
+        dev->gl_has_alpha == has_alpha &&
+        memcmp(&dev->gl_viewport, v, sizeof(*v)) == 0 &&
+        (!r[174] || memcmp(&dev->gl_scissor, &s->scissor, sizeof(s->scissor)) == 0) &&
+        memcmp(dev->gl_rs_cached, snap, sizeof(snap)) == 0 &&
+        (!r[52] || !r[185])) {
         return;
-#define CHANGED(i) (all || o[i] != snap[i])
-    if (viewport_changed) {
-        glViewport(v->x, v->y, v->width, v->height);
-        glDepthRangef(v->min_z, v->max_z);
     }
-    if (CHANGED(SCISSOR)) capability(GL_SCISSOR_TEST, r[174] != 0);
-    if (r[174] && (CHANGED(SCISSOR) || scissor_changed)) {
+    glViewport(v->x, v->y, v->width, v->height);
+    glDepthRangef(v->min_z, v->max_z);
+    capability(GL_SCISSOR_TEST, r[174] != 0);
+    if (r[174]) {
         const D3dRect *b = &s->scissor;
         glScissor(b->left, b->top, b->right > b->left ? b->right - b->left : 0,
                   b->bottom > b->top ? b->bottom - b->top : 0);
     }
-    bool depth_test = depth_buffer && r[7];
-    if (all || depth_test != (dev->gl_depth_buf && o[ZENABLE])) capability(GL_DEPTH_TEST, depth_test);
-    if (CHANGED(ZWRITE)) glDepthMask(r[14] != 0);
-    if (CHANGED(ZFUNC)) glDepthFunc(compare(r[23]));
+    capability(GL_DEPTH_TEST, depth_buffer && r[7]);
+    glDepthMask(r[14] != 0);
+    glDepthFunc(compare(r[23]));
     // Guest Y grows down; row zero is GL row zero until Present flips it.
     // A clockwise screen-space D3D triangle is therefore GL front-facing.
-    if (all) glFrontFace(GL_CCW);
-    if (CHANGED(CULL)) {
-        capability(GL_CULL_FACE, r[22] == 2 || r[22] == 3);
-        glCullFace(r[22] == 2 ? GL_FRONT : GL_BACK);
-    }
-    if (CHANGED(COLORWRITE) || dev->gl_has_alpha != has_alpha)
-        glColorMask(r[168] & 1, (r[168] & 2) != 0, (r[168] & 4) != 0, has_alpha && (r[168] & 8));
-    if (CHANGED(DITHER)) capability(GL_DITHER, r[26] != 0);
-    if (CHANGED(BLEND)) capability(GL_BLEND, r[27] != 0);
+    glFrontFace(GL_CCW);
+    capability(GL_CULL_FACE, r[22] == 2 || r[22] == 3);
+    glCullFace(r[22] == 2 ? GL_FRONT : GL_BACK);
+    glColorMask(r[168] & 1, (r[168] & 2) != 0, (r[168] & 4) != 0, has_alpha && (r[168] & 8));
+    capability(GL_DITHER, r[26] != 0);
+    capability(GL_BLEND, r[27] != 0);
     if (r[27]) {
-        // Blend parameters are only sent while blending is on, so compare
-        // against the cache only if it was on for the previous draw too.
-        bool fresh = all || !o[BLEND];
-        if (fresh || o[SRCBLEND] != snap[SRCBLEND] || o[DSTBLEND] != snap[DSTBLEND] ||
-            o[SEPALPHA] != snap[SEPALPHA]) {
-            GLenum src = blend(r[19], GL_ONE), dst = blend(r[20], GL_ZERO);
-            if (r[19] == 12) dst = GL_ONE_MINUS_SRC_ALPHA;
-            if (r[19] == 13) dst = GL_SRC_ALPHA;
-            GLenum sa = r[206] ? blend(r[207], GL_ONE) : src;
-            GLenum da = r[206] ? blend(r[208], GL_ZERO) : dst;
-            // SRC_ALPHA_SATURATE is only a valid source factor; its alpha is one.
-            if (sa == GL_SRC_ALPHA_SATURATE) sa = GL_ONE;
-            if (dst == GL_SRC_ALPHA_SATURATE) dst = GL_ONE;
-            if (da == GL_SRC_ALPHA_SATURATE) da = GL_ONE;
-            glBlendFuncSeparate(src, dst, sa, da);
-        }
-        if (fresh || o[BLENDOP] != snap[BLENDOP] || o[SEPALPHA] != snap[SEPALPHA])
-            glBlendEquationSeparate(blend_op(r[171]), blend_op(r[206] ? r[209] : r[171]));
-        if (fresh || o[BLENDFACTOR] != snap[BLENDFACTOR]) {
-            float rgba[4];
-            d3d_argb(r[193], rgba);
-            glBlendColor(rgba[0], rgba[1], rgba[2], rgba[3]);
-        }
+        GLenum src = blend(r[19], GL_ONE), dst = blend(r[20], GL_ZERO);
+        if (r[19] == 12) dst = GL_ONE_MINUS_SRC_ALPHA;
+        if (r[19] == 13) dst = GL_SRC_ALPHA;
+        GLenum sa = r[206] ? blend(r[207], GL_ONE) : src;
+        GLenum da = r[206] ? blend(r[208], GL_ZERO) : dst;
+        // SRC_ALPHA_SATURATE is only a valid source factor; its alpha is one.
+        if (sa == GL_SRC_ALPHA_SATURATE) sa = GL_ONE;
+        if (dst == GL_SRC_ALPHA_SATURATE) dst = GL_ONE;
+        if (da == GL_SRC_ALPHA_SATURATE) da = GL_ONE;
+        glBlendFuncSeparate(src, dst, sa, da);
+        glBlendEquationSeparate(blend_op(r[171]), blend_op(r[206] ? r[209] : r[171]));
+        float rgba[4];
+        d3d_argb(r[193], rgba);
+        glBlendColor(rgba[0], rgba[1], rgba[2], rgba[3]);
     }
-    bool stencil = depth_buffer && r[52];
-    bool stencil_was = !all && dev->gl_depth_buf && o[STENCIL];
-    if (all || stencil != stencil_was) capability(GL_STENCIL_TEST, stencil);
-    if (stencil) {
-        bool fresh = !stencil_was;
-        if (fresh || memcmp(o + SFAIL, snap + SFAIL, (SWMASK - SFAIL + 1) * sizeof(*o)) != 0 ||
-            o[TWOSIDED] != snap[TWOSIDED] ||
-            memcmp(o + CCW_SFAIL, snap + CCW_SFAIL, 4 * sizeof(*o)) != 0) {
-            glStencilMask(r[59]);
-            glStencilFunc(compare(r[56]), r[57], r[58]);
-            glStencilOp(stencil_op(r[53]), stencil_op(r[54]), stencil_op(r[55]));
-            if (r[185]) {
-                glStencilFuncSeparate(GL_BACK, compare(r[189]), r[57], r[58]);
-                glStencilOpSeparate(GL_BACK, stencil_op(r[186]), stencil_op(r[187]), stencil_op(r[188]));
-            }
+    capability(GL_STENCIL_TEST, depth_buffer && r[52]);
+    if (depth_buffer && r[52]) {
+        glStencilMask(r[59]);
+        glStencilFunc(compare(r[56]), r[57], r[58]);
+        glStencilOp(stencil_op(r[53]), stencil_op(r[54]), stencil_op(r[55]));
+        if (r[185]) {
+            glStencilFuncSeparate(GL_BACK, compare(r[189]), r[57], r[58]);
+            glStencilOpSeparate(GL_BACK, stencil_op(r[186]), stencil_op(r[187]), stencil_op(r[188]));
         }
     }
-    if (CHANGED(SLOPEBIAS) || CHANGED(DEPTHBIAS)) {
-        float slope = float_state(r[175]), offset = float_state(r[195]);
-        capability(GL_POLYGON_OFFSET_FILL, slope != 0.0f || offset != 0.0f);
-        if (slope != 0.0f || offset != 0.0f) glPolygonOffset(slope, offset / 0.00000011920929f);
-    }
-#undef CHANGED
+    float slope = float_state(r[175]), offset = float_state(r[195]);
+    capability(GL_POLYGON_OFFSET_FILL, slope != 0.0f || offset != 0.0f);
+    if (slope != 0.0f || offset != 0.0f) glPolygonOffset(slope, offset / 0.00000011920929f);
 
     dev->gl_raster_valid = true;
     dev->gl_depth_buf = depth_buffer;

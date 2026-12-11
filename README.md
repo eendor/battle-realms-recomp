@@ -4,14 +4,14 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.5-blue?style=flat-square)](#android-v0115)
+[![Android build](https://img.shields.io/badge/Android-v0.11.6-blue?style=flat-square)](#android-v0116)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.5:** [Download an APK](#android-downloads) or read [what changed](#android-v0115).
+**Android v0.11.6:** [Download an APK](#android-downloads) or read [what changed](#android-v0116).
 
 > [!NOTE]
-> **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 removes the two v0.11.4 additions behind that block and installs normally. If Play Protect blocks a release, report the exact message in an issue.
+> **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 and later remove the two v0.11.4 additions behind that block and install normally. If Play Protect blocks a release, report the exact message in an issue.
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -37,14 +37,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11.5 APK | What happens on launch | Import Mod |
+| v0.11.6 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-recomp/BattleRealmsRecomp-v0.11.5-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-recomp/BattleRealmsRecomp-v0.11.5-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.5-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.5-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -53,19 +53,21 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-## Android v0.11.5
+## Android v0.11.6
 
-- **Heavy scenes:** at the farthest zoom in a large battle, the game can issue over 900 draw calls per frame. On a Mali-G76 phone the frame rate there fell to about 60 FPS. Two changes reduce the work per frame:
-  - **Render state:** when a draw changes blending, depth, stencil or culling, the port now sends only the settings that changed, instead of all of them (about 20 GL calls).
-  - **CPU cores:** the archive read-ahead, shader-cache, diagnostics and freeze-watchdog threads no longer run on the fast CPU cores kept for the game and GL threads. On phones with only two fast cores they competed with the game for them.
+- **Frame rate in animated scenes:** v0.11.4 and v0.11.5 ran slower than v0.11.2.1 in busy animated scenes, such as burning huts in Kenji's first journey. The rendering path is now the v0.11.2.1 code again. v0.11.6 removes these v0.11.4–v0.11.5 additions:
+  - the GL thread's per-command bookkeeping for the freeze report;
+  - the game thread's wait timing and the "Recent frame split" report line;
+  - the render-state change from the v0.11.5 re-release.
+- **Kept from v0.11.4–v0.11.5:**
+  - **Large modded matches (#31):** the extra game heap.
+  - **Run orders (#33):** repeated tap or double right click.
+  - **Mouse (#32):** right click cancels an armed cursor, and edge scrolling works at the screen edge.
+  - **Diagnostics:** the memory lines, and freeze detection (no frame for 5 s).
+  - **Play Protect:** the fix that stopped the "Harmful app blocked" message, with the same signing key as v0.11.3.
+- **Background threads** (file read-ahead and cache writers) no longer share the two fast CPU cores used by the game and GL threads.
 
-  These changes have not yet been measured on a handset. The diagnostics report has a new **Recent frame split** line: how long the GL thread was busy per frame, and how long the game thread waited for it. It shows which thread limits a heavy scene.
-- **Play Protect:** v0.11.4 was blocked ("Harmful app blocked"); v0.11.3 was not. This release removes the two v0.11.4 additions that query the system: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. Peak memory now comes from `getrusage`. The APKs are signed with the same key as v0.11.3, and the app no longer allows unencrypted (HTTP) connections.
-- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC. Further quick taps keep running. A double right click with a mouse also runs.
-- **Mouse (#32):** a right click while an ability or command cursor is armed now cancels it, as on PC; before, an armed cursor could turn every left click into an order so nothing could be selected. Pushing the pointer past the edge of the game image (black bars or a display cutout) now keeps the cursor on that edge, so the camera scrolls.
-- **Memory (#31):** when the game's 384 MB main heap fills (for example a modded 8-player match on a 512×512 map), it continues into 288 MB of unused address space instead of failing. The report shows heap use and freezes (no frame for 5 s).
-
-**Updating:** v0.11.4 and earlier offer this release at startup with **Update Now**. v0.11.5 was re-released with the frame-rate changes; if you installed v0.11.5 earlier, install it again from the links above (the updater only offers higher version numbers).
+**Updating:** v0.11 and later offer this release at startup with **Update Now**, including every v0.11.5 build.
 
 ## Controls
 

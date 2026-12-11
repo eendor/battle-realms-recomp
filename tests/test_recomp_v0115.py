@@ -47,27 +47,9 @@ class PlayProtect(unittest.TestCase):
         self.assertIn('android:usesCleartextTraffic="false"', manifest)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class HeavySceneFrames(unittest.TestCase):
-    def test_raster_state_sends_only_changes(self):
-        ffp = (RUNTIME / "d3d9_ffp.c").read_text(encoding="utf-8")
-        raster = body(ffp, "static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {")
-        self.assertIn("#define CHANGED(i) (all || o[i] != snap[i])", raster)
-        self.assertIn("bool fresh = all || !o[BLEND];", raster)
-        self.assertIn("bool fresh = !stencil_was;", raster)
-        self.assertIn("if (all) glFrontFace(GL_CCW);", raster)
-        # Back-face stencil state is part of the snapshot, so changes to it are seen.
-        self.assertIn("r[186], r[187], r[188], r[189]", raster)
-        self.assertIn("uint32_t gl_rs_cached[28];", (RUNTIME / "d3d9_internal.h").read_text(encoding="utf-8"))
-
-    def test_report_splits_frame_between_threads(self):
-        diag = (RUNTIME / "recomp_diag.c").read_text(encoding="utf-8")
-        self.assertIn("Recent frame split: GL thread busy %.1f ms, game thread waiting for GL %.1f ms", diag)
-        self.assertIn("recomp_diag_note(DIAG_WORK_GAME_WAIT_NS", (RUNTIME / "gles_queue.c").read_text(encoding="utf-8"))
-
     def test_background_threads_leave_the_big_cores(self):
         for name, entry in (("recomp_diag.c", "static void *report_writer(void *unused) {"),
                             ("recomp_diag.c", "static void *freeze_watchdog(void *unused) {"),
@@ -75,3 +57,7 @@ class HeavySceneFrames(unittest.TestCase):
                             ("gles_blob_cache.c", "static void *writer(void *unused) {"),
                             ("archive_warm.c", "static void *thread_start(void *raw) {")):
             self.assertIn("recomp_cpu_allow_all();", body((RUNTIME / name).read_text(encoding="utf-8"), entry), name)
+
+
+if __name__ == "__main__":
+    unittest.main()

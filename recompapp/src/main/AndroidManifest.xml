@@ -6,7 +6,7 @@
         android:allowBackup="false"
         android:hasFragileUserData="true"
         android:icon="${recompIcon}"
-        android:label="Battle Realms (recomp)"
+        android:label="${recompLabel}"
         android:hardwareAccelerated="true"
         android:usesCleartextTraffic="false"
         android:theme="@style/RecompTheme">

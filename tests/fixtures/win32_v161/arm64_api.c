@@ -22,9 +22,19 @@ void imp_kernel32__MoveFileA(Cpu *);
 void imp_user32__GetMonitorInfoW(Cpu *);
 void imp_user32__GetMonitorInfoA(Cpu *);
 void imp_d3d11__D3D11CreateDevice(Cpu *);
+void imp_kernel32__GetPrivateProfileIntW(Cpu *);
+void imp_kernel32__GetPrivateProfileStringW(Cpu *);
+void imp_kernel32__GetPrivateProfileIntA(Cpu *);
+void imp_kernel32__lstrcmpiW(Cpu *);
+bool gles_mobile_display_size(uint32_t *width, uint32_t *height) {
+    *width = 2400; *height = 1080; return true;
+}
 
 static uint8_t memory[8192];
 static Cpu cpu;
+static void wide_ascii(uint32_t addr, const char *text) {
+    do { recomp_write16(addr, (unsigned char)*text); addr += 2; } while (*text++);
+}
 static void invoke(void (*fn)(Cpu *), const uint32_t *args, unsigned count) {
     cpu.esp = 0x100;
     recomp_write32(cpu.esp, 0x12345678);
@@ -89,7 +99,54 @@ int main(void) {
     assert(cpu.eax == 1 && access(host, F_OK) != 0);
     snprintf(host, sizeof(host), "%s/new.dat", folder);
     assert(stat(host, &st) == 0 && st.st_size == 3);
+    assert(unlink(host) == 0);
+
+    snprintf(host, sizeof(host), "%s/test.ini", folder);
+    f = fopen(host, "wb");
+    assert(f && fputs("[VideoState]\nWidth=1280\nTitle=\"café\"\nCount=0x2a\n", f) >= 0);
+    assert(fclose(f) == 0);
+    wide_ascii(0x900, "VideoState");
+    wide_ascii(0x940, "count");
+    wide_ascii(0x980, "test.ini");
+    uint32_t profile_int[] = {0x900, 0x940, 99, 0x980};
+    invoke(imp_kernel32__GetPrivateProfileIntW, profile_int, 4);
+    assert(cpu.eax == 42);
+    wide_ascii(0x940, "missing");
+    invoke(imp_kernel32__GetPrivateProfileIntW, profile_int, 4);
+    assert(cpu.eax == 99);
+    wide_ascii(0x940, "Title");
+    uint32_t profile_string[] = {0x900, 0x940, 0, 0xa00, 16, 0x980};
+    memset(memory + 0xa00, 0xa5, 32);
+    invoke(imp_kernel32__GetPrivateProfileStringW, profile_string, 6);
+    assert(cpu.eax == 4 && recomp_read16(0xa00) == 'c' &&
+           recomp_read16(0xa06) == 0xe9 && recomp_read16(0xa08) == 0);
+    profile_string[4] = 3;
+    invoke(imp_kernel32__GetPrivateProfileStringW, profile_string, 6);
+    assert(cpu.eax == 2 && recomp_read16(0xa04) == 0);
+    profile_string[1] = 0;
+    profile_string[4] = 32;
+    invoke(imp_kernel32__GetPrivateProfileStringW, profile_string, 6);
+    assert(cpu.eax == 17 && recomp_read16(0xa00) == 'W' &&
+           recomp_read16(0xa0a) == 0 && recomp_read16(0xa22) == 0);
     assert(unlink(host) == 0 && rmdir(folder) == 0);
+
+    wide_ascii(0x900, "DirectX9");
+    wide_ascii(0x940, "directx9");
+    uint32_t cmp[] = {0x900, 0x940};
+    invoke(imp_kernel32__lstrcmpiW, cmp, 2);
+    assert(cpu.eax == 0);
+    wide_ascii(0x940, "directx");
+    invoke(imp_kernel32__lstrcmpiW, cmp, 2);
+    assert((int32_t)cpu.eax > 0);
+    recomp_write16(0x900, 0x00C9);
+    recomp_write16(0x902, 0);
+    recomp_write16(0x940, 0x00E9);
+    recomp_write16(0x942, 0);
+    invoke(imp_kernel32__lstrcmpiW, cmp, 2);
+    assert(cpu.eax == 0);
+    cmp[0] = 0;
+    invoke(imp_kernel32__lstrcmpiW, cmp, 2);
+    assert((int32_t)cpu.eax < 0);
 
     uint32_t d3d11[] = {0, 1, 0, 0, 0, 0, 7, 0x800, 0x804, 0x808};
     memset(memory + 0x800, 0xA5, 16);

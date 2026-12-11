@@ -28,9 +28,14 @@ def bundleGameData = (bundleMode == 'true')
 def uiEdition = providers.gradleProperty('uiEdition').getOrElse('clean').toLowerCase()
 def enableLauncherHud = (uiEdition == 'hud' || uiEdition == 'launcher-hud' || uiEdition == 'community')
 def gameDir = file(providers.gradleProperty('gameDir').getOrElse('../..'))
+def diagnostic161 = providers.gradleProperty('diagnostic161').getOrElse('false').toBoolean()
+if (diagnostic161 && (isLauncher || bundleGameData || enableLauncherHud)) {
+    throw new GradleException('1.61 diagnostic requires lean clean mode.')
+}
 def modeTag = isLauncher ? 'launcher' : (bundleGameData ? 'full' : 'lean')
 def guestAssets = layout.buildDirectory.dir("generated/guestAssets/${modeTag}")
 def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
+    onlyIf { !diagnostic161 }
     def targetSub = isLauncher ? 'runtime' : 'game'
     def args = [providers.gradleProperty('pythonExecutable').getOrElse('python'),
                 file('../tools/stage_recomp_assets.py'), '--game-dir', gameDir,
@@ -41,6 +46,13 @@ def stageGuestAssets = tasks.register('stageGuestAssets', Exec) {
         args += '--data'
     }
     commandLine args
+}
+def stageDiagnostic161 = tasks.register('stageDiagnostic161', Sync) {
+    onlyIf { diagnostic161 }
+    from(gameDir) {
+        include 'Battle_Realms_F.exe', 'Battle Realms.xlsx', 'Battle_Realms.ini', 'steam_api.dll'
+    }
+    into(new File(guestAssets.get().asFile, 'game'))
 }
 
 // Both standard and BYO editions ship the same EGL providers. Dependencies are
@@ -62,13 +74,18 @@ android {
     compileSdk 35
     ndkVersion '28.2.13676358'
     if (cachedNdk.isDirectory()) ndkPath cachedNdk.absolutePath
+    if (providers.gradleProperty('recompNdk').isPresent()) ndkPath file(providers.gradleProperty('recompNdk').get()).absolutePath
 
     defaultConfig {
         applicationId 'org.battlerealms.recomp'
+        if (diagnostic161) applicationIdSuffix '.experimental161'
         minSdk 24
         targetSdk 35
         versionCode 23
         versionName '0.11.8-recomp'
+        if (diagnostic161) versionNameSuffix '-161-diagnostic'
+        resValue 'bool', 'diagnostic161', diagnostic161.toString()
+        manifestPlaceholders.recompLabel = diagnostic161 ? 'Battle Realms 1.61 (Diagnostic)' : 'Battle Realms (recomp)'
         // Optional pipe-separated mirror URLs for Launcher auto-downloader,
         // supplied locally via -PdataPackUrls or build/recomp/data_mirrors.txt
         // (gitignored, never committed to source control).
@@ -133,4 +150,4 @@ android {
     }
 }
 
-tasks.named('preBuild').configure { dependsOn stageGuestAssets, stageGraphics }
+tasks.named('preBuild').configure { dependsOn stageGuestAssets, stageDiagnostic161, stageGraphics }

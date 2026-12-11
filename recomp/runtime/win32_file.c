@@ -216,8 +216,9 @@ static int guest_path(uint32_t addr, char *out, size_t out_size) {
     return translate_path(guest_ptr(addr), out, out_size);
 }
 
-static void read_path_wide(uint32_t addr, char out[MAX_PATH_LEN]) {
+void win32_read_utf16(uint32_t addr, char *out, size_t capacity) {
     size_t length = 0;
+    if (!capacity) return;
     while (addr) {
         uint32_t code = recomp_read16(addr);
         if (!code) break;
@@ -231,7 +232,7 @@ static void read_path_wide(uint32_t addr, char out[MAX_PATH_LEN]) {
         }
         if (code >= 0xd800 && code <= 0xdfff) code = 0xfffd;
         unsigned bytes = code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
-        if (length + bytes >= MAX_PATH_LEN) {
+        if (length + bytes >= capacity) {
             out[0] = '\0';
             return;
         }
@@ -246,7 +247,11 @@ static void read_path_wide(uint32_t addr, char out[MAX_PATH_LEN]) {
     out[length] = '\0';
 }
 
-static unsigned path_to_wide(uint32_t out, const char *text) {
+static void read_path_wide(uint32_t addr, char out[MAX_PATH_LEN]) {
+    win32_read_utf16(addr, out, MAX_PATH_LEN);
+}
+
+unsigned win32_copy_utf16(uint32_t out, const char *text, unsigned capacity) {
     unsigned length = 0;
     const unsigned char *p = (const unsigned char *)text;
     while (*p) {
@@ -260,6 +265,8 @@ static unsigned path_to_wide(uint32_t out, const char *text) {
             }
             if (count || code > 0x10ffff) code = 0xfffd;
         }
+        unsigned units = code > 0xffff ? 2u : 1u;
+        if (units > capacity - length) break;
         if (code > 0xffff) {
             code -= 0x10000;
             if (out) recomp_write16(out + 2 * length, 0xd800 | (code >> 10));
@@ -269,6 +276,11 @@ static unsigned path_to_wide(uint32_t out, const char *text) {
         if (out) recomp_write16(out + 2 * length, (uint16_t)code);
         ++length;
     }
+    return length;
+}
+
+static unsigned path_to_wide(uint32_t out, const char *text) {
+    unsigned length = win32_copy_utf16(out, text, UINT32_MAX);
     if (out) recomp_write16(out + 2 * length, 0);
     return length;
 }

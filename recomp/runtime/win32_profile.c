@@ -20,6 +20,8 @@
 #include <strings.h>
 
 int win32_translate_path(const char *guest, char *out, size_t out_size);
+void win32_read_utf16(uint32_t addr, char *out, size_t capacity);
+unsigned win32_copy_utf16(uint32_t out, const char *text, unsigned capacity);
 
 #define LINE_MAX_LEN 1024
 
@@ -35,12 +37,24 @@ static char *trim(char *text) {
 
 // Appends a NUL-terminated item to a double-NUL list, truncating as Windows
 // does when the buffer is too small. Returns the new used length.
+static void terminate(uint32_t out, uint32_t index, bool wide) {
+    if (wide) recomp_write16(out + 2u * index, 0);
+    else recomp_write8(out + index, 0);
+}
+
+static uint32_t copy_text(uint32_t out, uint32_t cap, const char *text, bool wide) {
+    if (wide) return win32_copy_utf16(out, text, cap);
+    uint32_t len = (uint32_t)strlen(text);
+    if (len > cap) len = cap;
+    memcpy(guest_ptr(out), text, len);
+    return len;
+}
+
 static uint32_t append_item(uint32_t out, uint32_t size, uint32_t used,
-                            const char *item) {
-    if (size < 2) return used;
-    for (const char *p = item; *p && used + 2 < size; ++p)
-        recomp_write8(out + used++, (uint8_t)*p);
-    recomp_write8(out + used++, 0);
+                            const char *item, bool wide) {
+    if (size < 2 || used >= size - 1) return used;
+    used += copy_text(out + used * (wide ? 2u : 1u), size - used - 2, item, wide);
+    terminate(out, used++, wide);
     return used;
 }
 
@@ -49,7 +63,8 @@ static uint32_t append_item(uint32_t out, uint32_t size, uint32_t used,
 // requested key was found.
 static int scan_profile(const char *path, const char *section, const char *key,
                         char *value, size_t value_size,
-                        uint32_t list_out, uint32_t list_size, uint32_t *list_used) {
+                        uint32_t list_out, uint32_t list_size, uint32_t *list_used,
+                        bool wide) {
     FILE *file = fopen(path, "rb");
     if (!file) return 0;
 
@@ -65,7 +80,7 @@ static int scan_profile(const char *path, const char *section, const char *key,
             *close = '\0';
             char *name = trim(text + 1);
             if (!section) {
-                *list_used = append_item(list_out, list_size, *list_used, name);
+                *list_used = append_item(list_out, list_size, *list_used, name, wide);
             }
             in_section = section && strcasecmp(name, section) == 0;
             continue;
@@ -79,7 +94,7 @@ static int scan_profile(const char *path, const char *section, const char *key,
         char *data = trim(equals + 1);
 
         if (!key) {
-            *list_used = append_item(list_out, list_size, *list_used, name);
+            *list_used = append_item(list_out, list_size, *list_used, name, wide);
             continue;
         }
         if (strcasecmp(name, key) != 0) continue;
@@ -99,60 +114,72 @@ static int scan_profile(const char *path, const char *section, const char *key,
     return found;
 }
 
-static void resolve_profile(uint32_t file_name, char *path, size_t path_size) {
-    const char *guest = file_name ? (const char *)recomp_ptr(file_name) : "win.ini";
+static const char *profile_arg(uint32_t addr, bool wide, char buffer[LINE_MAX_LEN]) {
+    if (!addr) return NULL;
+    if (!wide) return guest_ptr(addr);
+    win32_read_utf16(addr, buffer, LINE_MAX_LEN);
+    return buffer;
+}
+
+static void resolve_profile(uint32_t file_name, char *path, size_t path_size, bool wide) {
+    char buffer[LINE_MAX_LEN];
+    const char *guest = file_name ? profile_arg(file_name, wide, buffer) : "win.ini";
     win32_translate_path(guest, path, path_size);
 }
 
 // (lpAppName, lpKeyName, lpDefault, lpReturnedString, nSize, lpFileName)
-WIN32_IMPORT(kernel32, GetPrivateProfileStringA) {
+static void get_profile_string(Cpu *cpu, bool wide) {
     uint32_t app = ARG32(0), key = ARG32(1), fallback = ARG32(2);
     uint32_t out = ARG32(3), size = ARG32(4), file_name = ARG32(5);
 
     char path[1024];
-    resolve_profile(file_name, path, sizeof(path));
+    resolve_profile(file_name, path, sizeof(path), wide);
 
-    const char *section = app ? (const char *)recomp_ptr(app) : NULL;
-    const char *key_name = key ? (const char *)recomp_ptr(key) : NULL;
+    char section_buf[LINE_MAX_LEN], key_buf[LINE_MAX_LEN], fallback_buf[LINE_MAX_LEN];
+    const char *section = profile_arg(app, wide, section_buf);
+    const char *key_name = profile_arg(key, wide, key_buf);
 
     if (!out || size == 0) { return_stdcall(cpu, 0, 6); return; }
 
     // List forms: sections, or the keys of one section.
     if (!section || !key_name) {
         uint32_t used = 0;
-        scan_profile(path, section, NULL, NULL, 0, out, size, &used);
-        if (used == 0) recomp_write8(out, 0);
+        scan_profile(path, section, NULL, NULL, 0, out, size, &used, wide);
+        if (used == 0) terminate(out, 0, wide);
         // Terminate the list with an extra NUL.
-        if (used < size) recomp_write8(out + used, 0);
-        else recomp_write8(out + size - 1, 0);
+        if (used < size) terminate(out, used, wide);
+        else terminate(out, size - 1, wide);
+        if (!used && size > 1) terminate(out, 1, wide);
         return_stdcall(cpu, used ? used - 1 : 0, 6);
         return;
     }
 
     char value[LINE_MAX_LEN];
-    if (!scan_profile(path, section, key_name, value, sizeof(value), 0, 0, NULL)) {
+    if (!scan_profile(path, section, key_name, value, sizeof(value), 0, 0, NULL, wide)) {
         // Missing: the default, with trailing blanks removed.
         snprintf(value, sizeof(value), "%s",
-                 fallback ? (const char *)recomp_ptr(fallback) : "");
+                 fallback ? profile_arg(fallback, wide, fallback_buf) : "");
         size_t length = strlen(value);
         while (length && value[length - 1] == ' ') value[--length] = '\0';
     }
 
-    uint32_t length = (uint32_t)strlen(value);
-    uint32_t copy = length < size - 1 ? length : size - 1;
-    memcpy(recomp_ptr(out), value, copy);
-    recomp_write8(out + copy, 0);
+    uint32_t copy = copy_text(out, size - 1, value, wide);
+    terminate(out, copy, wide);
     return_stdcall(cpu, copy, 6);
 }
 
+WIN32_IMPORT(kernel32, GetPrivateProfileStringA) { get_profile_string(cpu, false); }
+WIN32_IMPORT(kernel32, GetPrivateProfileStringW) { get_profile_string(cpu, true); }
+
 // (lpAppName, lpKeyName, nDefault, lpFileName)
-WIN32_IMPORT(kernel32, GetPrivateProfileIntA) {
+static void get_profile_int(Cpu *cpu, bool wide) {
     uint32_t app = ARG32(0), key = ARG32(1), fallback = ARG32(2), file_name = ARG32(3);
 
     char path[1024];
-    resolve_profile(file_name, path, sizeof(path));
-    const char *section = app ? guest_ptr(app) : NULL;
-    const char *name = key ? guest_ptr(key) : NULL;
+    resolve_profile(file_name, path, sizeof(path), wide);
+    char section_buf[LINE_MAX_LEN], key_buf[LINE_MAX_LEN];
+    const char *section = profile_arg(app, wide, section_buf);
+    const char *name = profile_arg(key, wide, key_buf);
     const char *base = strrchr(path, '/');
     base = base ? base + 1 : path;
     // The guest builds both the perspective matrix and pick rays from this
@@ -168,7 +195,7 @@ WIN32_IMPORT(kernel32, GetPrivateProfileIntA) {
     }
 
     char value[LINE_MAX_LEN];
-    if (!section || !name || !scan_profile(path, section, name, value, sizeof(value), 0, 0, NULL)) {
+    if (!section || !name || !scan_profile(path, section, name, value, sizeof(value), 0, 0, NULL, wide)) {
         return_stdcall(cpu, fallback, 4);
         return;
     }
@@ -179,3 +206,6 @@ WIN32_IMPORT(kernel32, GetPrivateProfileIntA) {
                       : strtol(text, NULL, 10);
     return_stdcall(cpu, (uint32_t)(int32_t)parsed, 4);
 }
+
+WIN32_IMPORT(kernel32, GetPrivateProfileIntA) { get_profile_int(cpu, false); }
+WIN32_IMPORT(kernel32, GetPrivateProfileIntW) { get_profile_int(cpu, true); }

@@ -241,3 +241,27 @@ WIN32_IMPORT(kernel32, CompareStringEx) {
     }
     compare_strings(cpu, locale_named(ARG32(0)), 9);
 }
+
+WIN32_IMPORT(kernel32, lstrcmpiW) {
+    uint32_t a = ARG32(0), b = ARG32(1);
+    if (!a || !b) {
+        return_stdcall(cpu, a ? 1u : b ? (uint32_t)-1 : 0u, 2);
+        return;
+    }
+    // Same en-US case mapping as CompareStringW; lstrcmpi returns a
+    // signed ordering result rather than CSTR_LESS_THAN/EQUAL/GREATER.
+    int32_t na = -1, nb = -1;
+    for (;;) {
+        uint16_t ca = next_compare_unit(&a, &na, 0);
+        uint16_t cb = next_compare_unit(&b, &nb, 0);
+        uint32_t la = win32_nls_case(ca, 0), lb = win32_nls_case(cb, 0);
+        if (la != lb) {
+            return_stdcall(cpu, la < lb ? (uint32_t)-1 : 1u, 2);
+            return;
+        }
+        if (!ca) {
+            return_stdcall(cpu, 0, 2);
+            return;
+        }
+    }
+}

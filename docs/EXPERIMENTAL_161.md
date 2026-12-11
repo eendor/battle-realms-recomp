@@ -52,3 +52,24 @@ the new executable. Revalidate new addresses and data layouts before enabling
 those features. Other open work includes newly imported Windows APIs, legitimate
 guest module integration, campaign lifts, application linkage, and boot and
 gameplay validation. Do not use this diagnostic archive as a production APK.
+
+## Android startup probe
+
+The lean diagnostic APK now links and installs under the separate package
+`org.battlerealms.recomp.experimental161`. Build it using the diagnostic
+archive above and these additional Gradle properties:
+
+```text
+assembleDebug -Pdiagnostic161=true -PbundleGameData=false -PuiEdition=clean
+-PgameDir=<owned Steam installation> -PrecompLib=../build/recomp/librecomp-diagnostic.a
+-PrecompNdk=<NDK r28c path> -PrecompBuildDir=../build/recomp/apk161
+```
+
+On the physical ARM64 Android device, the original executable reached its
+entry point at 0x006c3913. The first two observed missing imports
+(GetPrivateProfileIntW and lstrcmpiW) are now implemented and tested. The
+Unicode profile string API also passes its standalone ARM64 fixture.
+The latest guest run exits with ExitProcess(0) before presenting a frame.
+The reason for the early exit is not established. The lean probe does not
+include full game data or integrated guest DLLs. Full game startup and
+rendering remain unverified.

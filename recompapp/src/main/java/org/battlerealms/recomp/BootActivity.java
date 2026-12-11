@@ -332,7 +332,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         bundledApk = hasBundledGameAssets(this);
         applySavedSettings();
         initStartupMode();
-        checkForAppUpdateAsync();
+        if (!getResources().getBoolean(R.bool.diagnostic161)) checkForAppUpdateAsync();
     }
 
     private boolean isLauncherHudEnabled() {
@@ -1714,8 +1714,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             File installDir = new File(context.getFilesDir(), "game");
             File runtimeDir;
             if (bundled) {
+                boolean diagnostic = context.getResources().getBoolean(R.bool.diagnostic161);
                 installDir = stageAssetPrefix(context, GAME_ASSETS, installDir, "bundled-files",
-                    new String[]{GUEST_EXE, STEAM_DLL, "steam_settings/configs.main.ini"});
+                    diagnostic ? new String[]{GUEST_EXE, STEAM_DLL, WORKBOOK}
+                               : new String[]{GUEST_EXE, STEAM_DLL, "steam_settings/configs.main.ini"});
                 runtimeDir = null;
                 // The bundled workbook snapshot is validated by the native loader
                 // against the XLSX and executable fingerprints on every boot.

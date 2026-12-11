@@ -41,6 +41,8 @@ void recomp_touch_key(int kind, uint32_t ch);
 void recomp_touch_set_gles_bar(bool enabled);
 void recomp_touch_set_order_mods(uint32_t mods);
 void recomp_touch_set_map_rotation(bool enabled);
+void recomp_touch_set_camera_3d(bool enabled);
+void recomp_touch_reset_camera(void);
 uint32_t recomp_touch_hud_state(void);
 uint32_t recomp_touch_text_input_serial(void);
 void recomp_touch_cancel(void);
@@ -50,8 +52,9 @@ void recomp_touch_cancel(void);
 // Primary mouse button: press/move/release with desktop rules (drag = box select,
 // click = select). Android MotionEvent action values.
 void recomp_touch_mouse_button(int action, float x, float y, int64_t time_ms);
-// Middle mouse button: drag pans the camera; never selects, orders or presses.
+// Middle mouse button: drag pans the camera; Alt/Shift+Middle orbits and tilts 3D view.
 void recomp_touch_mouse_pan(int action, float x, float y, int64_t time_ms);
+void recomp_touch_mouse_orbit(int action, float x, float y, int64_t time_ms);
 void recomp_touch_mouse_hover(float x, float y);
 void recomp_touch_mouse_order(float x, float y, uint32_t modifiers);
 void recomp_touch_mouse_wheel(float steps);

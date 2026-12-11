@@ -25,6 +25,8 @@ public final class DisplaySettingsActivity extends Activity {
     private static final String FPS_LIMIT = "fps_limit";
     private static final String FPS_MIGRATED = "fps_limit_unlimited_v0111";
     private static final String FPS_COUNTER = "fps_counter";
+    private static final String CAMERA_3D = "camera_3d_zoom";
+    private static final String CAMERA_RESET = "camera_reset_pending";
     private static final int UNLIMITED = -1;
     private static final int[] FPS_LIMITS = {UNLIMITED, 0, 30, 45, 60, 90, 120};
     private static final int THEME = android.R.style.Theme_DeviceDefault_Dialog_Alert;
@@ -79,6 +81,25 @@ public final class DisplaySettingsActivity extends Activity {
         preferences(context).edit().putBoolean(FPS_COUNTER, enabled).apply();
     }
 
+    static boolean camera3dEnabled(Context context) {
+        return preferences(context).getBoolean(CAMERA_3D, true);
+    }
+
+    static void setCamera3dEnabled(Context context, boolean enabled) {
+        preferences(context).edit().putBoolean(CAMERA_3D, enabled).apply();
+    }
+
+    static void requestCameraReset(Context context) {
+        preferences(context).edit().putBoolean(CAMERA_RESET, true).apply();
+    }
+
+    static boolean consumeCameraReset(Context context) {
+        SharedPreferences prefs = preferences(context);
+        if (!prefs.getBoolean(CAMERA_RESET, false)) return false;
+        prefs.edit().putBoolean(CAMERA_RESET, false).apply();
+        return true;
+    }
+
     /** Picks the FPS limit; onDone runs after the dialog closes either way. */
     static void showFpsLimitPicker(Activity activity, Runnable onChanged, Runnable onDone) {
         String[] labels = new String[FPS_LIMITS.length];
@@ -127,6 +148,8 @@ public final class DisplaySettingsActivity extends Activity {
             "Render resolution: " + renderScale(this) + "%",
             "FPS limit: " + fpsLimitLabel(fpsLimit(this)),
             "FPS counter: " + (fpsCounterEnabled(this) ? "On" : "Off"),
+            "3D camera zoom: " + (camera3dEnabled(this) ? "On" : "Off"),
+            "Reset camera angle",
             "Test mouse and keyboard",
             "Share performance diagnostics",
             "Graphics driver: " + GPU_OPTIONS[graphicsProvider(this)]
@@ -143,10 +166,18 @@ public final class DisplaySettingsActivity extends Activity {
                         setFpsCounterEnabled(this, !fpsCounterEnabled(this));
                         showSettings();
                     }
-                    case 4 -> InputTest.show(this, this::showSettings);
-                    case 5 -> BootActivity.showDiagnostics(this, this::showSettings);
-                    case 6 -> showGraphicsPicker();
-                    case 7 -> { startActivity(new Intent(this, ModManagerActivity.class)); finish(); }
+                    case 4 -> {
+                        setCamera3dEnabled(this, !camera3dEnabled(this));
+                        showSettings();
+                    }
+                    case 5 -> {
+                        requestCameraReset(this);
+                        finish();
+                    }
+                    case 6 -> InputTest.show(this, this::showSettings);
+                    case 7 -> BootActivity.showDiagnostics(this, this::showSettings);
+                    case 8 -> showGraphicsPicker();
+                    case 9 -> { startActivity(new Intent(this, ModManagerActivity.class)); finish(); }
                 }
             })
             .setNegativeButton("Done", (d, w) -> finish())

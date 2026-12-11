@@ -39,6 +39,21 @@ class MouseFixes(unittest.TestCase):
         hover = hover[:hover.index("if (ocount) {")]
         self.assertIn("if (hover.x >= 0 && hover.y >= 0 &&", hover)
         self.assertNotIn("if (contains(frame.destination, hover))", hover)
+        # Edge-scrolling (#36): snap near border to exact edge pixel and always update world_point.
+        self.assertIn("p.x = frame.source.left;", hover)
+        self.assertIn("p.x = frame.source.right - 1;", hover)
+        self.assertLess(hover.index("world_point(p);"), hover.index("!hud_hit(cpu, p)"))
+
+    def test_camera_3d_zoom_tilt_and_orbit(self):
+        touch = (RUNTIME / "game_touch.c").read_text(encoding="utf-8")
+        self.assertIn("CameraPitch = 0x84300c", touch)
+        self.assertIn("CameraPitchPending = 0x843048", touch)
+        self.assertIn("CameraNextPitch = 0x843058", touch)
+        self.assertIn("apply_zoom_3d_pitch(zoom, lo, hi);", touch)
+        self.assertIn("orbit_camera_delta(", touch)
+        settings = (ROOT / "recompapp/src/main/java/org/battlerealms/recomp/DisplaySettingsActivity.java").read_text(encoding="utf-8")
+        self.assertIn("3D camera zoom:", settings)
+        self.assertIn("Reset camera angle", settings)
 
 
 class PlayProtect(unittest.TestCase):

@@ -4,28 +4,27 @@
 uint8_t *recomp_mem_base = NULL;
 
 bool recomp_flag_of(const Cpu *cpu) {
+    const FlagOp op = cpu->flags_op;
+    if (__builtin_expect(op == FLAGS_SUB, 1)) {
+        const uint32_t sign = recomp_sign_bit(cpu->flags_size);
+        return ((cpu->flags_a ^ cpu->flags_b) & (cpu->flags_a ^ cpu->flags_res) & sign) != 0;
+    }
+    if (op == FLAGS_NONE) return (cpu->flags_eager & FLAG_OF) != 0;
+    if (op == FLAGS_LOGIC || op == FLAGS_SAR) return false;
     const uint32_t sign = recomp_sign_bit(cpu->flags_size);
-    const uint32_t mask = recomp_mask(cpu->flags_size);
-    const uint32_t a = cpu->flags_a & mask;
-    const uint32_t b = cpu->flags_b & mask;
-    const uint32_t res = cpu->flags_res & mask;
-    switch (cpu->flags_op) {
-        case FLAGS_NONE: return (cpu->flags_eager & FLAG_OF) != 0;
+    switch (op) {
         case FLAGS_ADD:
         case FLAGS_ADC:
         case FLAGS_INC:
             // Overflow when both inputs share a sign that the result does not.
-            return (~(a ^ b) & (a ^ res) & sign) != 0;
-        case FLAGS_SUB:
+            return (~(cpu->flags_a ^ cpu->flags_b) & (cpu->flags_a ^ cpu->flags_res) & sign) != 0;
         case FLAGS_SBB:
         case FLAGS_DEC:
-            return ((a ^ b) & (a ^ res) & sign) != 0;
-        case FLAGS_LOGIC: return false;
-        case FLAGS_NEG:   return a == sign;
+            return ((cpu->flags_a ^ cpu->flags_b) & (cpu->flags_a ^ cpu->flags_res) & sign) != 0;
+        case FLAGS_NEG:   return (cpu->flags_a & recomp_mask(cpu->flags_size)) == sign;
         case FLAGS_MUL:   return cpu->flags_aux != 0;
-        case FLAGS_SHL:   return ((res ^ a) & sign) != 0;
-        case FLAGS_SHR:   return (a & sign) != 0;
-        case FLAGS_SAR:   return false;
+        case FLAGS_SHL:   return ((cpu->flags_res ^ cpu->flags_a) & sign) != 0;
+        case FLAGS_SHR:   return (cpu->flags_a & sign) != 0;
         default:          return false;
     }
 }

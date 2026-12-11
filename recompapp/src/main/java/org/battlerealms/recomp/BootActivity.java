@@ -117,6 +117,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSetGlesBar(boolean enabled);
     private static native void nativeSetOrderMods(int mods);
     private static native void nativeSetMapRotation(boolean enabled);
+    private static native void nativeSetCamera3d(boolean enabled);
+    private static native void nativeResetCamera();
     private static native int nativeGetHudState();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir, String modPack,
                                               boolean profileBoot, boolean auditDraws,
@@ -278,6 +280,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             hudOverlay = null;
         }
         nativeSetMapRotation(ShortcutHudOverlay.loadMapRotationEnabled(this));
+        nativeSetCamera3d(DisplaySettingsActivity.camera3dEnabled(this));
         addLoadingScreen(root);
         addLauncherScreen(root);
 
@@ -504,12 +507,17 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        // Button release and drag motion belong to the surface if that is where
-        // the press started, even when the pointer is now over the Android HUD.
-        if (gameMouseButtons != 0 && gameSurface != null && MouseCursorView.isMouse(event)) {
-            gameSurface.getLocationOnScreen(surfaceLocation);
-            if (onSurfaceMouse(event, event.getRawX() - surfaceLocation[0], event.getRawY() - surfaceLocation[1]))
-                return true;
+        // Keep hover, scroll and drag motion flowing to the game surface even
+        // when the pointer crosses the Android HUD overlay or screen border so
+        // edge-scrolling works reliably (#36).
+        if (gameSurface != null && MouseCursorView.isMouse(event)) {
+            int action = event.getActionMasked();
+            if (gameMouseButtons != 0 || (gameInputReady() && (action == MotionEvent.ACTION_HOVER_MOVE
+                    || action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_SCROLL))) {
+                gameSurface.getLocationOnScreen(surfaceLocation);
+                if (onSurfaceMouse(event, event.getRawX() - surfaceLocation[0], event.getRawY() - surfaceLocation[1]))
+                    return true;
+            }
         }
         return super.dispatchGenericMotionEvent(event);
     }
@@ -1131,6 +1139,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         applyDisplayMode();
         resumed = true;
         applyFpsSettings();
+        nativeSetCamera3d(DisplaySettingsActivity.camera3dEnabled(this));
+        if (DisplaySettingsActivity.consumeCameraReset(this)) nativeResetCamera();
         if (!guestStarted) nativeSetRenderScale(DisplaySettingsActivity.renderScale(this));
         WifiManager wifi = getApplicationContext().getSystemService(WifiManager.class);
         if (wifi != null) {

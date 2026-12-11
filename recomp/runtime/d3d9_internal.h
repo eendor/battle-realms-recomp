@@ -210,6 +210,8 @@ struct D3dDevice {
     uint64_t frame;
     D3dEpochs ep, sent_ep;
     uint64_t state_dirty[D3D_STATE_WORDS];
+    uint32_t state_dirty_mask;
+    bool bindings_dirty;
     D3dBindings bind, sent_bind;
     uint32_t bind_handles[D3D_BIND_SLOTS];
     uint32_t bind_serial;
@@ -258,7 +260,22 @@ struct D3dDevice {
     int cached_light_count;
 };
 
-extern pthread_mutex_t d3d_lock;
+extern _Atomic uint32_t d3d_lock_state;
+void d3d_lock_slow(void);
+void d3d_unlock_slow(void);
+
+static inline void d3d_lock_acquire(void) {
+    uint32_t expected = 0u;
+    if (__builtin_expect(!atomic_compare_exchange_strong_explicit(
+            &d3d_lock_state, &expected, 1u, memory_order_acquire, memory_order_relaxed), 0))
+        d3d_lock_slow();
+}
+
+static inline void d3d_lock_release(void) {
+    if (__builtin_expect(atomic_exchange_explicit(&d3d_lock_state, 0u, memory_order_release) != 1u, 0))
+        d3d_unlock_slow();
+}
+
 extern ComClass d3d_device_class;
 extern ComClass d3d_decl_class;
 extern ComClass d3d_vs_class;
@@ -270,9 +287,9 @@ extern ComClass d3d_ps_class;
     static void impl_##iface##_##name(Cpu *cpu);                            \
     static void iface##_##name(Cpu *cpu) {                                  \
         uint32_t seq = RECOMP_TRACE_ENTER(#iface "::" #name, cpu);           \
-        pthread_mutex_lock(&d3d_lock);                                      \
+        d3d_lock_acquire();                                                 \
         impl_##iface##_##name(cpu);                                         \
-        pthread_mutex_unlock(&d3d_lock);                                    \
+        d3d_lock_release();                                                 \
         RECOMP_TRACE_LEAVE(seq, cpu);                                      \
     }                                                                       \
     static void impl_##iface##_##name(Cpu *cpu)
@@ -341,6 +358,8 @@ bool d3d_upload_image(D3dImage *image);
 bool d3d_prepare_image(D3dImage *image);
 void d3d_upload_level(D3dImage *image, unsigned face, unsigned level, const uint8_t *data);
 // GL thread: binds a buffer (creating its store); data arrives by command.
+void d3d_gl_bind_buffer(GLenum target, GLuint name);
+void d3d_gl_forget_buffer(GLuint name);
 bool d3d_bind_buffer(D3dBuffer *buffer);
 void d3d_upload_buffer(D3dBuffer *buffer, bool discard, uint32_t offset, uint32_t size,
                        const void *data);

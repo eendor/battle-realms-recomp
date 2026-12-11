@@ -67,6 +67,7 @@ static void forget_texture(GLuint name) {
 }
 
 static void forget_buffer(GLuint name) {
+    d3d_gl_forget_buffer(name);
     for (unsigned i = 0; i < ARRAY_COUNT(tracked); ++i)
         if (tracked[i]) d3d_ffp_invalidate_buffer(tracked[i], name);
 }
@@ -122,17 +123,21 @@ void d3d_retire_memory(void *memory) { retire(RETIRE_MEMORY, memory); }
 // ---------------------------------------------------------------------------
 
 static void mark_chunk(D3dDevice *dev, size_t chunk) {
-    dev->state_dirty[chunk >> 6] |= (uint64_t)1 << (chunk & 63);
+    size_t word = chunk >> 6;
+    dev->state_dirty[word] |= (uint64_t)1 << (chunk & 63);
+    dev->state_dirty_mask |= 1u << word;
 }
 
 void d3d_mark_state(D3dDevice *dev, const void *member, size_t size) {
     if (!size) return;
     size_t offset = (size_t)((const uint8_t *)member - (const uint8_t *)&dev->state);
+    if (offset < offsetof(D3dState, viewport)) dev->bindings_dirty = true;
     size_t last = (offset + size - 1) / D3D_STATE_CHUNK;
     for (size_t chunk = offset / D3D_STATE_CHUNK; chunk <= last; ++chunk) mark_chunk(dev, chunk);
 }
 
 void d3d_mark_state_all(D3dDevice *dev) {
+    dev->bindings_dirty = true;
     for (size_t chunk = 0; chunk < D3D_STATE_CHUNKS; ++chunk) mark_chunk(dev, chunk);
 }
 
@@ -142,6 +147,7 @@ void d3d_mark_state_all(D3dDevice *dev) {
 // byte mask without carries.
 void d3d_mark_selected(D3dDevice *dev, const D3dState *values, const uint8_t *selected) {
     const uint8_t *now = (const uint8_t *)&dev->state, *next = (const uint8_t *)values;
+    const size_t bind_end_chunk = (offsetof(D3dState, viewport) + D3D_STATE_CHUNK - 1) / D3D_STATE_CHUNK;
     for (size_t chunk = 0; chunk < D3D_STATE_CHUNKS; ++chunk) {
         size_t i = chunk * D3D_STATE_CHUNK, end = i + D3D_STATE_CHUNK;
         if (end > sizeof(D3dState)) end = sizeof(D3dState);
@@ -154,7 +160,10 @@ void d3d_mark_selected(D3dDevice *dev, const D3dState *values, const uint8_t *se
             diff |= (a ^ b) & (m * 0xffu);
         }
         for (; i < end; ++i) diff |= selected[i] ? (uint64_t)(now[i] ^ next[i]) : 0;
-        if (diff) mark_chunk(dev, chunk);
+        if (diff) {
+            mark_chunk(dev, chunk);
+            if (chunk < bind_end_chunk) dev->bindings_dirty = true;
+        }
     }
 }
 
@@ -166,6 +175,9 @@ static size_t chunk_bytes(size_t chunk) {
 // Bound objects hold references, so a handle only names a different object
 // after the old one was released. Any release invalidates every cache slot.
 static void resolve_bindings(D3dDevice *dev) {
+    uint32_t serial = atomic_load_explicit(&d3d_destroy_serial, memory_order_relaxed);
+    if (__builtin_expect(!dev->bindings_dirty && serial == dev->bind_serial, 1)) return;
+    dev->bindings_dirty = false;
     const D3dState *s = &dev->state;
     uint32_t handles[D3D_BIND_SLOTS];
     unsigned n = 0;
@@ -175,7 +187,6 @@ static void resolve_bindings(D3dDevice *dev) {
     handles[n++] = s->declaration;
     handles[n++] = dev->target;
     handles[n++] = dev->depth;
-    uint32_t serial = atomic_load_explicit(&d3d_destroy_serial, memory_order_relaxed);
     bool all = serial != dev->bind_serial;
     if (!all && !memcmp(handles, dev->bind_handles, sizeof(handles))) return;
     D3dBindings *b = &dev->bind;
@@ -204,47 +215,30 @@ typedef struct {
     uint32_t flags, chunks;
 } StateCommand;
 
-static void run_state(void *payload) {
-    StateCommand c;
-    memcpy(&c, payload, sizeof(c));
-    D3dDevice *dev = c.dev;
-    const uint8_t *in = (const uint8_t *)payload + sizeof(c);
-    if (c.flags & STATE_EPOCHS) {
+static void apply_state_payload(D3dDevice *dev, uint32_t flags, uint32_t chunks, const uint8_t *in) {
+    if (flags & STATE_EPOCHS) {
         memcpy(&dev->rep, in, sizeof(dev->rep));
         in += sizeof(dev->rep);
     }
-    if (c.flags & STATE_BINDINGS) {
+    if (flags & STATE_BINDINGS) {
         memcpy(&dev->rbind, in, sizeof(dev->rbind));
         in += sizeof(dev->rbind);
     }
     uint8_t *state = (uint8_t *)&dev->rstate;
-    for (uint32_t i = 0; i < c.chunks; ++i, in += 4 + D3D_STATE_CHUNK) {
+    for (uint32_t i = 0; i < chunks; ++i, in += 4 + D3D_STATE_CHUNK) {
         uint32_t chunk;
         memcpy(&chunk, in, 4);
         memcpy(state + (size_t)chunk * D3D_STATE_CHUNK, in + 4, chunk_bytes(chunk));
     }
 }
 
-// Brings the GL thread's copy of the state up to date before a command that
-// reads it.
-static bool sync_state(D3dDevice *dev) {
-    resolve_bindings(dev);
-    bool epochs = memcmp(&dev->ep, &dev->sent_ep, sizeof(dev->ep)) != 0;
-    bool bindings = memcmp(&dev->bind, &dev->sent_bind, sizeof(dev->bind)) != 0;
-    uint32_t chunks = 0;
-    for (size_t w = 0; w < D3D_STATE_WORDS; ++w) chunks += (uint32_t)__builtin_popcountll(dev->state_dirty[w]);
-    if (!epochs && !bindings && !chunks) return true;
-    size_t size = sizeof(StateCommand) + (epochs ? sizeof(D3dEpochs) : 0) +
-                  (bindings ? sizeof(D3dBindings) : 0) + (size_t)chunks * (4 + D3D_STATE_CHUNK);
-    uint8_t *out = gles_begin_command(size);
-    if (!out) {
-        // The changes stay marked and go with the next command.
-        stream_warning("state update dropped", size);
-        return false;
-    }
-    StateCommand c = { dev, (epochs ? STATE_EPOCHS : 0) | (bindings ? STATE_BINDINGS : 0), chunks };
-    memcpy(out, &c, sizeof(c));
-    out += sizeof(c);
+static void run_state(void *payload) {
+    StateCommand c;
+    memcpy(&c, payload, sizeof(c));
+    apply_state_payload(c.dev, c.flags, c.chunks, (const uint8_t *)payload + sizeof(c));
+}
+
+static void pack_state_payload(D3dDevice *dev, bool epochs, bool bindings, uint32_t dmask, uint8_t *out) {
     if (epochs) {
         memcpy(out, &dev->ep, sizeof(dev->ep));
         out += sizeof(dev->ep);
@@ -256,7 +250,9 @@ static bool sync_state(D3dDevice *dev) {
         dev->sent_bind = dev->bind;
     }
     const uint8_t *state = (const uint8_t *)&dev->state;
-    for (size_t w = 0; w < D3D_STATE_WORDS; ++w) {
+    dev->state_dirty_mask = 0;
+    for (uint32_t m = dmask; m; m &= m - 1u) {
+        size_t w = (size_t)__builtin_ctz(m);
         uint64_t bits = dev->state_dirty[w];
         dev->state_dirty[w] = 0;
         while (bits) {
@@ -267,6 +263,32 @@ static bool sync_state(D3dDevice *dev) {
             out += 4 + D3D_STATE_CHUNK;
         }
     }
+}
+
+// Brings the GL thread's copy of the state up to date before a command that
+// reads it.
+static bool sync_state(D3dDevice *dev) {
+    resolve_bindings(dev);
+    bool epochs = memcmp(&dev->ep, &dev->sent_ep, sizeof(dev->ep)) != 0;
+    bool bindings = memcmp(&dev->bind, &dev->sent_bind, sizeof(dev->bind)) != 0;
+    uint32_t chunks = 0;
+    uint32_t dmask = dev->state_dirty_mask;
+    for (uint32_t m = dmask; m; m &= m - 1u) {
+        size_t w = (size_t)__builtin_ctz(m);
+        chunks += (uint32_t)__builtin_popcountll(dev->state_dirty[w]);
+    }
+    if (!epochs && !bindings && !chunks) return true;
+    size_t size = sizeof(StateCommand) + (epochs ? sizeof(D3dEpochs) : 0) +
+                  (bindings ? sizeof(D3dBindings) : 0) + (size_t)chunks * (4 + D3D_STATE_CHUNK);
+    uint8_t *out = gles_begin_command(size);
+    if (!out) {
+        // The changes stay marked and go with the next command.
+        stream_warning("state update dropped", size);
+        return false;
+    }
+    StateCommand c = { dev, (epochs ? STATE_EPOCHS : 0) | (bindings ? STATE_BINDINGS : 0), chunks };
+    memcpy(out, &c, sizeof(c));
+    pack_state_payload(dev, epochs, bindings, dmask, out + sizeof(c));
     gles_end_command(run_state);
     return true;
 }
@@ -452,6 +474,25 @@ static void run_draw(void *payload) {
     free(d.heap);
 }
 
+typedef struct {
+    DrawCommand draw;
+    uint32_t state_flags;
+    uint32_t state_chunks;
+    uint32_t state_bytes;
+} StateDrawCommand;
+
+static void run_state_and_draw(void *payload) {
+    StateDrawCommand sd;
+    memcpy(&sd, payload, sizeof(sd));
+    const uint8_t *state_in = (const uint8_t *)payload + align16(sizeof(sd));
+    apply_state_payload(sd.draw.dev, sd.state_flags, sd.state_chunks, state_in);
+    const uint8_t *data = sd.draw.heap ? sd.draw.heap : state_in + align16(sd.state_bytes);
+    sd.draw.call.up_vertices = sd.draw.vertex_bytes ? data : NULL;
+    sd.draw.call.cpu_indices = sd.draw.index_bytes ? data + align16(sd.draw.vertex_bytes) : NULL;
+    d3d_ffp_draw(sd.draw.dev, &sd.draw.call);
+    free(sd.draw.heap);
+}
+
 uint32_t d3d_record_draw(D3dDevice *dev, uint32_t type, uint32_t primitives, int32_t base,
                          uint32_t start, uint32_t minimum, uint32_t vertices, uint32_t up_data,
                          uint32_t up_stride, uint32_t up_indices, uint32_t up_format, bool indexed) {
@@ -506,7 +547,6 @@ uint32_t d3d_record_draw(D3dDevice *dev, uint32_t type, uint32_t primitives, int
     }
     flush_stage_textures(dev);
     d3d_flush_image(target->image);
-    if (!sync_state(dev)) return E_OUTOFMEMORY;
 
     DrawCommand d = {
         dev, NULL,
@@ -514,6 +554,46 @@ uint32_t d3d_record_draw(D3dDevice *dev, uint32_t type, uint32_t primitives, int
         (uint32_t)vertex_bytes, (uint32_t)index_bytes
     };
     size_t data_bytes = vertex_bytes || index_bytes ? align16(vertex_bytes) + index_bytes : 0;
+
+    bool epochs = memcmp(&dev->ep, &dev->sent_ep, sizeof(dev->ep)) != 0;
+    bool bindings = memcmp(&dev->bind, &dev->sent_bind, sizeof(dev->bind)) != 0;
+    uint32_t chunks = 0;
+    uint32_t dmask = dev->state_dirty_mask;
+    for (uint32_t m = dmask; m; m &= m - 1u) {
+        size_t w = (size_t)__builtin_ctz(m);
+        chunks += (uint32_t)__builtin_popcountll(dev->state_dirty[w]);
+    }
+
+    if (epochs || bindings || chunks) {
+        size_t state_bytes = (epochs ? sizeof(D3dEpochs) : 0) +
+                             (bindings ? sizeof(D3dBindings) : 0) +
+                             (size_t)chunks * (4 + D3D_STATE_CHUNK);
+        size_t header_bytes = align16(sizeof(StateDrawCommand)) + align16(state_bytes);
+        if (header_bytes <= GLES_QUEUE_MAX_INLINE) {
+            StateDrawCommand sd = {
+                d,
+                (epochs ? STATE_EPOCHS : 0) | (bindings ? STATE_BINDINGS : 0),
+                chunks,
+                (uint32_t)state_bytes
+            };
+            uint8_t *out = data_bytes ? begin_with_data(header_bytes, data_bytes, &sd.draw.heap)
+                                      : gles_begin_command(header_bytes);
+            if (!out) {
+                stream_warning("state+draw dropped", header_bytes + data_bytes);
+                return E_OUTOFMEMORY;
+            }
+            memcpy(out, &sd, sizeof(sd));
+            pack_state_payload(dev, epochs, bindings, dmask, out + align16(sizeof(sd)));
+            uint8_t *data = sd.draw.heap ? sd.draw.heap : out + header_bytes;
+            if (vertex_bytes) memcpy(data, guest_ptr(up_data), vertex_bytes);
+            if (index_bytes) memcpy(data + align16(vertex_bytes), guest_ptr(index_source), index_bytes);
+            gles_end_command(run_state_and_draw);
+            d3d_surface_changed(target);
+            return S_OK;
+        }
+        if (!sync_state(dev)) return E_OUTOFMEMORY;
+    }
+
     uint8_t *out = data_bytes ? begin_with_data(sizeof(d), data_bytes, &d.heap)
                               : gles_begin_command(sizeof(d));
     if (!out) {

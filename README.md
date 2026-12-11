@@ -81,8 +81,8 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.7-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.8-byo-folder.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -91,7 +91,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.7-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.8-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -108,7 +108,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### 🔄 Updating
 
-Install the v0.11.7 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build first and install v0.11.7 cleanly.
+Install the v0.11.8 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.8 cleanly.
 
 ### ❌ If the folder is rejected
 
@@ -131,19 +131,16 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## 🆕 What's new in v0.11.7-byo-folder
+## 🆕 What's new in v0.11.8-byo-folder
 
-- ⚡ **Smoother frame rate without Play Protect blocks:** keeps the proven `-O2` game code and v0.11.2.1 frame pacing/pinning, while adding runtime-only optimizations for busy scenes (such as burning huts in Kenji's first journey):
-  - **Incremental GL raster state:** only sends OpenGL ES state calls that actually changed between draws instead of re-sending ~20 calls on every blend/depth switch.
-  - **Cache-line separated render queue:** isolates the game/GL thread ring-buffer counters on separate 64-byte cache lines to prevent false sharing.
-  - **Unpinned background threads:** archive prefetch, shader cache writer, diagnostic writer and freeze watchdog release big-core affinity so they never compete with the game or GL threads.
-- 🔢 **Version code 22:** installs cleanly over v0.11.6 (version code 20) and earlier builds.
-- ✅ **Fixes kept from v0.11.4–v0.11.6:**
-  - **Run orders (#33):** tap the same spot again (or double right click) to run.
-  - **Mouse (#32):** right click cancels an armed ability cursor, and edge scrolling works at the screen edge.
-  - **Large modded matches (#31):** extra game heap when the 384 MB heap fills.
-  - **Diagnostics:** memory lines and freeze detection (no frame for 5 s).
-  - **Play Protect:** signed with the same key as v0.11.1–v0.11.6 and avoids the `-O3` guest rebuild and system-query APIs that triggered blocks.
+- ⚡ **Higher frame rate in heavy scenes:** replaces hot lifted game-thread and per-draw bottlenecks on top of the `-O2` guest build:
+  - **Native ARM64 math, 3D & CRT hooks:** `_rintf`, `_lrintf`, `__ftol3`, `fmod`, `atan2`, `sqrt`, trig wrappers & 3600-entry trig lookup tables, `Vec3` length/normalize, 4×4 matrix identity/multiply, quaternion-to-matrix, quaternion SLERP, 6-plane sphere frustum culling, 2D texture channel swizzle, keyframe mesh animation (positions, normals, UVs), fog-of-war 3×3 smoothing & minimap fog masking, struct copies, and native `_memset` / `_memmove` / `_memcmp` / `_strlen` / `_strcmp`.
+  - **Direct SEH-free D3D9 draws & faster GL stream:** bypasses per-draw `_setjmp`/SEH prologs on the hot D3D9 draw helpers, uses a lock-free chunked COM table, inline atomic futex locks, combined state+draw packets, dirty-masked state sync, GL buffer-bind & FVF layout caching, batched GL queue tail updates, and a 1024-entry thread-local dispatch cache.
+  - **Frame split diagnostics:** **Display settings → Share performance diagnostics** now reports `Recent Frame Split (GL busy / wait game / GPU swap)`.
+- 🎥 **3D camera zoom, tilt & rotation (#35):** zooming in (pinch or mouse wheel) smoothly tilts the camera from the classic 40° overhead view down to a 70° low-angle 3D view so you can see the sides of buildings, units and scenery. Hold **Alt** or **Shift** + **middle-mouse drag** to freely orbit and tilt (`25°–74°`), or twist with two fingers on touch. Toggle **3D camera zoom** or tap **Reset camera angle** in **Display settings**.
+- 🖱️ **Mouse edge-scrolling fixed (#36):** moving a mouse cursor to any screen edge (including across the HUD overlay or letterbox border) now snaps to the viewport edge and reliably scrolls the camera; leaving the window recenters so scrolling stops cleanly.
+- 🔢 **Version code 23:** installs cleanly over v0.11.7 (`versionCode 22`) and earlier builds.
+- ✅ **Fixes kept from v0.11.4–v0.11.7:** run orders (#33), mouse cursor cancel (#32), extra game heap for large modded matches (#31), and memory/freeze diagnostics.
 
 ## 🎮 Controls
 

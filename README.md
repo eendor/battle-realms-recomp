@@ -8,6 +8,11 @@
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
+<p align="center">
+  <img src="docs/media/tour.gif" width="720" alt="Animated tour: main menu, skirmish lobby and a match running on an Android phone">
+  <br><sub>🎬 Running on a Xiaomi phone (Helio G95, Mali-G76) at its native 2400×1080 resolution.</sub>
+</p>
+
 📱 **Android v0.11.6:** [Download an APK](#android-downloads) or read [what changed](#android-v0116).
 
 > [!NOTE]
@@ -18,12 +23,20 @@
 >
 > Building it starts once donations can cover the server for the long term (hosting, bandwidth and upkeep). If you'd like online play, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention "online server" in your message. Progress will be posted here.
 
+<p align="center">
+  <img src="https://media.giphy.com/media/YkXNjAkG7CfEVx3gcy/200.gif" height="120" alt="Spinning globe">
+  &nbsp;&nbsp;
+  <a href="https://ko-fi.com/X0E22BZ8QV"><img src="https://media.giphy.com/media/XvSuLTG3DUB4ME4y8m/200.gif" height="120" alt="Thank you coffee cup"></a>
+</p>
+
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
 > [!IMPORTANT]
 > ⚠️ **Starting around December 17, 2026,
 > this project will no longer be actively maintained.** Issues are closed and locked.
 > Anyone who wants to keep maintaining it can fork the repository.
+
+<img align="right" src="https://media.giphy.com/media/gLoP8E8mA1itW/200.gif" width="200" alt="A katana slicing through a target">
 
 This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -39,6 +52,41 @@ unaffiliated with Ed Del Castillo or Liquid Entertainment.
 (`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
 
 The launcher APK contains the ARM64 recompiled runtime and the compatibility files, but not the PC game executable or the downloadable game-data archive. The lift, caches and data pack are staged locally under `build/`.
+
+## 📸 Screenshots
+
+<table>
+<tr><td align="center"><img src="docs/media/main-menu.jpg" width="400" alt="Main menu"><br><sub>🏯 Main menu</sub></td><td align="center"><img src="docs/media/skirmish-lobby.jpg" width="400" alt="Skirmish lobby"><br><sub>⚔️ Skirmish setup, 8 players</sub></td></tr>
+<tr><td align="center"><img src="docs/media/gameplay.jpg" width="400" alt="Gameplay"><br><sub>🌾 In a match, full HUD at native resolution</sub></td><td align="center"><img src="docs/media/launcher-download.jpg" width="400" alt="Game data download"><br><sub>📥 First launch: one-time game-data download</sub></td></tr>
+</table>
+
+## ✨ Features at a glance
+
+| | Feature | Details |
+| :---: | --- | --- |
+| 🧠 | **The original game** | `Battle_Realms_F.exe` and its DLLs translated from x86 to C and compiled for ARM64. The original game logic runs; there is no emulator. |
+| 🎨 | **Graphics** | Direct3D 9 translated to OpenGL ES 3, on ANGLE/Vulkan, Mesa Zink or Android GLES, selectable in **Display settings**. |
+| 📐 | **Native resolution** | Renders at your screen's resolution by default, with 60% and 75% render scales for slower phones. |
+| 🚀 | **Unlimited FPS** | No frame cap by default; VSync and 30–120 FPS limits are available. Rendering runs on its own thread, one frame behind the game. |
+| 👆 | **Touch controls** | Tap to select and order, tap again to run, hold and drag for a selection box, hold a button to read it. HUD editions add shortcut buttons (G, F, SA, SC, control groups). |
+| 🖱️ | **Mouse and keyboard** | USB or Bluetooth: click to select, right click to order, middle drag to pan, wheel to zoom, physical hotkeys. |
+| 🧩 | **Mods and maps** | **Import Mod** takes data ZIPs, `.bre`/`.sam` maps and gameplay workbooks without touching the base game. |
+| 🤝 | **LAN multiplayer** | Play on the same Wi-Fi or hotspot. Online servers are planned; see the funding note above. |
+| 📊 | **Diagnostics** | **Share performance diagnostics** reports FPS, frame times, draw calls, memory and freezes. |
+
+## 🏗️ How it works
+
+```mermaid
+flowchart LR
+  A["🗡️ Battle_Realms_F.exe<br/>x86 · Win32 · DirectX 9"] -->|"lifted to C"| B["📄 C source"]
+  B -->|"clang -O3 · ARM64"| C["⚙️ Native game code"]
+  C --> D["🪟 Host runtime<br/>Win32 · COM · DirectSound · ACM"]
+  C --> E["🎨 Direct3D 9 calls<br/>recorded into a command queue"]
+  E --> F["🧵 GL thread<br/>OpenGL ES 3"]
+  F --> G["🖥️ ANGLE/Vulkan · Mesa Zink · Android GLES"]
+```
+
+The game thread runs the translated game and records its drawing commands. A separate GL thread replays them on the GPU while the game prepares the next frame.
 
 <a id="android-downloads"></a>
 
@@ -63,6 +111,8 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 <a id="android-v0116"></a>
 
 ## 🆕 Android v0.11.6
+
+<img align="right" src="https://media.giphy.com/media/14cix8XqL8Rt6w/200.gif" width="180" alt="Rocket launch">
 
 - ⚡ **Faster game code:** v0.11.5 diagnostics reports from a Helio G95 phone show the game thread, not graphics, limiting busy scenes such as the burning huts in Kenji's first journey. There the graphics thread is busy about 5–6.5 ms per frame, and most slow frames are game-thread frames. The game's translated code was built with plain `-O2` for a generic ARMv8 core. It is now built with `-O3`, tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity). Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged: no fast-math, and the same strict-overflow and aliasing rules.
 - 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
@@ -146,9 +196,57 @@ issue #1.
 
 See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT.md), and the [Static Recompilation & Graphics Playbook](docs/playbook/README.md).
 
+## ❓ FAQ
+
+<details>
+<summary><b>📦 Is the game included?</b></summary>
+
+No game files are in the APK. The standard editions download the game data on first launch (with resume and four mirrors). BYO-Folder editions use your own PC game folder instead.
+
+</details>
+
+<details>
+<summary><b>🛡️ Play Protect warns me. Is it safe?</b></summary>
+
+The APKs come from GitHub, not Google Play, so Play Protect may offer a scan or warn about an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository.
+
+</details>
+
+<details>
+<summary><b>📱 Will it run on my phone?</b></summary>
+
+Android 7.0 (API 24) or newer on a 64-bit ARM (`arm64-v8a`) phone. Faster CPU cores matter most, because the game's own code runs on one core.
+
+</details>
+
+<details>
+<summary><b>🐢 The frame rate is low. What helps?</b></summary>
+
+In **Display settings**, lower the render scale to 75% or 60%, keep the FPS limit on Unlimited, and try another **Graphics driver**. Phones also slow down when hot, so let it cool. **Share performance diagnostics** shows whether graphics or the game itself is the limit.
+
+</details>
+
+<details>
+<summary><b>⬛ Black screen or crash at start?</b></summary>
+
+Open **Display settings → Graphics driver** and pick another provider (ANGLE/Vulkan, Mesa Zink or Android GLES). The launcher already falls back automatically when a provider fails to start.
+
+</details>
+
+<details>
+<summary><b>🌐 Can I play online?</b></summary>
+
+Not yet. Multiplayer works on the same Wi-Fi or hotspot. Internet play needs a server, which is planned once donations can cover it.
+
+</details>
+
 ## 🧰 Requirements
 
 - Your own copy of Battle Realms: Zen Edition
 - IDA Pro with idalib (`import idapro`)
 - Python 3 with `pefile` and `capstone` (Pillow for optional artwork)
 - Android NDK r28c
+
+---
+
+<sub>🎞️ Animated GIFs from <a href="https://giphy.com">GIPHY</a>. Game screenshots are from Battle Realms: Zen Edition running on this port.</sub>

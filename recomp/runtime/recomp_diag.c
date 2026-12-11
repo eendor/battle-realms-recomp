@@ -34,6 +34,8 @@ static uint64_t g_win_draws;
 static int g_min_zoom = 100, g_max_zoom = -1;
 static char g_last_zoom[24] = "n/a";
 static int64_t  g_win_ns;
+static uint64_t g_win_gl_idle_ns, g_win_game_wait_ns;
+static double   g_last_gl_busy_ms = -1, g_last_game_wait_ms;
 static int64_t  g_win_max_ns;
 static int64_t  g_session_max_ns;
 static double   g_last_avg_fps;
@@ -124,7 +126,10 @@ static void write_report(const DiagReport *report) {
     if (!ok || rename(temp, report->path) != 0) unlink(temp);
 }
 
+void recomp_cpu_allow_all(void);
+
 static void *report_writer(void *unused) {
+    recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
     (void)unused;
     pthread_mutex_lock(&g_diag_lock);
     for (;;) {
@@ -176,6 +181,7 @@ static void publish_locked(bool wait) {
             "Session Worst Frame: %.1f ms\n"
             "Stutter Frames (>33ms / >50ms): %" PRIu64 " / %" PRIu64 "\n"
             "Avg Draw Calls/Frame: %.1f (recent %.1f)\n"
+            "Recent frame split: GL thread busy %.1f ms, game thread waiting for GL %.1f ms\n"
             "Recent gameplay zoom (100%% = farthest): %s\n"
             "Slow (>50ms) frames with shader compile / GPU readback / >4MiB upload: "
             "%" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n"
@@ -201,7 +207,7 @@ static void publish_locked(bool wait) {
             g_last_max_ms, g_last_min_fps,
             session_max_ms,
             g_stutter_frames_33ms, g_stutter_frames_50ms,
-            avg_draws_all, g_last_avg_draws, g_last_zoom,
+            avg_draws_all, g_last_avg_draws, g_last_gl_busy_ms, g_last_game_wait_ms, g_last_zoom,
             g_slow_shader, g_slow_readback, g_slow_upload,
             g_slow_disk, g_slow_game, g_slow_gpu, g_slow_unexplained,
             g_total_shaders, g_total_readbacks,
@@ -259,6 +265,7 @@ static const char *const kGameWaits[] = {
 
 static void *freeze_watchdog(void *unused) {
     (void)unused;
+    recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
     int64_t resumed_ns = 0;
     bool was_active = true;
     uint64_t sequence_at_start = 0;
@@ -355,6 +362,8 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
     ++g_frame_ms[(dt_ns + 999999) / 1000000];
     g_win_draws += draws;
     g_win_ns += dt_ns;
+    g_win_gl_idle_ns += work[DIAG_WORK_IDLE_NS];
+    g_win_game_wait_ns += work[DIAG_WORK_GAME_WAIT_NS];
     if (dt_ns > g_win_max_ns) g_win_max_ns = dt_ns;
     if (dt_ns > g_session_max_ns) g_session_max_ns = dt_ns;
     if (dt_ns > 33333333LL) ++g_stutter_frames_33ms;
@@ -377,6 +386,9 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_last_max_ms = (double)g_win_max_ns / 1e6;
         g_last_min_fps = g_win_max_ns > 0 ? (1e9 / (double)g_win_max_ns) : 0.0;
         g_last_avg_draws = (double)g_win_draws / (double)g_win_frames;
+        double idle = g_win_gl_idle_ns < (uint64_t)g_win_ns ? (double)g_win_gl_idle_ns : (double)g_win_ns;
+        g_last_gl_busy_ms = ((double)g_win_ns - idle) / 1e6 / (double)g_win_frames;
+        g_last_game_wait_ms = (double)g_win_game_wait_ns / 1e6 / (double)g_win_frames;
         recomp_android_log(ANDROID_LOG_INFO, "recomp",
                            "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%), world_zoom=%s",
                            g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
@@ -395,6 +407,7 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_win_frames = 0;
         g_win_draws = 0;
         g_win_ns = 0;
+        g_win_gl_idle_ns = g_win_game_wait_ns = 0;
         g_win_max_ns = 0;
         g_last_flush_ns = now;
     }

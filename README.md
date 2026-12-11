@@ -10,6 +10,9 @@
 
 **Android v0.11.5:** [Download an APK](#android-downloads) or read [what changed](#android-v0115).
 
+> [!NOTE]
+> **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 removes the two v0.11.4 additions behind that block and installs normally. If Play Protect blocks a release, report the exact message in an issue.
+
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
 > [!IMPORTANT]
@@ -52,96 +55,40 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ## Android v0.11.5
 
-### Play Protect
+- **Heavy scenes:** at the farthest zoom in a large battle, the game can issue over 900 draw calls per frame. On a Mali-G76 phone the frame rate there fell to about 60 FPS. Two changes reduce the work per frame:
+  - **Render state:** when a draw changes blending, depth, stencil or culling, the port now sends only the settings that changed, instead of all of them (about 20 GL calls).
+  - **CPU cores:** the archive read-ahead, shader-cache, diagnostics and freeze-watchdog threads no longer run on the fast CPU cores kept for the game and GL threads. On phones with only two fast cores they competed with the game for them.
 
-v0.11.4 was blocked by Play Protect ("Harmful app blocked"); v0.11.3 was not. Of the two v0.11.4 additions that touch Android, this release removes both: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. The report keeps peak memory (from `getrusage`) and every other v0.11.4 line. The APKs are signed with the same key as v0.11.3 and earlier, so they update in place. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
+  These changes have not yet been measured on a handset. The diagnostics report has a new **Recent frame split** line: how long the GL thread was busy per frame, and how long the game thread waited for it. It shows which thread limits a heavy scene.
+- **Play Protect:** v0.11.4 was blocked ("Harmful app blocked"); v0.11.3 was not. This release removes the two v0.11.4 additions that query the system: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. Peak memory now comes from `getrusage`. The APKs are signed with the same key as v0.11.3, and the app no longer allows unencrypted (HTTP) connections.
+- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC. Further quick taps keep running. A double right click with a mouse also runs.
+- **Mouse (#32):** a right click while an ability or command cursor is armed now cancels it, as on PC; before, an armed cursor could turn every left click into an order so nothing could be selected. Pushing the pointer past the edge of the game image (black bars or a display cutout) now keeps the cursor on that edge, so the camera scrolls.
+- **Memory (#31):** when the game's 384 MB main heap fills (for example a modded 8-player match on a 512×512 map), it continues into 288 MB of unused address space instead of failing. The report shows heap use and freezes (no frame for 5 s).
 
-### Controls
+**Updating:** v0.11.4 and earlier offer this release at startup with **Update Now**. v0.11.5 was re-released with the frame-rate changes; if you installed v0.11.5 earlier, install it again from the links above (the updater only offers higher version numbers).
 
-- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC (the game's own double-click handler). Further quick taps keep running. A double right click with a mouse also runs.
-- **Mouse (#32):**
-  - A right click while an ability or command cursor is armed now cancels it, as on PC. Before, it was sent as an order. If that order had no valid target, the cursor stayed armed, every left click then became an order too, and nothing could be selected.
-  - Pushing the pointer past the edge of the game image (black bars or a display cutout) keeps the game cursor on that edge, so the camera scrolls. Before, the cursor was cleared there and edge scrolling stopped.
+## Controls
 
-**Updating:** v0.11 and later offer this release at startup with **Update Now**.
-
-## Android v0.11.4
-
-### Large modded matches (#31)
-
-The game is a 32-bit program. On Windows it can use about 2 GB; this port gave its main heap a fixed 384 MB. A modded match with 8 players on a 512×512 map can outgrow that. When the heap was full, the game's next allocation failed and the session froze.
-
-The main heap now continues into two unused parts of the game's address space when it fills: 240 MB below it and 48 MB above the game's DLLs, 672 MB in total. Start-up and the boot caches still use only the original heap, so existing `workbook.cache` and `scriptcmd.cache` files stay valid. Memory is only used when the game asks for it.
-
-### Diagnostics
-
-A freeze or a kill used to leave the last 5-second report behind, with "Stop Reason: none". The report now also shows:
-
-- **Memory:** how far the game heap and the extra heap have grown, game allocations that failed, and the app's memory use and peak.
-- **Freezes:** when no frame is drawn for 5 s while the game is in the foreground, the report is saved straight away and every 5 s after. It records how long the freeze has lasted and what the game thread is doing: running game code or waiting for the GL thread, the GPU or room in the command queue. It also records the GL command being run. The hub summary shows the freeze count.
-- **Previous app exit:** how Android says the last session ended (Android 11 and later). For example: low on memory, native crash, not responding, or closed by the user.
-
-**Updating:** v0.11 and later offer this release at startup with **Update Now**.
-
-## Android v0.11.3
-
-v0.11.3 is the v0.11.2.1 build renumbered, so v0.11.2 installs offer it as an update.
-
-
-On a Mali-G76 phone (ANGLE/Vulkan, 2280×1026, Unlimited), the first v0.11.2 build averaged **140.6 FPS** in recent frames, with a 99th-percentile frame of 18 ms. Under v0.11.1 on the same phone those were 44.1 FPS and 64 ms. Frames over 33 ms fell from 1.05% to 0.35% (the sessions played different scenes). With the changes below (as v0.11.2.1), the same phone averaged **153.0 FPS** with a 14 ms 99th-percentile frame. No slow frame came from a shader build or a file read; 31 of the 46 frames over 50 ms were the game thread itself.
-
-### Remaining slow frames
-
-This release goes after the frames that are still slow:
-
-- **Shaders:** programs built in earlier sessions are rebuilt at the first draw (the boot screen) instead of when an effect first appears. With the cache above, this mostly loads stored binaries. The list is kept in the app cache.
-- **Game files:** the archives are read from flash the first time the game needs a model, effect or sound, which can stall a frame in a battle. The game now records which parts of each archive it reads. The next session reads those parts into memory in the background (at most 160 MB per archive and 512 MB in total). Android can drop that memory again when it needs it.
-- **Diagnostics:** slow frames not caused by a shader, readback or large upload are now split into file reads, waiting for the game thread, waiting for the GPU, and other.
-
-Render resolution and the FPS limit are unchanged.
-
-### Fixes
-
-- **Main menu labels (#28):** on screens wider than 16:9 the game pulls the labels toward the centre by moving their left edge, so the text sat to the right of its icon. It did this again each time you returned to the menu, until "Quit" touched "Options". The labels are now placed from their original position, centred under their icons.
-- **Campaign cutscenes (#30):** while a cutscene could be skipped, every touch became a skip attempt, so buttons on panels shown during it (such as the campaign scroll) could not be tapped. A tap on a control now reaches it; holding still for 0.75 s still skips, without pressing the control.
-
-**Updating:** v0.11, v0.11.1, v0.11.2 and v0.11.2.1 offer this release at startup with **Update Now**. The updater now compares four version numbers, so later point releases are offered too.
-
-## Android v0.11.2
-
-### Frame rate in battles
-
-When the game updates the fog of war, it refreshes a small texture once for each unit. Each refresh copied the texture with `UpdateSurface`, which made the game wait for the GPU to finish all queued drawing, so a large battle meant many waits in one frame. That is why the frame rate dropped when armies fought. The copy now runs in the game's own copy of the texture and is uploaded with the next draw, so the game no longer waits. Copies whose source the GPU drew still wait, as before.
-
-On ANGLE/Vulkan (the Auto choice on most phones), a fence placed in the middle of a frame ended the GPU's render pass early, so the frame was written to memory and read back. The streaming vertex buffers now place their fences once per frame, at present.
-
-ANGLE now keeps its compiled shaders and Vulkan pipelines in the app's cache folder between sessions (at most 96 MB; old entries are removed first). The first time an effect appears it is still compiled; after that it loads from the cache. Android already does this for its own GLES driver.
-
-Render resolution and the FPS limit are unchanged.
-
-### Controls
-
-- **Guard and Force Attack:** after **G** (guard) or **F** (force attack), the next tap is an order even on your own unit. Before, that tap selected the unit instead. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next, including your own. The original game has no order to attack bare ground, and this port does not add one. Both buttons are in the shortcut HUD (Launcher+HUD and BYO-Folder+HUD). With a hardware keyboard, the G and F keys work in every edition.
+- **Guard and Force Attack:** after **G** (guard) or **F** (force attack), the next tap is an order even on your own unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next, including your own. The original game has no order to attack bare ground, and this port does not add one. Both buttons are in the shortcut HUD (Launcher+HUD and BYO-Folder+HUD). With a hardware keyboard, the G and F keys work in every edition.
+- **Running:** tap the same spot again within 0.4 s (or double right click) to repeat the order as a run.
 - **Reading buttons:** press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press the button; a normal tap does.
-- **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order, middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
+- **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order (and cancels an armed ability cursor), middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
 - **Selecting an army:** drag a box with the mouse, or press and hold one finger, then drag. The HUD's **SA** (Shift+A) selects all units on screen and **SC** (Shift+C) all combat units; control groups **C1–C0** keep a selection.
 
-### Graphics and frame pacing
+## Graphics and frame pacing
 
 Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable.
 
 All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Android exposes a Turnip, PanVK or RADV Vulkan driver, and ANGLE on other hardware Vulkan devices. If a provider cannot initialize, the launcher tries the next one, ending with Android GLES. The APKs use the Vulkan driver available on the device; they do not install a new kernel or Vulkan driver. You can also select a provider in **Display settings → Graphics driver**. **Display settings → Share performance diagnostics** reports the renderer, resolution, 95th- and 99th-percentile frame times, worst frame, draw count and camera zoom range.
 
-A pre-release Community build on the Mali-G76 phone using ANGLE/Vulkan at 2280×1026 averaged **38.9 displayed FPS** across 225 seconds at full zoom. That measurement predates the v0.11 animation optimization and the v0.11.1 render queue.
-
-### Mods and maps
+## Mods and maps
 
 Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose active pack** and restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Choose **Unmodified game** to turn a pack off. Only one pack is active at a time; importing does not overwrite the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
 
 - **[ModDB](https://www.moddb.com/games/battle-realms/mods) / [Nexus Mods](https://www.nexusmods.com/battlerealmszenedition):** use a data-only ZIP for Zen 1.60.1, a loose `.bre` / `.sam` map, or a compatible gameplay `.xlsx`. For 7z/RAR, extract on your computer and ZIP the game data folders. A ZIP may have a wrapper folder; for example `MyMod/Textures/Textures.H2O` replaces the stock archive, while `Levels/My Map.bre` adds a map. Supported asset folders are `Levels`, `AIProfiles`, `Effects`, `Interface`, `Models`, `Sound`, `Terrain` and `Textures`.
 - A gameplay workbook is mounted as `Battle Realms.xlsx`. Its first boot may take longer while the game builds that pack's own caches. Windows EXEs, DLLs, trainers, installers, replacement engines and classic-version database mods are not supported. A successful import confirms file layout, not gameplay compatibility. Use the same game data on every device in multiplayer.
 
-### Mouse and keyboard
+## Mouse and keyboard
 
 Use **Display settings → Test mouse and keyboard** to check the buttons, wheel, and physical key codes Android delivers. In game, left click selects, left drag draws a selection box, right click issues a contextual order, middle drag pans the camera, and the wheel zooms. Hovering moves the building outline while placing. Physical Shift/Ctrl/Alt are captured with right clicks; keyboard events support both DirectInput record sizes. Leaving the app or disconnecting an active device releases held inputs. On the ARM64 Android 8.1 emulator, the panel recognized injected mouse taps and keyboard events. Android's file picker imported a real map pack, and mouse clicks opened New Game and started a skirmish. Physical USB/Bluetooth gameplay remains unverified.
 

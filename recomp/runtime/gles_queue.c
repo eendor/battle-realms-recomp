@@ -107,6 +107,13 @@ void gles_queue_state(GlesQueueState *out) {
 }
 
 void gles_queue_set_game_wait(unsigned wait) {
+    // Time spent blocked, for the report's per-frame split.
+    static _Thread_local int64_t since;
+    if (wait != GLES_WAIT_NONE) since = monotonic_ns();
+    else if (since) {
+        recomp_diag_note(DIAG_WORK_GAME_WAIT_NS, (uint64_t)(monotonic_ns() - since));
+        since = 0;
+    }
     atomic_store_explicit(&game_wait, wait, memory_order_relaxed);
 }
 

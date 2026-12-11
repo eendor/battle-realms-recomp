@@ -280,7 +280,7 @@ uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
     static int64_t affinity_due_ns;
     if (now_ns >= affinity_due_ns) {
         affinity_due_ns = now_ns + 2000000000LL;
-        recomp_cpu_prefer_fast(0);
+        recomp_cpu_prefer_fast_gl(0);
         recomp_cpu_prefer_fast(gles_last_submitter_tid());
     }
     // ADPF wants the work duration. The FPS counter needs the entire interval,

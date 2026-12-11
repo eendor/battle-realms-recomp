@@ -26,7 +26,13 @@ void d3d_set_fps_limit(int fps) {
     if (fps > 240) fps = 240;
     if (atomic_exchange_explicit(&g_fps_limit, fps, memory_order_relaxed) != fps)
         d3d_reset_frame_clock();
-    recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);
+    // The ADPF target is the frame time the scheduler aims for: frames that
+    // finish early let it lower the CPU clocks until they take that long. A
+    // 16.7 ms target therefore held Unlimited at about 60 FPS and let busy
+    // scenes fall below it while the clocks ramped back up. Unlimited asks for
+    // the shortest target (clamped to 4 ms), VSync for one 60 Hz frame and a
+    // cap for its own frame time.
+    recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : fps == 0 ? 16666667LL : 4000000LL);
     recomp_android_log(ANDROID_LOG_INFO, "recomp", "Frame pacing: %s (setting %d)",
                        fps < 0 ? "Unlimited" : fps == 0 ? "VSync" : "capped", fps);
 }

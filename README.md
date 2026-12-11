@@ -23,20 +23,12 @@
 >
 > Building it starts once donations can cover the server for the long term (hosting, bandwidth and upkeep). If you'd like online play, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention "online server" in your message. Progress will be posted here.
 
-<p align="center">
-  <img src="https://media.giphy.com/media/YkXNjAkG7CfEVx3gcy/200.gif" height="120" alt="Spinning globe">
-  &nbsp;&nbsp;
-  <a href="https://ko-fi.com/X0E22BZ8QV"><img src="https://media.giphy.com/media/XvSuLTG3DUB4ME4y8m/200.gif" height="120" alt="Thank you coffee cup"></a>
-</p>
-
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
 > [!IMPORTANT]
 > ⚠️ **Starting around December 17, 2026,
 > this project will no longer be actively maintained.** Issues are closed and locked.
 > Anyone who wants to keep maintaining it can fork the repository.
-
-<img align="right" src="https://media.giphy.com/media/gLoP8E8mA1itW/200.gif" width="200" alt="A katana slicing through a target">
 
 This project translates the original Windows
 *Battle Realms: Zen Edition* executable (`Battle_Realms_F.exe`) and its guest
@@ -112,8 +104,7 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ## 🆕 Android v0.11.6
 
-<img align="right" src="https://media.giphy.com/media/14cix8XqL8Rt6w/200.gif" width="180" alt="Rocket launch">
-
+- 🔥 **Full CPU speed with Unlimited FPS:** the port tells Android's performance hints (ADPF) which frame time to aim for. With the FPS limit on Unlimited it asked for 16.7 ms, so whenever frames finished sooner, Android could lower the CPU clocks until they took about that long. That held Unlimited at about 60 FPS and let busy scenes such as the burning huts in Kenji's first journey fall below 60 while the clocks ramped back up. Unlimited now asks for the shortest target (4 ms); VSync and the fixed caps keep their own frame times. On phones without ADPF this changes nothing.
 - 🎯 **Fast core for the game:** in busy scenes such as the burning huts in Kenji's first journey, the game thread limits the frame rate (about 11 ms per frame, against 6 ms for graphics). The game and GL threads shared the same fast CPU cores, and GPU driver threads started later (shader compilers, Vulkan submission) inherited that pinning, so all of them competed with the game. The fastest core is now kept for the game thread: the GL thread and every thread it starts stay off it, and the game thread can still use the other fast cores when they are idle.
 - 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
 - ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
@@ -249,4 +240,4 @@ Not yet. Multiplayer works on the same Wi-Fi or hotspot. Internet play needs a s
 
 ---
 
-<sub>🎞️ Animated GIFs from <a href="https://giphy.com">GIPHY</a>. Game screenshots are from Battle Realms: Zen Edition running on this port.</sub>
+<sub>📸 Screenshots and the animated tour are from Battle Realms: Zen Edition running on this port.</sub>

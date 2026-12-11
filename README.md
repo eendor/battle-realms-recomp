@@ -43,6 +43,16 @@ unaffiliated with Ed Del Castillo or Liquid Entertainment.
 🎯 **Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
 (`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
 
+### Experimental 1.61 development
+
+This branch targets the Steam 1.61 x86 executable (3,950,080 bytes,
+SHA-256 `fc13ee3debe93c87ce57c02f473cbf564562dde1be4991d7a347e566763350d7`).
+It imports both Direct3D 9 and Direct3D 11; the latter is not implemented by
+the current Android graphics runtime. This branch is not a playable 1.61
+release. The existing 1.60.1 runtime, address-specific mobile integrations,
+generated code and caches must not be assumed compatible with 1.61.
+Legacy lifter hooks now require the exact 1.60.1 executable fingerprint.
+
 The launcher APK contains the ARM64 recompiled runtime and the compatibility files, but not the PC game executable or the downloadable game-data archive. The lift, caches and data pack are staged locally under `build/`.
 
 ## 📸 Screenshots

@@ -29,6 +29,20 @@ from emit import Emitter
 from lift import Unsupported, has_fallthrough
 
 
+# Address-based Android adaptations are valid only for the exact 1.60.1
+# executable they were developed against. The 1.61 lift must use generic
+# instruction translation until its own adaptations have been validated.
+LEGACY_GAME_SHA256 = "05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3"
+
+
+def uses_legacy_mobile_hooks(pe):
+    header = pe.OPTIONAL_HEADER
+    if header.ImageBase != 0x400000 or getattr(header, "AddressOfEntryPoint", None) != 0x33050E:
+        return False
+    data = getattr(pe, "__data__", b"")
+    return hashlib.sha256(data).hexdigest() == LEGACY_GAME_SHA256
+
+
 # The desktop game represents supported display modes as integer IDs. These
 # four platform-specific entry points agree on one virtual mobile mode.
 MOBILE_VIDEO_HOOKS = {
@@ -257,8 +271,7 @@ class Recompiler(Emitter):
         self.dead_flag_stores = 0
         self.eh_frames: dict[int, int] = {}
         self.eh_resume_sites: set[int] = set()
-        self.mobile_game = (pe.OPTIONAL_HEADER.ImageBase == 0x400000 and
-                            getattr(pe.OPTIONAL_HEADER, "AddressOfEntryPoint", None) == 0x33050E)
+        self.mobile_game = uses_legacy_mobile_hooks(pe)
 
     # -- control flow -------------------------------------------------------
     def _target_in_function(self, ea: int) -> bool:

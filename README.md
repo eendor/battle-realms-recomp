@@ -1,4 +1,4 @@
-# Battle Realms static recompilation for ARM64 Android
+# ⚔️ Battle Realms static recompilation for ARM64 Android
 
 [![Release](https://img.shields.io/github/v/release/eendor/battle-realms-recomp?include_prereleases&style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
@@ -8,20 +8,20 @@
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.6:** [Download an APK](#android-downloads) or read [what changed](#android-v0116).
+📱 **Android v0.11.6:** [Download an APK](#android-downloads) or read [what changed](#android-v0116).
 
 > [!NOTE]
-> **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 and later remove the two v0.11.4 additions behind that block and install normally. If Play Protect blocks a release, report the exact message in an issue.
+> 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 and later remove the two v0.11.4 additions behind that block and install normally. If Play Protect blocks a release, report the exact message in an issue.
 
 > [!TIP]
-> **Help fund online multiplayer.** Many players have asked for internet matches. Today multiplayer works only on the same Wi-Fi or hotspot. Mobile networks don't let phones accept incoming connections, so playing over the internet needs a server. The plan is a public game list where you can host or join a match from anywhere, plus a relay that carries the match traffic between players.
+> 🌐 **Help fund online multiplayer.** Many players have asked for internet matches. Today multiplayer works only on the same Wi-Fi or hotspot. Mobile networks don't let phones accept incoming connections, so playing over the internet needs a server. The plan is a public game list where you can host or join a match from anywhere, plus a relay that carries the match traffic between players.
 >
 > Building it starts once donations can cover the server for the long term (hosting, bandwidth and upkeep). If you'd like online play, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention "online server" in your message. Progress will be posted here.
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
 > [!IMPORTANT]
-> **Starting around December 17, 2026,
+> ⚠️ **Starting around December 17, 2026,
 > this project will no longer be actively maintained.** Issues are closed and locked.
 > Anyone who wants to keep maintaining it can fork the repository.
 
@@ -31,67 +31,71 @@ DLLs from x86 to C, then builds them for ARM64 Android. It runs the original
 game logic. The host runtime provides Win32, COM, Direct3D 9, DirectSound and
 ACM. Direct3D 9 is translated to OpenGL ES 3.
 
-**Trademark notice:** Battle Realms and Battle Realms: Zen Edition are
+™️ **Trademark notice:** Battle Realms and Battle Realms: Zen Edition are
 trademarks of their respective owners. This project is unofficial and
 unaffiliated with Ed Del Castillo or Liquid Entertainment.
 
-**Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
+🎯 **Target Game Version:** **Battle Realms: Zen Edition `1.60.1` (32-bit x86, DirectX 9)**
 (`Battle_Realms_F.exe`, `4,523,008` bytes, SHA-256 `05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3`).
 
 The launcher APK contains the ARM64 recompiled runtime and the compatibility files, but not the PC game executable or the downloadable game-data archive. The lift, caches and data pack are staged locally under `build/`.
 
-## Android downloads
+<a id="android-downloads"></a>
+
+## 📥 Android downloads
 
 | v0.11.6 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
 [Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
 
-**Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
+🔄 **Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
 
-**First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
+🚀 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-## Android v0.11.6
+<a id="android-v0116"></a>
 
-- **Faster game code:** v0.11.5 diagnostics reports from a Helio G95 phone show the game thread, not graphics, limiting busy scenes such as the burning huts in Kenji's first journey. There the graphics thread is busy about 5–6.5 ms per frame, and most slow frames are game-thread frames. The game's translated code was built with plain `-O2` for a generic ARMv8 core. It is now built with `-O3`, tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity). Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged: no fast-math, and the same strict-overflow and aliasing rules.
-- **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
-- **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
+## 🆕 Android v0.11.6
 
-**Updating:** v0.11 and later offer this release at startup with **Update Now**, including every v0.11.5 build.
+- ⚡ **Faster game code:** v0.11.5 diagnostics reports from a Helio G95 phone show the game thread, not graphics, limiting busy scenes such as the burning huts in Kenji's first journey. There the graphics thread is busy about 5–6.5 ms per frame, and most slow frames are game-thread frames. The game's translated code was built with plain `-O2` for a generic ARMv8 core. It is now built with `-O3`, tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity). Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged: no fast-math, and the same strict-overflow and aliasing rules.
+- 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
+- ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
 
-## Controls
+🔄 **Updating:** v0.11 and later offer this release at startup with **Update Now**, including every v0.11.5 build.
 
-- **Guard and Force Attack:** after **G** (guard) or **F** (force attack), the next tap is an order even on your own unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next, including your own. The original game has no order to attack bare ground, and this port does not add one. Both buttons are in the shortcut HUD (Launcher+HUD and BYO-Folder+HUD). With a hardware keyboard, the G and F keys work in every edition.
-- **Running:** tap the same spot again within 0.4 s (or double right click) to repeat the order as a run.
-- **Reading buttons:** press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press the button; a normal tap does.
-- **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order (and cancels an armed ability cursor), middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
-- **Selecting an army:** drag a box with the mouse, or press and hold one finger, then drag. The HUD's **SA** (Shift+A) selects all units on screen and **SC** (Shift+C) all combat units; control groups **C1–C0** keep a selection.
+## 🎮 Controls
 
-## Graphics and frame pacing
+- 🛡️ **Guard and Force Attack:** after **G** (guard) or **F** (force attack), the next tap is an order even on your own unit. Select healers, tap **G**, then tap the unit they should follow. **F** attacks the unit, building or object you tap next, including your own. The original game has no order to attack bare ground, and this port does not add one. Both buttons are in the shortcut HUD (Launcher+HUD and BYO-Folder+HUD). With a hardware keyboard, the G and F keys work in every edition.
+- 🏃 **Running:** tap the same spot again within 0.4 s (or double right click) to repeat the order as a run.
+- 📖 **Reading buttons:** press and hold a command or technique button in a match to read its description. Lifting after about 0.6 s does not press the button; a normal tap does.
+- 🖱️ **Mouse:** left drag draws a selection box at once, left click selects, right click gives the contextual order (and cancels an armed ability cursor), middle drag pans, and the wheel zooms. While placing a building, the outline follows the pointer and left click places it.
+- 👥 **Selecting an army:** drag a box with the mouse, or press and hold one finger, then drag. The HUD's **SA** (Shift+A) selects all units on screen and **SC** (Shift+C) all combat units; control groups **C1–C0** keep a selection.
+
+## 🖼️ Graphics and frame pacing
 
 Community (Launcher+HUD) uses native render resolution on Auto. Clean uses 75% on low-RAM devices or devices with up to 4 GiB, otherwise native resolution. Display settings lets you choose 60%, 75%, or 100%; an explicit selection takes precedence. Resolution changes apply at the next game start. The FPS limit defaults to Unlimited. VSync and 30, 45, 60, 90 or 120 FPS caps remain selectable.
 
 All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Android exposes a Turnip, PanVK or RADV Vulkan driver, and ANGLE on other hardware Vulkan devices. If a provider cannot initialize, the launcher tries the next one, ending with Android GLES. The APKs use the Vulkan driver available on the device; they do not install a new kernel or Vulkan driver. You can also select a provider in **Display settings → Graphics driver**. **Display settings → Share performance diagnostics** reports the renderer, resolution, 95th- and 99th-percentile frame times, worst frame, draw count and camera zoom range.
 
-## Mods and maps
+## 🧩 Mods and maps
 
 Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose active pack** and restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Choose **Unmodified game** to turn a pack off. Only one pack is active at a time; importing does not overwrite the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
 
 - **[ModDB](https://www.moddb.com/games/battle-realms/mods) / [Nexus Mods](https://www.nexusmods.com/battlerealmszenedition):** use a data-only ZIP for Zen 1.60.1, a loose `.bre` / `.sam` map, or a compatible gameplay `.xlsx`. For 7z/RAR, extract on your computer and ZIP the game data folders. A ZIP may have a wrapper folder; for example `MyMod/Textures/Textures.H2O` replaces the stock archive, while `Levels/My Map.bre` adds a map. Supported asset folders are `Levels`, `AIProfiles`, `Effects`, `Interface`, `Models`, `Sound`, `Terrain` and `Textures`.
 - A gameplay workbook is mounted as `Battle Realms.xlsx`. Its first boot may take longer while the game builds that pack's own caches. Windows EXEs, DLLs, trainers, installers, replacement engines and classic-version database mods are not supported. A successful import confirms file layout, not gameplay compatibility. Use the same game data on every device in multiplayer.
 
-## Mouse and keyboard
+## 🖱️ Mouse and keyboard
 
 Use **Display settings → Test mouse and keyboard** to check the buttons, wheel, and physical key codes Android delivers. In game, left click selects, left drag draws a selection box, right click issues a contextual order, middle drag pans the camera, and the wheel zooms. Hovering moves the building outline while placing. Physical Shift/Ctrl/Alt are captured with right clicks; keyboard events support both DirectInput record sizes. Leaving the app or disconnecting an active device releases held inputs. On the ARM64 Android 8.1 emulator, the panel recognized injected mouse taps and keyboard events. Android's file picker imported a real map pack, and mouse clicks opened New Game and started a skirmish. Physical USB/Bluetooth gameplay remains unverified.
 
-## Display mode
+## 📺 Display mode
 
 **Fit** is the default. To remove the port's display padding
 (#14), choose
@@ -101,7 +105,7 @@ Use **Display settings → Test mouse and keyboard** to check the buttons, wheel
 Stretch fills the window without cropping, but it can distort the image.
 A physical notch or rounded corners may still cover the edges.
 
-## Startup and boot caches
+## 🚀 Startup and boot caches
 
 Two deterministic loaders dominate startup: the workbook importer
 (`Battle Realms.xlsx` → guest heap objects) and the script-command table. Parsing
@@ -125,7 +129,7 @@ time is still dominated by asset loading and engine initialisation, and the
 remaining work is tracked in
 issue #1.
 
-## Layout
+## 🗂️ Layout
 
 | Path | What it is |
 | --- | --- |
@@ -142,7 +146,7 @@ issue #1.
 
 See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT.md), and the [Static Recompilation & Graphics Playbook](docs/playbook/README.md).
 
-## Requirements
+## 🧰 Requirements
 
 - Your own copy of Battle Realms: Zen Edition
 - IDA Pro with idalib (`import idapro`)

@@ -5,13 +5,19 @@ import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.text.InputFilter;
 import android.text.InputType;
 import android.util.Base64;
 import android.util.Log;
+import android.view.Gravity;
+import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.BufferedInputStream;
@@ -133,57 +139,128 @@ final class OnlinePvp {
         if (old != null) old.close();
     }
 
+    private static Button makeActionButton(Activity activity, String text, int bgColor, int textColor,
+                                           int padH, int padV, int radius) {
+        Button btn = new Button(activity);
+        btn.setText(text);
+        btn.setAllCaps(false);
+        btn.setTextColor(textColor);
+        btn.setTextSize(13f);
+        btn.setTypeface(Typeface.DEFAULT_BOLD);
+        btn.setPadding(padH, padV, padH, padV);
+        btn.setMinHeight(0);
+        btn.setMinimumHeight(0);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(radius);
+        bg.setStroke(Math.max(1, radius / 6), 0x44FFFFFF);
+        btn.setBackground(bg);
+        return btn;
+    }
+
     static void show(Activity activity, Runnable onDone) {
         if (activity.isFinishing() || activity.isDestroyed()) return;
-        List<String> items = new ArrayList<>();
-        if (isConnected()) {
-            items.add("Copy room code (" + activeCode + ")");
-            items.add("Refresh peer list");
-            items.add("Disconnect & leave room");
-        } else {
-            items.add("Browse public rooms");
-            items.add("Create room");
-            items.add("Join by room code");
-            items.add("Relay server URL");
-        }
-        new AlertDialog.Builder(activity, THEME)
+        float d = activity.getResources().getDisplayMetrics().density;
+        int pad = Math.round(14 * d);
+        int gap = Math.round(6 * d);
+        int padH = Math.round(14 * d);
+        int padV = Math.round(8 * d);
+        int radius = Math.round(7 * d);
+
+        ScrollView scroll = new ScrollView(activity);
+        LinearLayout body = new LinearLayout(activity);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(pad, Math.round(8 * d), pad, Math.round(8 * d));
+
+        TextView status = new TextView(activity);
+        status.setText(statusDetail());
+        status.setTextColor(0xFFDDDDDD);
+        status.setTextSize(12.5f);
+        LinearLayout.LayoutParams statusLp = new LinearLayout.LayoutParams(-1, -2);
+        statusLp.bottomMargin = Math.round(10 * d);
+        body.addView(status, statusLp);
+
+        AlertDialog dialog = new AlertDialog.Builder(activity, THEME)
             .setTitle("Online PvP (Experimental)")
-            .setMessage(statusDetail())
-            .setItems(items.toArray(new String[0]), (d, which) -> {
-                if (isConnected()) {
-                    switch (which) {
-                        case 0 -> {
-                            ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
-                            if (cm != null) {
-                                cm.setPrimaryClip(ClipData.newPlainText("Room Code", activeCode));
-                                Toast.makeText(activity, "Copied room code: " + activeCode, Toast.LENGTH_SHORT).show();
-                            }
-                            show(activity, onDone);
-                        }
-                        case 1 -> {
-                            Session s = activeSession;
-                            if (s != null) s.enqueueText("peers");
-                            Toast.makeText(activity, "Refreshing peers\u2026", Toast.LENGTH_SHORT).show();
-                            activity.getWindow().getDecorView().postDelayed(() -> show(activity, onDone), 450);
-                        }
-                        case 2 -> {
-                            disconnect();
-                            Toast.makeText(activity, "Disconnected from Online PvP", Toast.LENGTH_SHORT).show();
-                            show(activity, onDone);
-                        }
-                    }
-                } else {
-                    switch (which) {
-                        case 0 -> showRoomBrowser(activity, onDone);
-                        case 1 -> showCreateRoom(activity, onDone);
-                        case 2 -> showJoinCode(activity, onDone);
-                        case 3 -> showRelayUrlEditor(activity, onDone);
-                    }
+            .setView(scroll)
+            .setNegativeButton("Close", (dlg, w) -> { if (onDone != null) onDone.run(); })
+            .setOnCancelListener(dlg -> { if (onDone != null) onDone.run(); })
+            .create();
+
+        if (isConnected()) {
+            LinearLayout row = new LinearLayout(activity);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER);
+
+            Button copyBtn = makeActionButton(activity, "Copy Code (" + activeCode + ")", 0xFF2B4C7E, Color.WHITE, padH, padV, radius);
+            copyBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                ClipboardManager cm = (ClipboardManager) activity.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Room Code", activeCode));
+                    Toast.makeText(activity, "Copied room code: " + activeCode, Toast.LENGTH_SHORT).show();
                 }
-            })
-            .setNegativeButton("Close", (d, w) -> { if (onDone != null) onDone.run(); })
-            .setOnCancelListener(d -> { if (onDone != null) onDone.run(); })
-            .show();
+                show(activity, onDone);
+            });
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, -2, 1f);
+            lp1.rightMargin = gap;
+            row.addView(copyBtn, lp1);
+
+            Button refreshBtn = makeActionButton(activity, "Refresh Peers", 0xFF2A2A34, Color.WHITE, padH, padV, radius);
+            refreshBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                Session s = activeSession;
+                if (s != null) s.enqueueText("peers");
+                Toast.makeText(activity, "Refreshing peers\u2026", Toast.LENGTH_SHORT).show();
+                activity.getWindow().getDecorView().postDelayed(() -> show(activity, onDone), 450);
+            });
+            row.addView(refreshBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            rowLp.bottomMargin = gap;
+            body.addView(row, rowLp);
+
+            Button leaveBtn = makeActionButton(activity, "Disconnect & Leave Room", 0xFF6B2626, Color.WHITE, padH, padV, radius);
+            leaveBtn.setOnClickListener(v -> {
+                dialog.dismiss();
+                disconnect();
+                Toast.makeText(activity, "Disconnected from Online PvP", Toast.LENGTH_SHORT).show();
+                show(activity, onDone);
+            });
+            body.addView(leaveBtn, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            LinearLayout row1 = new LinearLayout(activity);
+            row1.setOrientation(LinearLayout.HORIZONTAL);
+
+            Button browseBtn = makeActionButton(activity, "Browse Public Rooms", 0xFF2B4C7E, Color.WHITE, padH, padV, radius);
+            browseBtn.setOnClickListener(v -> { dialog.dismiss(); showRoomBrowser(activity, onDone); });
+            LinearLayout.LayoutParams r1a = new LinearLayout.LayoutParams(0, -2, 1f);
+            r1a.rightMargin = gap;
+            row1.addView(browseBtn, r1a);
+
+            Button createBtn = makeActionButton(activity, "Create Room", 0xFFB8862D, 0xFF101010, padH, padV, radius);
+            createBtn.setOnClickListener(v -> { dialog.dismiss(); showCreateRoom(activity, onDone); });
+            row1.addView(createBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+            LinearLayout.LayoutParams row1Lp = new LinearLayout.LayoutParams(-1, -2);
+            row1Lp.bottomMargin = gap;
+            body.addView(row1, row1Lp);
+
+            LinearLayout row2 = new LinearLayout(activity);
+            row2.setOrientation(LinearLayout.HORIZONTAL);
+
+            Button joinBtn = makeActionButton(activity, "Join by Room Code", 0xFF2A2A34, Color.WHITE, padH, padV, radius);
+            joinBtn.setOnClickListener(v -> { dialog.dismiss(); showJoinCode(activity, onDone); });
+            LinearLayout.LayoutParams r2a = new LinearLayout.LayoutParams(0, -2, 1f);
+            r2a.rightMargin = gap;
+            row2.addView(joinBtn, r2a);
+
+            Button relayBtn = makeActionButton(activity, "Relay Server URL", 0xFF2A2A34, 0xFFCCCCCC, padH, padV, radius);
+            relayBtn.setOnClickListener(v -> { dialog.dismiss(); showRelayUrlEditor(activity, onDone); });
+            row2.addView(relayBtn, new LinearLayout.LayoutParams(0, -2, 1f));
+            body.addView(row2, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        scroll.addView(body);
+        dialog.show();
     }
 
     private static void showRelayUrlEditor(Activity activity, Runnable onDone) {
@@ -638,12 +715,14 @@ final class OnlinePvp {
                         activeRoomName = room != null ? room.optString("name", activeCode) : activeCode;
                         updatePeers(msg.optJSONArray("peers"));
                         nativeSetSlot(slot);
+                        Log.i(TAG, "Joined room " + activeCode + " slot=" + slot + " vip=" + activeVip + " peers=" + activePeerCount);
                         synchronized (welcomeLock) {
                             welcomed = true;
                             welcomeLock.notifyAll();
                         }
                     } else if ("peer_join".equals(type) || "peer_leave".equals(type) || "peers".equals(type)) {
                         updatePeers(msg.optJSONArray("peers"));
+                        Log.i(TAG, "Room " + activeCode + " " + type + " peers=" + activePeerCount);
                     }
                 } catch (Exception e) {
                     Log.w(TAG, "JSON message parse failed: " + text, e);

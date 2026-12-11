@@ -96,6 +96,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static volatile boolean filesReady;
     private static volatile boolean firstBoot;
     private static boolean guestStarted;
+    private static BootActivity activeInstance;
 
     static {
         System.loadLibrary("recompjni");
@@ -467,7 +468,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 if (!wb.isEmpty()) sb.append("\nworkbook.cache: ").append(wb);
                 String freezes = extractDiagLine(raw, "Freezes (no frame for 5 s): ");
                 if (!freezes.isEmpty() && !freezes.equals("none")) sb.append("\nFreezes: ").append(freezes);
-                if (!stop.isEmpty() && !stop.contains("ExitProcess(0)") && !stop.equalsIgnoreCase("none")) {
+                if (!stop.isEmpty() && !stop.contains("ExitProcess(0)")
+                        && !stop.equalsIgnoreCase("guest exited") && !stop.equalsIgnoreCase("none")) {
                     sb.append("\nLast stop: ").append(stop);
                 }
             }
@@ -888,6 +890,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    private Button makeCompactButton(String text, int bgColor, int textColor, float textSizeSp, int padH, int padV) {
+        Button button = makeStyledButton(text, bgColor, textColor);
+        button.setTextSize(textSizeSp);
+        button.setPadding(dp(padH), dp(padV), dp(padH), dp(padV));
+        button.setSingleLine(true);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        return button;
+    }
+
     private void addLauncherHubScreen(FrameLayout root) {
         launcherHub = new FrameLayout(this);
         launcherHub.setBackgroundColor(Color.BLACK);
@@ -896,31 +910,38 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setGravity(Gravity.CENTER);
-        content.setPadding(dp(24), dp(16), dp(24), dp(16));
+        content.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int landscapeW = Math.max(dm.widthPixels, dm.heightPixels);
+        int landscapeH = Math.min(dm.widthPixels, dm.heightPixels);
+        int logoH = Math.max(dp(44), Math.min(dp(64), landscapeH / 6));
 
         int logo = getResources().getIdentifier("br_logo", "drawable", getPackageName());
         if (logo != 0) {
             ImageView image = new ImageView(this);
             image.setImageResource(logo);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int width = Math.min(300, getResources().getConfiguration().screenWidthDp - 48);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(Math.max(120, width)), dp(90));
-            lp.bottomMargin = dp(8);
+            int width = Math.min(dp(230), landscapeW - dp(48));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(Math.max(dp(120), width), logoH);
+            lp.bottomMargin = dp(4);
             content.addView(image, lp);
         }
 
         hubInfo = new TextView(this);
         hubInfo.setTextColor(0xFFD9B26F);
-        hubInfo.setTextSize(13f);
+        hubInfo.setTextSize(12f);
         hubInfo.setTypeface(Typeface.DEFAULT_BOLD);
         hubInfo.setGravity(Gravity.CENTER);
+        hubInfo.setSingleLine(true);
         LinearLayout.LayoutParams infoLp = new LinearLayout.LayoutParams(-2, -2);
-        infoLp.bottomMargin = dp(8);
+        infoLp.bottomMargin = dp(6);
         content.addView(hubInfo, infoLp);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(14), dp(10), dp(14), dp(10));
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(12), dp(8), dp(12), dp(8));
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(0xFF17171D);
         cardBg.setCornerRadius(dp(8));
@@ -929,55 +950,64 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         hubDiagSummary = new TextView(this);
         hubDiagSummary.setTextColor(0xFFC8C8D0);
-        hubDiagSummary.setTextSize(12f);
+        hubDiagSummary.setTextSize(11f);
         hubDiagSummary.setGravity(Gravity.CENTER);
-        card.addView(hubDiagSummary);
-        Button mods = makeStyledButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF);
-        mods.setOnClickListener(v -> ModManagerActivity.openImport(this));
-        card.addView(mods, new LinearLayout.LayoutParams(-2, -2));
-        Button profile = makeStyledButton("LAN player name", 0xFF2A2A34, 0xFFFFFFFF);
-        profile.setOnClickListener(v -> PlayerProfile.edit(this, null));
-        card.addView(profile, new LinearLayout.LayoutParams(-2, -2));
-        Button pvp = makeStyledButton("Online PvP (Experimental)", 0xFF243B55, 0xFFFFFFFF);
-        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
-        card.addView(pvp, new LinearLayout.LayoutParams(-2, -2));
+        hubDiagSummary.setMaxLines(3);
+        hubDiagSummary.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        card.addView(hubDiagSummary, new LinearLayout.LayoutParams(-1, -2));
 
-        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
-        int landscapeW = Math.max(dm.widthPixels, dm.heightPixels);
-        int cardW = Math.min(dp(580), landscapeW - dp(64));
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(-1, -2);
+        toolsLp.topMargin = dp(8);
+
+        Button mods = makeCompactButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF, 12f, 12, 6);
+        mods.setOnClickListener(v -> ModManagerActivity.openImport(this));
+        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(-2, -2);
+        t1.rightMargin = dp(6);
+        toolsRow.addView(mods, t1);
+
+        Button profile = makeCompactButton("LAN Name", 0xFF2A2A34, 0xFFFFFFFF, 12f, 12, 6);
+        profile.setOnClickListener(v -> PlayerProfile.edit(this, null));
+        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(-2, -2);
+        t2.rightMargin = dp(6);
+        toolsRow.addView(profile, t2);
+
+        Button pvp = makeCompactButton("Online PvP (Beta)", 0xFF243B55, 0xFFFFFFFF, 12f, 12, 6);
+        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
+        LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(-2, -2);
+        t3.rightMargin = dp(6);
+        toolsRow.addView(pvp, t3);
+
+        Button settingsBtn = makeCompactButton("Display", 0xFF2A2A34, 0xFFFFFFFF, 12f, 12, 6);
+        settingsBtn.setOnClickListener(v -> showDisplaySettings());
+        toolsRow.addView(settingsBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        card.addView(toolsRow, toolsLp);
+
+        int cardW = Math.min(dp(640), landscapeW - dp(40));
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(280), cardW), -2);
-        cardLp.bottomMargin = dp(14);
+        cardLp.bottomMargin = dp(10);
         content.addView(card, cardLp);
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER);
 
-        hubPlayButton = makeStyledButton("▶ Play Battle Realms", 0xFFB8862D, 0xFF101010);
-        hubPlayButton.setPadding(dp(16), dp(9), dp(16), dp(9));
-        hubPlayButton.setSingleLine(true);
-        hubPlayButton.setMinWidth(0);
-        hubPlayButton.setMinimumWidth(0);
+        hubPlayButton = makeCompactButton("▶ Play Battle Realms", 0xFFB8862D, 0xFF101010, 13f, 16, 8);
         hubPlayButton.setOnClickListener(v -> onPlayClicked());
         LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
         b1.rightMargin = dp(8);
         buttons.addView(hubPlayButton, b1);
 
-        Button diagBtn = makeStyledButton("📊 Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
-        diagBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
-        diagBtn.setSingleLine(true);
-        diagBtn.setMinWidth(0);
-        diagBtn.setMinimumWidth(0);
+        Button diagBtn = makeCompactButton("📊 Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF, 13f, 14, 8);
         diagBtn.setOnClickListener(v -> showDiagnostics(this, null));
         LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(-2, -2);
         b3.rightMargin = dp(8);
         buttons.addView(diagBtn, b3);
 
-        Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
-        hudBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
-        hudBtn.setSingleLine(true);
-        hudBtn.setMinWidth(0);
-        hudBtn.setMinimumWidth(0);
+        Button hudBtn = makeCompactButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A, 13f, 14, 8);
         hudBtn.setOnClickListener(v -> {
             if (hudOverlay != null) hudOverlay.showCustomizeDialog();
         });
@@ -1560,6 +1590,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        activeInstance = this;
         applyDisplayMode();
         resumed = true;
         applyFpsSettings();
@@ -1585,7 +1616,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             lanLock.release();
             lanLock = null;
         }
-        nativeSetActive(false);
+        if (activeInstance == this) nativeSetActive(false);
         status.removeCallbacks(refreshStatus);
         super.onPause();
     }
@@ -1593,8 +1624,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) hideSystemBars();
-        else resetHardwareInput();
+        if (focused) {
+            hideSystemBars();
+            if (resumed && surfaceReady) nativeSetActive(true);
+        } else {
+            resetHardwareInput();
+        }
     }
 
     private void hideSystemBars() {
@@ -1630,6 +1665,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void maybeStartGuest() {
         if (!readyToBoot || !surfaceReady || guestStarted) return;
         guestStarted = true;
+        if (resumed) nativeSetActive(true);
         Context context = getApplicationContext();
         nativeConfigureGraphics(DisplaySettingsActivity.graphicsProvider(context),
                 context.getApplicationInfo().nativeLibraryDir, context.getCacheDir().getAbsolutePath());
@@ -1645,8 +1681,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
         resetHardwareInput();
-        nativeSetActive(false);
-        nativeSetSurface(null);
+        if (activeInstance == this || activeInstance == null) {
+            nativeSetActive(false);
+            nativeSetSurface(null);
+        }
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {

@@ -1,8 +1,10 @@
 #include "recomp_diag.h"
 #include "recomp_profile.h"
+#include "gles_queue.h"
 #include "guest_heap.h"
 
 #include <android/log.h>
+#include <dlfcn.h>
 #include <sys/resource.h>
 #include <inttypes.h>
 #include <pthread.h>
@@ -32,6 +34,8 @@ static uint64_t g_win_draws;
 static int g_min_zoom = 100, g_max_zoom = -1;
 static char g_last_zoom[24] = "n/a";
 static int64_t  g_win_ns;
+static uint64_t g_win_gl_idle_ns, g_win_game_wait_ns;
+static double   g_last_gl_busy_ms = -1, g_last_game_wait_ms;
 static int64_t  g_win_max_ns;
 static int64_t  g_session_max_ns;
 static double   g_last_avg_fps;
@@ -84,6 +88,17 @@ static uint64_t g_freezes;
 static double   g_longest_freeze_s, g_freeze_s;
 static bool     g_frozen;
 static char     g_freeze_where[256] = "";
+
+// A code address as library+offset (resolvable with the unstripped library).
+static void describe_code(uintptr_t address, char *out, size_t size) {
+    Dl_info info;
+    if (!address) snprintf(out, size, "waiting for work");
+    else if (dladdr((void *)address, &info) && info.dli_fname) {
+        const char *name = strrchr(info.dli_fname, '/');
+        snprintf(out, size, "%s+%#lx", name ? name + 1 : info.dli_fname,
+                 (unsigned long)(address - (uintptr_t)info.dli_fbase));
+    } else snprintf(out, size, "%#lx", (unsigned long)address);
+}
 
 // Peak resident memory of the app, from the kernel's resource accounting.
 static unsigned peak_memory_mb(void) {
@@ -166,6 +181,7 @@ static void publish_locked(bool wait) {
             "Session Worst Frame: %.1f ms\n"
             "Stutter Frames (>33ms / >50ms): %" PRIu64 " / %" PRIu64 "\n"
             "Avg Draw Calls/Frame: %.1f (recent %.1f)\n"
+            "Recent frame split: GL thread busy %.1f ms, game thread waiting for GL %.1f ms\n"
             "Recent gameplay zoom (100%% = farthest): %s\n"
             "Slow (>50ms) frames with shader compile / GPU readback / >4MiB upload: "
             "%" PRIu64 " / %" PRIu64 " / %" PRIu64 "\n"
@@ -191,7 +207,7 @@ static void publish_locked(bool wait) {
             g_last_max_ms, g_last_min_fps,
             session_max_ms,
             g_stutter_frames_33ms, g_stutter_frames_50ms,
-            avg_draws_all, g_last_avg_draws, g_last_zoom,
+            avg_draws_all, g_last_avg_draws, g_last_gl_busy_ms, g_last_game_wait_ms, g_last_zoom,
             g_slow_shader, g_slow_readback, g_slow_upload,
             g_slow_disk, g_slow_game, g_slow_gpu, g_slow_unexplained,
             g_total_shaders, g_total_readbacks,
@@ -240,11 +256,19 @@ static void start_watchdog(void) {
     if (pthread_create(&thread, NULL, freeze_watchdog, NULL) == 0) pthread_detach(thread);
 }
 
+static const char *const kGameWaits[] = {
+    [GLES_WAIT_NONE] = "running game code",
+    [GLES_WAIT_SYNC] = "waiting for a GL thread task",
+    [GLES_WAIT_FRAME] = "waiting for the GPU to finish a frame",
+    [GLES_WAIT_SPACE] = "waiting for room in the GL command queue",
+};
+
 static void *freeze_watchdog(void *unused) {
     (void)unused;
     recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
     int64_t resumed_ns = 0;
     bool was_active = true;
+    uint64_t sequence_at_start = 0;
     int64_t saved_ns = 0;
     for (;;) {
         sleep(1);
@@ -254,6 +278,8 @@ static void *freeze_watchdog(void *unused) {
         was_active = active;
         int64_t last = atomic_load_explicit(&g_last_frame_ns, memory_order_relaxed);
         if (resumed_ns > last) last = resumed_ns;
+        GlesQueueState gl;
+        gles_queue_state(&gl);
         pthread_mutex_lock(&g_diag_lock);
         if (!active || now - last < FREEZE_NS) {
             if (g_frozen) {
@@ -266,11 +292,22 @@ static void *freeze_watchdog(void *unused) {
         if (!g_frozen) {
             g_frozen = true;
             ++g_freezes;
+            sequence_at_start = gl.sequence;
             saved_ns = 0;
         }
         g_freeze_s = (double)(now - last) / 1e9;
         if (g_freeze_s > g_longest_freeze_s) g_longest_freeze_s = g_freeze_s;
-        snprintf(g_freeze_where, sizeof(g_freeze_where), "no frame presented");
+        char command[96], task[96] = "";
+        describe_code(gl.command, command, sizeof(command));
+        if (gl.task) {
+            char name[88];
+            describe_code(gl.task, name, sizeof(name));
+            snprintf(task, sizeof(task), " task %s", name);
+        }
+        snprintf(g_freeze_where, sizeof(g_freeze_where),
+                 "game thread %s; GL thread %s%s%s, %" PRIu64 " KiB of GL commands since it began",
+                 gl.game_wait < sizeof(kGameWaits) / sizeof(kGameWaits[0]) ? kGameWaits[gl.game_wait] : "?",
+                 gl.command ? "in " : "", command, task, (gl.sequence - sequence_at_start) >> 10);
         // Saved straight away and then every 5 s while it lasts.
         if (!saved_ns || now - saved_ns >= FREEZE_NS) {
             saved_ns = now;
@@ -325,6 +362,8 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
     ++g_frame_ms[(dt_ns + 999999) / 1000000];
     g_win_draws += draws;
     g_win_ns += dt_ns;
+    g_win_gl_idle_ns += work[DIAG_WORK_IDLE_NS];
+    g_win_game_wait_ns += work[DIAG_WORK_GAME_WAIT_NS];
     if (dt_ns > g_win_max_ns) g_win_max_ns = dt_ns;
     if (dt_ns > g_session_max_ns) g_session_max_ns = dt_ns;
     if (dt_ns > 33333333LL) ++g_stutter_frames_33ms;
@@ -347,6 +386,9 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_last_max_ms = (double)g_win_max_ns / 1e6;
         g_last_min_fps = g_win_max_ns > 0 ? (1e9 / (double)g_win_max_ns) : 0.0;
         g_last_avg_draws = (double)g_win_draws / (double)g_win_frames;
+        double idle = g_win_gl_idle_ns < (uint64_t)g_win_ns ? (double)g_win_gl_idle_ns : (double)g_win_ns;
+        g_last_gl_busy_ms = ((double)g_win_ns - idle) / 1e6 / (double)g_win_frames;
+        g_last_game_wait_ms = (double)g_win_game_wait_ns / 1e6 / (double)g_win_frames;
         recomp_android_log(ANDROID_LOG_INFO, "recomp",
                            "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%), world_zoom=%s",
                            g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
@@ -365,6 +407,7 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_win_frames = 0;
         g_win_draws = 0;
         g_win_ns = 0;
+        g_win_gl_idle_ns = g_win_game_wait_ns = 0;
         g_win_max_ns = 0;
         g_last_flush_ns = now;
     }

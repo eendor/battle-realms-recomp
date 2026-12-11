@@ -55,17 +55,9 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ## Android v0.11.6
 
-- **Frame rate in animated scenes:** v0.11.4 and v0.11.5 ran slower than v0.11.2.1 in busy animated scenes, such as burning huts in Kenji's first journey. The rendering path is now the v0.11.2.1 code again. v0.11.6 removes these v0.11.4–v0.11.5 additions:
-  - the GL thread's per-command bookkeeping for the freeze report;
-  - the game thread's wait timing and the "Recent frame split" report line;
-  - the render-state change from the v0.11.5 re-release.
-- **Kept from v0.11.4–v0.11.5:**
-  - **Large modded matches (#31):** the extra game heap.
-  - **Run orders (#33):** repeated tap or double right click.
-  - **Mouse (#32):** right click cancels an armed cursor, and edge scrolling works at the screen edge.
-  - **Diagnostics:** the memory lines, and freeze detection (no frame for 5 s).
-  - **Play Protect:** the fix that stopped the "Harmful app blocked" message, with the same signing key as v0.11.3.
-- **Background threads** (file read-ahead and cache writers) no longer share the two fast CPU cores used by the game and GL threads.
+- **Faster game code:** v0.11.5 diagnostics reports from a Helio G95 phone show the game thread, not graphics, limiting busy scenes such as the burning huts in Kenji's first journey. There the graphics thread is busy about 5–6.5 ms per frame, and most slow frames are game-thread frames. The game's translated code was built with plain `-O2` for a generic ARMv8 core. It is now built with `-O3`, tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity). Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged: no fast-math, and the same strict-overflow and aliasing rules.
+- **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
+- **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
 
 **Updating:** v0.11 and later offer this release at startup with **Update Now**, including every v0.11.5 build.
 

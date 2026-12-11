@@ -75,6 +75,10 @@ class HeavySceneFrames(unittest.TestCase):
         self.assertIn("recomp_cpu_prefer_fast_gl(0);", present)
         self.assertIn("recomp_cpu_prefer_fast(gles_last_submitter_tid());", present)
 
+    def test_unlimited_asks_for_full_cpu_speed(self):
+        present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
+        self.assertIn("recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : fps == 0 ? 16666667LL : 4000000LL);", present)
+
     def test_background_threads_leave_the_big_cores(self):
         for name, entry in (("recomp_diag.c", "static void *report_writer(void *unused) {"),
                             ("recomp_diag.c", "static void *freeze_watchdog(void *unused) {"),

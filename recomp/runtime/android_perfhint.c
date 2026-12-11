@@ -36,7 +36,7 @@ static FnCreateSession g_fn_create;
 static FnReportActual g_fn_report;
 static FnUpdateTarget g_fn_update_target;
 static FnSetThreads g_fn_set_threads;
-static int64_t g_target_ns = 16666667LL;
+static int64_t g_target_ns = 4000000LL;   // FPS limit Unlimited (the default) until d3d_set_fps_limit
 static int32_t g_tids[4];
 static size_t g_tid_count;
 

@@ -13,7 +13,7 @@
 typedef void (*PvpSendCallback)(const uint8_t *frame, size_t len);
 
 void pvp_tunnel_set_send_callback(PvpSendCallback cb);
-void pvp_tunnel_set_slot(uint8_t slot); // 1..8 enables; 0 disables
+void pvp_tunnel_set_slot(uint8_t slot); // 1..250 enables; 0 disables
 bool pvp_tunnel_is_active(void);
 uint8_t pvp_tunnel_local_slot(void);
 uint32_t pvp_tunnel_local_ip_be(void);  // network byte order (10.240.0.<slot>)

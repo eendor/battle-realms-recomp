@@ -133,7 +133,7 @@ edges.
 
 ## 🆕 What's new in v0.11.9-byo-folder
 
-- 🌐 **Online PvP (Experimental):** Create a public/private room or join by 6-character code from the launcher or **Display settings → Online PvP (Experimental)**, then open **Multiplayer → LAN** in-game to play over the internet via a `10.240.0.0/24` virtual-LAN WebSocket tunnel (custom relay URL configurable).
+- 🌐 **1-Tap Global Online PvP (Beta):** Automatically connects to the shared public virtual-LAN lobby (`10.240.0.0/24`, up to 250 players) when internet is available and silently falls back to local Wi-Fi LAN when offline — no room codes or manual setup. Open **Multiplayer** in-game to see and join all public matches, or toggle **Online PvP: ON/OFF** with 1 tap in the launcher, **⚙ HUD**, or **Display settings**.
 - 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the launcher or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
 - 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
 - 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.

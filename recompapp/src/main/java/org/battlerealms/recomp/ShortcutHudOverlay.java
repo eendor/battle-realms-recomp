@@ -641,6 +641,7 @@ final class ShortcutHudOverlay {
             "Display mode",
             "FPS limit: " + DisplaySettingsActivity.fpsLimitLabel(DisplaySettingsActivity.fpsLimit(activity)),
             "FPS counter: " + (DisplaySettingsActivity.fpsCounterEnabled(activity) ? "ON" : "OFF"),
+            "Online PvP (Beta): " + OnlinePvp.statusShort(activity),
             "Reset HUD to Defaults"
         };
         new AlertDialog.Builder(activity, android.R.style.Theme_DeviceDefault_Dialog_Alert)
@@ -696,6 +697,10 @@ final class ShortcutHudOverlay {
                         showCustomizeDialog();
                         break;
                     case 8:
+                        OnlinePvp.toggle(activity);
+                        showCustomizeDialog();
+                        break;
+                    case 9:
                         resetDefaults();
                         rebuildUi();
                         break;

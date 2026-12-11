@@ -147,6 +147,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private TextView hubInfo;
     private TextView hubDiagSummary;
     private Button hubPlayButton;
+    private Button hubPvpButton;
+    private final Runnable pvpStateListener = this::refreshPvpButton;
     private ShortcutHudOverlay hudOverlay;
     private FrameLayout downloader;
     private TextView dlTitle;
@@ -974,11 +976,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         t2.rightMargin = dp(6);
         toolsRow.addView(profile, t2);
 
-        Button pvp = makeCompactButton("Online PvP (Beta)", 0xFF243B55, 0xFFFFFFFF, 12f, 12, 6);
-        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
+        hubPvpButton = makeCompactButton(OnlinePvp.buttonLabel(this), 0xFF243B55, 0xFFFFFFFF, 12f, 12, 6);
+        hubPvpButton.setOnClickListener(v -> OnlinePvp.toggle(this));
         LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(-2, -2);
         t3.rightMargin = dp(6);
-        toolsRow.addView(pvp, t3);
+        toolsRow.addView(hubPvpButton, t3);
+        refreshPvpButton();
 
         Button settingsBtn = makeCompactButton("Display", 0xFF2A2A34, 0xFFFFFFFF, 12f, 12, 6);
         settingsBtn.setOnClickListener(v -> showDisplaySettings());
@@ -1587,6 +1590,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         return sb.toString();
     }
 
+    private void refreshPvpButton() {
+        if (hubPvpButton == null) return;
+        hubPvpButton.setText(OnlinePvp.buttonLabel(this));
+        int bgColor = !OnlinePvp.isEnabled(this) ? 0xFF2A2A34
+            : (OnlinePvp.isConnected() ? 0xFF1F5B3A : 0xFF243B55);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(bgColor);
+        bg.setCornerRadius(dp(8));
+        bg.setStroke(dp(1), 0x44FFFFFF);
+        hubPvpButton.setBackground(bg);
+    }
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -1594,6 +1609,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         applyDisplayMode();
         resumed = true;
         applyFpsSettings();
+        OnlinePvp.addListener(pvpStateListener);
+        OnlinePvp.syncWithPreference(this);
+        refreshPvpButton();
         nativeSetCamera3d(DisplaySettingsActivity.camera3dEnabled(this));
         if (DisplaySettingsActivity.consumeCameraReset(this)) nativeResetCamera();
         if (!guestStarted) nativeSetRenderScale(DisplaySettingsActivity.renderScale(this));
@@ -1608,6 +1626,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
     @Override
     protected void onPause() {
+        OnlinePvp.removeListener(pvpStateListener);
         resumed = false;
         resetHardwareInput();
         hideSoftKeyboard();

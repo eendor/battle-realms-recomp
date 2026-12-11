@@ -63,7 +63,7 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 | 👆 | **Touch controls** | Tap to select and order, tap again to run, hold and drag for a selection box, hold a button to read it. HUD editions add shortcut buttons (G, F, SA, SC, control groups). |
 | 🖱️ | **Mouse and keyboard** | USB or Bluetooth: click to select, right click to order, middle drag to pan, wheel to zoom, physical hotkeys. |
 | 🧩 | **Mods and maps** | **Import Mod** takes data ZIPs, `.bre`/`.sam` maps and gameplay workbooks without touching the base game. |
-| 🤝 | **LAN & Online PvP (Experimental)** | Play on the same Wi-Fi/hotspot or create/join an **Online PvP** virtual-LAN room from the Launcher Hub or **Display settings** and play via **Multiplayer → LAN**. Set your own nickname via **LAN player name**. |
+| 🤝 | **LAN & Online PvP (Beta)** | Auto-connects to the shared public Online PvP lobby when internet is available (falls back silently to local LAN when offline). Toggle ON/OFF with 1 tap from the Launcher Hub, **⚙ HUD**, or **Display settings**, then host or join directly in Battle Realms' **Multiplayer** screen. |
 | 📊 | **Diagnostics** | **Share performance diagnostics** reports FPS, frame times, draw calls, memory and freezes. |
 
 ## 🏗️ How it works
@@ -104,7 +104,7 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ## 🆕 Android v0.11.9
 
-- 🌐 **Online PvP (Experimental):** Create a public/private room or join by 6-character code from the Launcher Hub or **Display settings → Online PvP (Experimental)**, then open **Multiplayer → LAN** in-game to play over the internet via a `10.240.0.0/24` virtual-LAN WebSocket tunnel (custom relay URL configurable; zero extra Android permissions).
+- 🌐 **1-Tap Global Online PvP (Beta):** Automatically connects to the shared public virtual-LAN lobby (`10.240.0.0/24`, up to 250 players) when internet is available and silently falls back to local Wi-Fi LAN when offline — no room codes or manual setup. Open **Multiplayer** in-game to see and join all public matches, or toggle **Online PvP: ON/OFF** with 1 tap in the Launcher Hub, **⚙ HUD**, or **Display settings** (works in Clean too; zero extra Android permissions).
 - 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the Launcher Hub or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
 - 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
 - 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.

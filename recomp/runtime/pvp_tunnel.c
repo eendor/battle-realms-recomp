@@ -24,6 +24,7 @@ enum {
     PVP_MAX_FRAME       = 16384,
     PVP_MAX_UDP_BINDS   = 32,
     PVP_MAX_TCP_CONNS   = 32,
+    PVP_MAX_SLOT        = 250,
     PVP_LOOPBACK_MAGIC  = 0x50565242u, // "BRVP" little-endian
 };
 
@@ -111,7 +112,7 @@ static void close_tcp_slot_locked(VirtualTcp *c, bool notify_remote) {
     c->guest_fd = -1;
     c->local_ephemeral_port = 0;
     if (pfd >= 0) close(pfd);
-    if (notify_remote && rslot >= 1 && rslot <= 8) {
+    if (notify_remote && rslot >= 1 && rslot <= PVP_MAX_SLOT) {
         pthread_mutex_unlock(&g_lock);
         send_relay_frame(rslot, PVP_PROTO_TCP_CLOSE, 0, cid, rport, NULL, 0);
         pthread_mutex_lock(&g_lock);
@@ -203,7 +204,7 @@ void pvp_tunnel_set_send_callback(PvpSendCallback cb) {
 }
 
 void pvp_tunnel_set_slot(uint8_t slot) {
-    if (slot > 8) slot = 0;
+    if (slot > PVP_MAX_SLOT) slot = 0;
     pthread_mutex_lock(&g_lock);
     atomic_store_explicit(&g_local_slot, slot, memory_order_release);
     if (slot) {
@@ -286,7 +287,7 @@ bool pvp_tunnel_udp_send(int fd, const struct sockaddr *dst, socklen_t dst_len,
     } else if ((ip_h & 0xFFFFFF00u) == 0x0AF00000u) {
         uint8_t last = (uint8_t)(ip_h & 0xFFu);
         if (last == 255u) dst_slot = 0;
-        else if (last >= 1u && last <= 8u) dst_slot = last;
+        else if (last >= 1u && last <= PVP_MAX_SLOT) dst_slot = last;
         else return false;
         v_only = true;
     } else {
@@ -330,7 +331,7 @@ ssize_t pvp_tunnel_udp_unwrap(const struct iovec *iov, int iovcnt, ssize_t recei
 
     uint8_t src_slot = hdr[4];
     uint16_t src_port = (uint16_t)(((uint16_t)hdr[6] << 8) | hdr[7]);
-    if (src_slot < 1 || src_slot > 8) return received;
+    if (src_slot < 1 || src_slot > PVP_MAX_SLOT) return received;
 
     // Shift payload down by 8 bytes across the iovec list.
     ssize_t new_len = received - 8;
@@ -417,7 +418,7 @@ int pvp_tunnel_tcp_connect(int fd, const struct sockaddr *dst, socklen_t dst_len
     const struct sockaddr_in *sin = (const struct sockaddr_in *)dst;
     if (!is_virtual_subnet(sin->sin_addr.s_addr)) return 0;
     uint8_t dst_slot = (uint8_t)(ntohl(sin->sin_addr.s_addr) & 0xFFu);
-    if (dst_slot < 1 || dst_slot > 8 || dst_slot == pvp_tunnel_local_slot()) return 0;
+    if (dst_slot < 1 || dst_slot > PVP_MAX_SLOT || dst_slot == pvp_tunnel_local_slot()) return 0;
     uint16_t dst_port = ntohs(sin->sin_port);
 
     int sv[2];
@@ -562,7 +563,7 @@ void pvp_tunnel_on_packet(const uint8_t *frame, size_t len) {
     uint16_t dst_port = (uint16_t)(((uint16_t)frame[6] << 8) | frame[7]);
     const uint8_t *payload = frame + PVP_HEADER_BYTES;
     size_t payload_len = len - PVP_HEADER_BYTES;
-    if (src_slot < 1 || src_slot > 8 || src_slot == pvp_tunnel_local_slot()) return;
+    if (src_slot < 1 || src_slot > PVP_MAX_SLOT || src_slot == pvp_tunnel_local_slot()) return;
 
     switch (proto) {
     case PVP_PROTO_UDP:

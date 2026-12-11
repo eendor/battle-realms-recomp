@@ -304,7 +304,7 @@ Java_org_battlerealms_recomp_OnlinePvp_nativeSetSlot(JNIEnv *env, jclass clazz, 
         pthread_mutex_unlock(&g_pvp_jni_lock);
         pvp_tunnel_set_send_callback(jni_pvp_send);
     }
-    pvp_tunnel_set_slot((uint8_t)(slot > 0 && slot <= 8 ? slot : 0));
+    pvp_tunnel_set_slot((uint8_t)(slot > 0 && slot <= 250 ? slot : 0));
 }
 
 JNIEXPORT void JNICALL

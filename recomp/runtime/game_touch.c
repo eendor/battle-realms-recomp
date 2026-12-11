@@ -461,11 +461,28 @@ static void clear_box(void) {
     }
 }
 
-static void smart_order(Cpu *cpu, uint32_t key_modifiers) {
+// A second order at the same place within DOUBLE_TAP_MS is a run order, as a
+// double click is on PC: the game's double-click handler (0x531139) translates
+// the modifiers with EDX = 1, which sets the run bits. Further quick taps keep
+// running (#33).
+static struct { int64_t ms; Point at; bool valid; } last_order;
+
+static bool repeat_order(Point at) {
+    int64_t now = monotonic_ms();
+    const float slop = 24 * atomic_load(&dp_scale);
+    bool again = last_order.valid && now - last_order.ms <= DOUBLE_TAP_MS &&
+                 fabsf(at.x - last_order.at.x) <= slop && fabsf(at.y - last_order.at.y) <= slop;
+    last_order.valid = true;
+    last_order.ms = now;
+    last_order.at = at;
+    return again;
+}
+
+static void smart_order(Cpu *cpu, uint32_t key_modifiers, bool run) {
     const uint32_t hover[] = { 0, 0 };
     call(cpu, 0x533509, WorldInput, 2, hover);
     uint32_t raw_mods = atomic_load(&order_mods) | key_modifiers;
-    cpu->edx = 0;
+    cpu->edx = run ? 1u : 0u;
     const uint32_t modifiers = call(cpu, 0x530ef1, raw_mods, 0, NULL);
     call(cpu, 0x533571, WorldInput, 1, &modifiers);
 }
@@ -485,7 +502,7 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
         // 1-finger camera pan: never issue an order or click on release.
     } else if (order_pending()) {
         last_deselect_ptr = 0;
-        smart_order(cpu, 0);
+        smart_order(cpu, 0, false);
     } else if (gesture.mouse) {
         // Desktop rules: left click selects; right click (mouse_order) orders.
         last_deselect_ptr = 0;
@@ -493,7 +510,7 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
     } else if ((!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
         last_deselect_ptr = 0;
-        smart_order(cpu, 0);
+        smart_order(cpu, 0, !gesture.dragged && repeat_order(gesture.start));
     } else if (!gesture.dragged && double_tap_deselect(cpu, now_ms)) {
         // Already deselected by double-tap on the selected unit or building.
     } else {
@@ -649,7 +666,7 @@ static void finish_group(Cpu *cpu, TouchEvent event, int slot,
         if (!hud_hit(cpu, p)) {
             group_command(cpu, 0x5a7ab5, gesture.slot);
             world_point(p);
-            if (has_selection()) smart_order(cpu, 0);
+            if (has_selection()) smart_order(cpu, 0, false);
         }
         last_group = -1;
     }
@@ -1186,10 +1203,19 @@ static void mouse_order(Cpu *cpu, GlesFrame frame, MouseOrder order) {
     if (!contains(frame.destination, at) || !gles_frame_accepts_touch(frame, at.x, at.y)) return;
     Pixel p = map_point(frame, at);
     if (hud_hit(cpu, p)) return;
+    // As on PC, a right click while an ability or command cursor is armed
+    // cancels it (the game's own reset, 0x52fd44(0, 0xFFFF)) instead of aiming
+    // it. Aiming stays on the left button; an armed cursor that is never
+    // cancelled turns every left click into an order (#32).
+    if (recomp_read32(Targeting)) {
+        const uint32_t reset[] = { 0u, 0xFFFFu };
+        call(cpu, 0x52fd44, 0, 2, reset);
+        return;
+    }
     world_point(p);
-    if (has_selection() || recomp_read32(Targeting)) {
+    if (has_selection()) {
         last_deselect_ptr = 0;
-        smart_order(cpu, order.modifiers);
+        smart_order(cpu, order.modifiers, repeat_order(at));
     }
 }
 
@@ -1239,7 +1265,13 @@ void recomp_touch_frame(Cpu *cpu) {
     }
     if (moved && gesture.mode == Idle) {
         GlesFrame frame = gles_presented_frame();
-        if (contains(frame.destination, hover)) {
+        // (-1, -1) is the pointer leaving the window. Elsewhere outside the
+        // image (black bars, a display cutout), map_point clamps to the nearest
+        // edge pixel, so pushing the pointer to the screen edge still scrolls
+        // the camera as it does on PC (#32).
+        if (hover.x >= 0 && hover.y >= 0 &&
+            frame.destination.right > frame.destination.left &&
+            frame.destination.bottom > frame.destination.top) {
             Pixel p = map_point(frame, hover);
             if (world_ready(top_panel(active_desk()))) {
                 win32_set_cursor_pos(p.x, p.y);

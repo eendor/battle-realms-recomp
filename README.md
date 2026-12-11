@@ -33,8 +33,8 @@ You supply the PC game folder on your phone. BYO reads it in place without downl
 
 ## Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.4-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.4-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.5-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.5-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -43,7 +43,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.4-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.5-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -60,7 +60,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### Updating
 
-Install the v0.11.4 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app APK updater, so an earlier BYO install is not notified of this update.
+Install the v0.11.5 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app APK updater, so an earlier BYO install is not notified of this update.
 
 ### If the folder is rejected
 
@@ -83,7 +83,15 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## What's new in v0.11.4-byo-folder
+## What's new in v0.11.5-byo-folder
+
+- **Play Protect.** Earlier APKs were signed with a development (debug) key, and they ask for all-files access and permission to install updates. Play Protect treats unknown, debug-signed apps with those permissions as risky. From v0.11.5 the APKs are signed with a dedicated release key. Android 9 and later use it through APK signature rotation, so an installed v0.11.4 or earlier updates in place, keeping settings and saves. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
+- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC (the game's own double-click handler). Further quick taps keep running. A double right click with a mouse also runs.
+- **Mouse (#32):**
+  - A right click while an ability or command cursor is armed now cancels it, as on PC. Before, it was sent as an order. If that order had no valid target, the cursor stayed armed, every left click then became an order too, and nothing could be selected.
+  - Pushing the pointer past the edge of the game image (black bars or a display cutout) keeps the game cursor on that edge, so the camera scrolls. Before, the cursor was cleared there and edge scrolling stopped.
+
+### Included from v0.11.4-byo-folder
 
 - **Large modded matches (#31).** The game is a 32-bit program. On Windows it can use about 2 GB; this port gave its main heap a fixed 384 MB, which a modded match with 8 players on a 512×512 map can outgrow. The session then froze. The heap now continues into two unused parts of the game's address space (240 MB and 48 MB, 672 MB in total). Start-up and the boot caches still use only the original heap, so existing caches stay valid.
 - **Diagnostics.** The report now shows memory use (game heap, extra heap, failed game allocations, app memory and peak) and freezes. When no frame is drawn for 5 s in the foreground, the report is saved at once and every 5 s after, with how long the freeze lasted, what the game thread is waiting for and the GL command being run. It also shows how Android says the previous session ended (Android 11 and later), such as low memory, a native crash or not responding.

@@ -35,17 +35,4 @@ void gles_queue_frame_submitted(void);
 void gles_queue_retire_frame(void);
 void gles_queue_wait_frames(uint32_t ahead);
 
-// Freeze diagnostics. The GL worker publishes the command it is running (0
-// while it waits for work) and a count of commands run; the game thread
-// publishes which wait it is blocked in, if any.
-enum { GLES_WAIT_NONE, GLES_WAIT_SYNC, GLES_WAIT_FRAME, GLES_WAIT_SPACE };
-typedef struct {
-    uintptr_t command, task;   // task: the function inside a gles_run command
-    uint64_t sequence;
-    unsigned game_wait;
-} GlesQueueState;
-void gles_queue_state(GlesQueueState *out);
-void gles_queue_set_game_wait(unsigned wait);
-void gles_queue_note_task(void (*task)(void *));
-
 #endif

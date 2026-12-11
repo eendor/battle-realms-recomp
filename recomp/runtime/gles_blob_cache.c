@@ -178,14 +178,7 @@ static void write_entry(const Write *w) {
     if (!ok || rename(temp, path) != 0) unlink(temp);
 }
 
-#ifdef __ANDROID__
-void recomp_cpu_allow_all(void);
-#endif
-
 static void *writer(void *unused) {
-#ifdef __ANDROID__
-    recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
-#endif
     (void)unused;
     setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
     pthread_mutex_lock(&lock);

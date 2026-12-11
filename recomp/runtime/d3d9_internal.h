@@ -240,7 +240,7 @@ struct D3dDevice {
     bool gl_raster_valid;
     D3dViewport gl_viewport;
     D3dRect gl_scissor;
-    uint32_t gl_rs_cached[28];
+    uint32_t gl_rs_cached[24];
     bool gl_depth_buf, gl_has_alpha;
     D3dPrograms *programs;
     D3dCompositor *compositor;

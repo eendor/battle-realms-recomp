@@ -47,7 +47,6 @@ target_include_directories(recompjni PRIVATE
 
 target_compile_options(recompjni PRIVATE
     -O3
-    -mtune=cortex-a76   # scheduling only: runs on every arm64-v8a CPU
     -fno-strict-aliasing
     -fwrapv
     -Wno-unused-label

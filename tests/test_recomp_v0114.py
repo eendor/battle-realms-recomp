@@ -66,7 +66,7 @@ class FreezeDiagnostics(unittest.TestCase):
         diag = source("recomp_diag.c")
         for line in ("Game heap: %u / %u MiB, extra heap: %u / %u MiB",
                      "Failed game allocations: %u (largest %u KiB), failed VirtualAlloc: %u",
-                     "App memory: %u MiB (peak %u MiB)",
+                     "App memory peak: %u MiB",
                      "Freezes (no frame for 5 s): %s"):
             self.assertIn(line, diag)
         self.assertIn("pthread_once(&watchdog_once, start_watchdog);", diag)
@@ -75,11 +75,11 @@ class FreezeDiagnostics(unittest.TestCase):
         self.assertIn("win32_window_active()", watchdog)
         self.assertIn("publish_locked(false);", watchdog)
 
-    def test_previous_exit_reason_in_report(self):
+    def test_no_process_history_or_proc_reads(self):
+        # v0.11.4 with these was blocked by Play Protect; v0.11.3 was not.
         boot = (ROOT / "recompapp/src/main/java/org/battlerealms/recomp/BootActivity.java").read_text(encoding="utf-8")
-        self.assertIn("getHistoricalProcessExitReasons(null, 0, 1)", boot)
-        self.assertIn('sb.append("Previous app exit: ").append(previousExit(context))', boot)
-        self.assertIn("REASON_LOW_MEMORY", boot)
+        self.assertNotIn("getHistoricalProcessExitReasons", boot)
+        self.assertNotIn("/proc/", source("recomp_diag.c"))
 
 
 if __name__ == "__main__":

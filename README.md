@@ -54,7 +54,7 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 ### Play Protect
 
-Earlier APKs were signed with a development (debug) key, and they ask for all-files access and permission to install updates. Play Protect treats unknown, debug-signed apps with those permissions as risky. From v0.11.5 the APKs are signed with a dedicated release key. Android 9 and later use it through APK signature rotation, so an installed v0.11.4 or earlier updates in place, keeping settings and saves. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
+v0.11.4 was blocked by Play Protect ("Harmful app blocked"); v0.11.3 was not. Of the two v0.11.4 additions that touch Android, this release removes both: the "Previous app exit" diagnostics line, which asked Android for the app's past process exits, and the native read of `/proc/self/status`. The report keeps peak memory (from `getrusage`) and every other v0.11.4 line. The APKs are signed with the same key as v0.11.3 and earlier, so they update in place. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
 
 ### Controls
 

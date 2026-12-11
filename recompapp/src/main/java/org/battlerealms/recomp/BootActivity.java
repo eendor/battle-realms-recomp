@@ -591,45 +591,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    // How Android says the previous run of the app ended (API 30+): a crash,
-    // a low-memory kill or "not responding" leaves no runtime report of its own.
-    private static String previousExit(Context context) {
-        if (Build.VERSION.SDK_INT < 30) return "unknown (needs Android 11)";
-        try {
-            android.app.ActivityManager am =
-                    (android.app.ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
-            java.util.List<android.app.ApplicationExitInfo> exits =
-                    am.getHistoricalProcessExitReasons(null, 0, 1);
-            if (exits == null || exits.isEmpty()) return "none recorded";
-            android.app.ApplicationExitInfo e = exits.get(0);
-            String reason;
-            switch (e.getReason()) {
-                case android.app.ApplicationExitInfo.REASON_EXIT_SELF: reason = "app closed itself"; break;
-                case android.app.ApplicationExitInfo.REASON_SIGNALED: reason = "killed by signal " + e.getStatus(); break;
-                case android.app.ApplicationExitInfo.REASON_LOW_MEMORY: reason = "killed: device low on memory"; break;
-                case android.app.ApplicationExitInfo.REASON_CRASH: reason = "crashed (Java)"; break;
-                case android.app.ApplicationExitInfo.REASON_CRASH_NATIVE: reason = "crashed (native)"; break;
-                case android.app.ApplicationExitInfo.REASON_ANR: reason = "not responding (ANR)"; break;
-                case android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE: reason = "killed: excessive resource use"; break;
-                case android.app.ApplicationExitInfo.REASON_USER_REQUESTED: reason = "closed by user (force stop / swipe)"; break;
-                case android.app.ApplicationExitInfo.REASON_USER_STOPPED: reason = "stopped by user"; break;
-                case android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED: reason = "dependency died"; break;
-                case android.app.ApplicationExitInfo.REASON_OTHER: reason = "killed by system"; break;
-                case android.app.ApplicationExitInfo.REASON_PERMISSION_CHANGE: reason = "permission changed"; break;
-                case android.app.ApplicationExitInfo.REASON_INITIALIZATION_FAILURE: reason = "failed to start"; break;
-                default: reason = "reason " + e.getReason(); break;
-            }
-            StringBuilder sb = new StringBuilder(reason);
-            String description = e.getDescription();
-            if (description != null && !description.isEmpty()) sb.append(" (").append(description).append(')');
-            sb.append(", ").append(android.text.format.DateFormat.format("yyyy-MM-dd HH:mm", e.getTimestamp()));
-            if (e.getPss() > 0) sb.append(", memory ").append(e.getPss() >> 10).append(" MiB");
-            return sb.toString();
-        } catch (RuntimeException ex) {
-            return "unavailable";
-        }
-    }
-
     private static String buildFullDiagnosticsReport(Context context) {
         StringBuilder sb = new StringBuilder();
         sb.append("App Version: ").append(currentVersionName(context)).append('\n');
@@ -637,7 +598,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         sb.append("Session data: ").append(ModManagerActivity.activeLabel()).append('\n');
         sb.append("Device: ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL)
           .append(" (Android ").append(Build.VERSION.RELEASE).append(", API ").append(Build.VERSION.SDK_INT).append(")\n");
-        sb.append("Previous app exit: ").append(previousExit(context)).append("\n\n");
+        sb.append("\n");
         String runtimeDiag = readDiagnosticsFile(context);
         if (!runtimeDiag.isEmpty()) {
             sb.append(runtimeDiag);

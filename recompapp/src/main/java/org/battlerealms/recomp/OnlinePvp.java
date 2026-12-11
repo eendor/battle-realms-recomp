@@ -501,9 +501,16 @@ final class OnlinePvp {
             synchronized (welcomeLock) {
                 welcomeLock.notifyAll();
             }
-            Socket s = socket;
+            final Socket s = socket;
+            socket = null;
             if (s != null) {
-                try { s.close(); } catch (IOException ignored) {}
+                // Close network sockets off the caller thread so toggling Online PvP
+                // OFF from the UI thread never triggers NetworkOnMainThreadException.
+                Thread closer = new Thread(() -> {
+                    try { s.close(); } catch (IOException ignored) {}
+                }, "pvp-ws-close");
+                closer.setDaemon(true);
+                closer.start();
             }
         }
 

@@ -11,7 +11,7 @@
         android:icon="${recompIcon}"
         android:label="Battle Realms (recomp)"
         android:hardwareAccelerated="true"
-        android:usesCleartextTraffic="true"
+        android:usesCleartextTraffic="false"
         android:theme="@style/RecompTheme">
         <activity
             android:name=".BootActivity"

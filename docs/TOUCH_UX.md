@@ -13,6 +13,7 @@ keyboard events.
 | Two-finger quick tap anywhere (or double-tap a selected unit/building) | Deselect all selected units and buildings. |
 | Tap a friendly building with units selected; tap twice | Issue the contextual order (enter, train, repair); double-tap to select the building instead. |
 | Tap terrain or a target with units selected | Use the original contextual order (move, attack, gather, rally). |
+| Tap the same spot again within 0.4 s | Repeat the order as a run, like a double click on PC (the game's double-click handler, `0x531139`). Further quick taps keep running. |
 | Swipe 1 finger across the world | Pan the camera smoothly across the entire map. |
 | Press & hold 1 finger (~0.24 s), then drag | Box-select units inside the marquee. |
 | Hold & drag while placing a building, then release | Locks the building at the touch spot, rotates its facing direction while you drag, and builds on release if valid. Quick tap places at default facing; dragging onto the HUD or adding a second finger cancels without building. |
@@ -42,9 +43,11 @@ the inverse of the displayed image's transform.
 | Left click | Select (units, buildings, HUD controls). |
 | Left drag on the world | Selection box, starting at once. |
 | Right click | Contextual order (move, attack, gather, guard after G). Shift/Ctrl/Alt are passed to the order. |
+| Double right click | Run to the point, as on PC. |
+| Right click while an ability or command cursor is armed | Cancels the cursor, as on PC (`0x52FD44(0, 0xFFFF)`). Left click aims it. |
 | Middle drag | Pan the camera. |
 | Wheel | Zoom. |
-| Hover | Moves the game cursor; the building outline follows it while placing, and left click places. |
+| Hover | Moves the game cursor; the building outline follows it while placing, and left click places. Past the edge of the game image (black bars or a display cutout), the cursor stays on the nearest edge, so pushing the pointer to the screen edge scrolls the camera. |
 
 While the pointer is held on a match HUD button, the guest cursor stays at
 least 16 pixels inside the window, so a held finger cannot start edge

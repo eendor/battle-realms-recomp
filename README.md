@@ -4,11 +4,11 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.4-blue?style=flat-square)](#android-v0114)
+[![Android build](https://img.shields.io/badge/Android-v0.11.5-blue?style=flat-square)](#android-v0115)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
-**Android v0.11.4:** [Download an APK](#android-downloads) or read [what changed](#android-v0114).
+**Android v0.11.5:** [Download an APK](#android-downloads) or read [what changed](#android-v0115).
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -34,14 +34,14 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 
 ## Android downloads
 
-| v0.11.4 APK | What happens on launch | Import Mod |
+| v0.11.5 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-recomp/BattleRealmsRecomp-v0.11.4-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-recomp/BattleRealmsRecomp-v0.11.4-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.4-byo-folder/BattleRealmsRecomp-v0.11.4-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-recomp/BattleRealmsRecomp-v0.11.5-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-recomp/BattleRealmsRecomp-v0.11.5-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.5-byo-folder/BattleRealmsRecomp-v0.11.5-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.4-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.4-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.5-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.5-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -49,6 +49,21 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 **Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Update Now** for the matching edition. Android asks you to confirm installation. BYO-Folder editions are updated by installing the matching BYO APK manually.
 
 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
+
+## Android v0.11.5
+
+### Play Protect
+
+Earlier APKs were signed with a development (debug) key, and they ask for all-files access and permission to install updates. Play Protect treats unknown, debug-signed apps with those permissions as risky. From v0.11.5 the APKs are signed with a dedicated release key. Android 9 and later use it through APK signature rotation, so an installed v0.11.4 or earlier updates in place, keeping settings and saves. The app also no longer allows unencrypted (HTTP) connections; every download already used HTTPS.
+
+### Controls
+
+- **Run (#33):** tap the same spot again within 0.4 s to repeat the order as a run, like a double click on PC (the game's own double-click handler). Further quick taps keep running. A double right click with a mouse also runs.
+- **Mouse (#32):**
+  - A right click while an ability or command cursor is armed now cancels it, as on PC. Before, it was sent as an order. If that order had no valid target, the cursor stayed armed, every left click then became an order too, and nothing could be selected.
+  - Pushing the pointer past the edge of the game image (black bars or a display cutout) keeps the game cursor on that edge, so the camera scrolls. Before, the cursor was cleared there and edge scrolling stopped.
+
+**Updating:** v0.11 and later offer this release at startup with **Update Now**.
 
 ## Android v0.11.4
 

@@ -2,6 +2,7 @@
 // at this boundary have the 32-bit Windows layout.
 #define _GNU_SOURCE
 #include "recomp_runtime.h"
+#include "pvp_tunnel.h"
 #include "win32_abi.h"
 #include "win32_sync.h"
 
@@ -244,6 +245,8 @@ static void forget_event(SocketEvent *event) {
 
 WIN32_IMPORT(ws2_32, closesocket) {
     uint32_t handle = ARG32(0);
+    int fd = win32_handle_fd(handle);
+    if (fd >= 0) pvp_tunnel_untrack_fd(fd);
     pthread_mutex_lock(&event_lock);
     forget_event(event_of(handle));
     pthread_mutex_unlock(&event_lock);
@@ -262,10 +265,33 @@ static void bind_or_connect(Cpu *cpu, bool connect_socket) {
     int fd = win32_handle_fd(handle);
     const struct sockaddr *sa = (const struct sockaddr *)&address;
     if (!connect_socket) {
-        result(cpu, bind(fd, sa, length), 3);
+        uint32_t vip_be = 0;
+        if (address.ss_family == AF_INET) {
+            struct sockaddr_in *sin = (struct sockaddr_in *)&address;
+            if ((ntohl(sin->sin_addr.s_addr) & 0xFFFFFF00u) == 0x0AF00000u) {
+                vip_be = sin->sin_addr.s_addr;
+                sin->sin_addr.s_addr = htonl(INADDR_ANY);
+            }
+        }
+        int brc = bind(fd, sa, length);
+        if (brc == 0 && address.ss_family == AF_INET) {
+            int stype = 0;
+            socklen_t slen = sizeof(stype);
+            getsockopt(fd, SOL_SOCKET, SO_TYPE, &stype, &slen);
+            struct sockaddr_in bound_sin = {0};
+            socklen_t blen = sizeof(bound_sin);
+            uint16_t port = 0;
+            if (getsockname(fd, (struct sockaddr *)&bound_sin, &blen) == 0)
+                port = ntohs(bound_sin.sin_port);
+            pvp_tunnel_track_bind(fd, stype, port, vip_be);
+        }
+        result(cpu, brc, 3);
         return;
     }
-    int rc = connect(fd, sa, length), error = rc == 0 ? 0 : errno;
+    bool pvp_handled = false;
+    int rc = pvp_tunnel_tcp_connect(fd, sa, length, &pvp_handled);
+    if (!pvp_handled) rc = connect(fd, sa, length);
+    int error = rc == 0 ? 0 : errno;
     pthread_mutex_lock(&event_lock);
     SocketEvent *event = event_of(handle);
     if (event && (event->mask & FD_CONNECT)) {
@@ -295,6 +321,7 @@ WIN32_IMPORT(ws2_32, accept) {
     int fd = accept4(win32_handle_fd(handle), (struct sockaddr *)&address, &length, SOCK_CLOEXEC);
     int error = errno;
     rearm(handle, FD_ACCEPT);
+    if (fd >= 0) pvp_tunnel_override_peer(fd, &address, &length);
     if (fd < 0) fail(cpu, socket_error(error), 3);
     else if (!copy_address(ARG32(1), ARG32(2), &address, length)) {
         close(fd);
@@ -308,6 +335,10 @@ static void socket_name(Cpu *cpu, bool peer) {
     int fd = win32_handle_fd(ARG32(0));
     int value = peer ? getpeername(fd, (struct sockaddr *)&address, &length)
                      : getsockname(fd, (struct sockaddr *)&address, &length);
+    if (value == 0) {
+        if (peer) pvp_tunnel_override_peer(fd, &address, &length);
+        else pvp_tunnel_override_local(fd, &address, &length);
+    }
     if (!value && (!ARG32(1) || !copy_address(ARG32(1), ARG32(2), &address, length)))
         fail(cpu, WSAEFAULT, 3);
     else result(cpu, value, 3);
@@ -463,11 +494,24 @@ static void transfer(Cpu *cpu, bool send, bool addressed, bool scatter) {
         .msg_iov = buffers, .msg_iovlen = count,
     };
     int mode = native_flags(scatter && !send ? recomp_read32(flags) : flags);
+    if (send && addr) {
+        bool virtual_only = false;
+        if (pvp_tunnel_udp_send(fd, (const struct sockaddr *)&address, addrlen, buffers, (int)count, &virtual_only) && virtual_only) {
+            size_t total = 0;
+            for (unsigned i = 0; i < count; ++i) total += buffers[i].iov_len;
+            if (bytes_out) recomp_write32(bytes_out, (uint32_t)total);
+            return_stdcall(cpu, scatter ? 0 : (uint32_t)total, argc);
+            return;
+        }
+    }
     ssize_t size = send ? sendmsg(fd, &msg, mode | MSG_NOSIGNAL) : recvmsg(fd, &msg, mode);
     int error = errno;
     if (!send) rearm(handle, (mode & MSG_OOB) ? FD_OOB : FD_READ);
     if (send && size < 0 && error == EWOULDBLOCK) rearm(handle, FD_WRITE);
     if (size < 0) { fail(cpu, socket_error(error), argc); return; }
+    if (!send && addr) {
+        size = pvp_tunnel_udp_unwrap(buffers, (int)count, size, &address, &msg.msg_namelen);
+    }
     if (!send && (!copy_address(addr, addrlen, &address, msg.msg_namelen) ||
                   (msg.msg_flags & MSG_TRUNC))) {
         fail(cpu, msg.msg_flags & MSG_TRUNC ? WSAEMSGSIZE : WSAEFAULT, argc);

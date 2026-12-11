@@ -37,6 +37,23 @@ final class ModPack {
         }
     }
 
+    /** Secondary layer is restricted to Levels so it cannot replace the gameplay workbook. */
+    static boolean isMapOnly(File pack) {
+        File[] entries = new File(pack, "data").listFiles();
+        return entries != null && entries.length == 1 && entries[0].isDirectory()
+            && entries[0].getName().equals("levels") && containsMap(entries[0]);
+    }
+
+    private static boolean containsMap(File directory) {
+        File[] entries = directory.listFiles();
+        if (entries == null) return false;
+        for (File entry : entries) {
+            if (entry.isDirectory() && containsMap(entry)) return true;
+            if (entry.isFile() && (entry.getName().endsWith(".bre") || entry.getName().endsWith(".sam"))) return true;
+        }
+        return false;
+    }
+
     // Called on a worker thread. Concurrent pickers cannot clean each other's staging.
     static synchronized File install(File library, String name, InputStream input) throws IOException {
         mkdir(library);

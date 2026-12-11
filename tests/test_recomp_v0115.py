@@ -85,5 +85,30 @@ class PerformancePathV0118(unittest.TestCase):
         self.assertIn("recomp_cpu_allow_all();", diag)
 
 
+class FixesV0119(unittest.TestCase):
+    """v0.11.9: Clean diagnostics, HUD tooltips, peasant farming, map crash guards, LAN profile & Online PvP."""
+
+    def test_clean_diagnostics_never_clobbered_with_zeros(self):
+        diag = (RUNTIME / "recomp_diag.c").read_text(encoding="utf-8")
+        self.assertIn("if (g_total_frames > 0) publish_locked(true);", diag)
+        self.assertIn("finalize_window_locked();", diag)
+        boot = (ROOT / "recompapp/src/main/java/org/battlerealms/recomp/BootActivity.java").read_text(encoding="utf-8")
+        self.assertIn("nativeFlushDiagnostics();", boot)
+
+    def test_touch_hud_tooltips_and_peasant_resource_harvest(self):
+        touch = (RUNTIME / "game_touch.c").read_text(encoding="utf-8")
+        self.assertIn("gesture.hud_hover = !popup && world && !event.mouse;", touch)
+        self.assertIn("resource_harvest_hit(cpu)", touch)
+        self.assertIn("selection_has_peasant(cpu)", touch)
+
+    def test_custom_map_bitset_guards_and_pvp_tunnel(self):
+        native = (RUNTIME / "game_native.c").read_text(encoding="utf-8")
+        for fn in ("recomp_native_bitset_clear", "recomp_native_bitset_set", "recomp_native_bitset_set_all"):
+            self.assertIn(fn, native)
+        self.assertTrue((RUNTIME / "pvp_tunnel.c").is_file())
+        self.assertTrue((ROOT / "recompapp/src/main/java/org/battlerealms/recomp/OnlinePvp.java").is_file())
+        self.assertTrue((ROOT / "recompapp/src/main/java/org/battlerealms/recomp/PlayerProfile.java").is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

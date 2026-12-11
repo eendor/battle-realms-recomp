@@ -4,7 +4,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.8-blue?style=flat-square)](#android-v0118)
+[![Android build](https://img.shields.io/badge/Android-v0.11.9-blue?style=flat-square)](#android-v0119)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
@@ -13,7 +13,7 @@
   <br><sub>🎬 Running on a Xiaomi phone (Helio G95, Mali-G76) at its native 2400×1080 resolution.</sub>
 </p>
 
-📱 **Android v0.11.8:** [Download an APK](#android-downloads) or read [what changed](#android-v0118).
+📱 **Android v0.11.9:** [Download an APK](#android-downloads) or read [what changed](#android-v0119).
 
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app before installing. Tap **Scan app** — starting with v0.11.7, Standard editions remove the high-risk `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` permissions and scan as safe. The app is built from the source in this repository and contains no game files.
@@ -63,7 +63,7 @@ The launcher APK contains the ARM64 recompiled runtime and the compatibility fil
 | 👆 | **Touch controls** | Tap to select and order, tap again to run, hold and drag for a selection box, hold a button to read it. HUD editions add shortcut buttons (G, F, SA, SC, control groups). |
 | 🖱️ | **Mouse and keyboard** | USB or Bluetooth: click to select, right click to order, middle drag to pan, wheel to zoom, physical hotkeys. |
 | 🧩 | **Mods and maps** | **Import Mod** takes data ZIPs, `.bre`/`.sam` maps and gameplay workbooks without touching the base game. |
-| 🤝 | **LAN multiplayer** | Play on the same Wi-Fi or hotspot. Online servers are planned; see the funding note above. |
+| 🤝 | **LAN & Online PvP (Experimental)** | Play on the same Wi-Fi/hotspot or create/join an **Online PvP** virtual-LAN room from the Launcher Hub or **Display settings** and play via **Multiplayer → LAN**. Set your own nickname via **LAN player name**. |
 | 📊 | **Diagnostics** | **Share performance diagnostics** reports FPS, frame times, draw calls, memory and freezes. |
 
 ## 🏗️ How it works
@@ -84,14 +84,14 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Android downloads
 
-| v0.11.8 APK | What happens on launch | Import Mod |
+| v0.11.9 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-recomp/BattleRealmsRecomp-v0.11.8-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-recomp/BattleRealmsRecomp-v0.11.8-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-recomp/BattleRealmsRecomp-v0.11.9-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-recomp/BattleRealmsRecomp-v0.11.9-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.8-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.8-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.9-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.9-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -100,21 +100,19 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 🚀 **First launch:** The standard editions use three direct ZIP mirrors (Hugging Face, Internet Archive, and Google Drive) with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-<a id="android-v0118"></a>
+<a id="android-v0119"></a>
 
-## 🆕 Android v0.11.8
+## 🆕 Android v0.11.9
 
-- ⚡ **Higher frame rate in heavy scenes:** replaces hot lifted game-thread and per-draw bottlenecks on top of the `-O2` guest build:
-  - **Native ARM64 math, 3D & CRT hooks:** `_rintf`, `_lrintf`, `__ftol3`, `fmod`, `atan2`, `sqrt`, trig wrappers & 3600-entry trig lookup tables, `Vec3` length/normalize, 4×4 matrix identity/multiply, quaternion-to-matrix, quaternion SLERP, 6-plane sphere frustum culling, 2D texture channel swizzle, keyframe mesh animation (positions, normals, UVs), fog-of-war 3×3 smoothing & minimap fog masking, struct copies, and native `_memset` / `_memmove` / `_memcmp` / `_strlen` / `_strcmp`.
-  - **Direct SEH-free D3D9 draws & faster GL stream:** bypasses per-draw `_setjmp`/SEH prologs on the hot D3D9 draw helpers, uses a lock-free chunked COM table, inline atomic futex locks, combined state+draw packets, dirty-masked state sync, GL buffer-bind & FVF layout caching, batched GL queue tail updates, and a 1024-entry thread-local dispatch cache.
-  - **Frame split diagnostics:** **Display settings → Share performance diagnostics** now reports `Recent Frame Split (GL busy / wait game / GPU swap)`.
-- 🎥 **3D camera zoom, tilt & rotation (#35):** zooming in (pinch or mouse wheel) now smoothly tilts the camera from the classic 40° overhead view down to a 70° low-angle 3D view so you can see the sides of buildings, units and scenery. Hold **Alt** or **Shift** + **middle-mouse drag** to freely orbit and tilt (`25°–74°`), or twist with two fingers on touch. Toggle **3D camera zoom** or tap **Reset camera angle** in **Display settings**.
-- 🖱️ **Mouse edge-scrolling fixed (#36):** moving a mouse cursor to any screen edge (including across the HUD overlay or letterbox border) now snaps to the viewport edge and reliably scrolls the camera; leaving the window recenters so scrolling stops cleanly.
-- 🌐 **Reliable download mirrors:** removed the rate-limited Dropbox mirror from standard builds; first-launch setup now uses Hugging Face, Internet Archive, and Google Drive with automatic resume and failover.
-- 🛡️ **Play Protect safe (from v0.11.7):** Standard editions request only `INTERNET` and `CHANGE_WIFI_MULTICAST_STATE` and scan as safe in Google Play Protect (`versionCode 23`).
-- ✅ **Fixes kept from v0.11.4–v0.11.7:** run orders (#33), mouse cursor cancel (#32), extra game heap for large modded matches (#31), and memory/freeze diagnostics.
+- 🌐 **Online PvP (Experimental):** Create a public/private room or join by 6-character code from the Launcher Hub or **Display settings → Online PvP (Experimental)**, then open **Multiplayer → LAN** in-game to play over the internet via a `10.240.0.0/24` virtual-LAN WebSocket tunnel (custom relay URL configurable; zero extra Android permissions).
+- 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the Launcher Hub or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
+- 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
+- 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.
+- 📊 **Clean edition diagnostics fixed:** Startup cache logging no longer overwrites `diagnostics.txt` with all zeros before frames render, and opening **Share performance diagnostics** now flushes the live frame window first.
+- 🧩 **Multi-pack mod mounting & safer custom maps:** Layer a primary gameplay pack alongside an additional map-only pack (**Mods and custom maps**), guard `BitSet` routines (`0x4db55f` / `0x4db58f` / `0x4db605`) against null-pointer `0x00000000` crashes on broken legacy `.sam`/`.bre` custom maps, and display a clear warning if an outdated pre-1.60.1 `.xlsx` workbook exits with `ExitProcess(-1)`.
+- ⚡ **All v0.11.8 optimizations & fixes kept:** Native ARM64 math/3D/CRT/fog-of-war hooks, SEH-free D3D9 draws, 3D camera zoom/tilt/orbit (#35), mouse edge-scrolling (#36), 3 reliable mirrors, and Play Protect-safe permissions (`versionCode 24`).
 
-🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.8 cleanly.
+🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.9 cleanly.
 
 ## 🎮 Controls
 
@@ -132,7 +130,7 @@ All four editions include ANGLE/Vulkan and Mesa Zink. Auto tries Zink when Andro
 
 ## 🧩 Mods and maps
 
-Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose active pack** and restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Choose **Unmodified game** to turn a pack off. Only one pack is active at a time; importing does not overwrite the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
+Tap **Import Mod** in the Launcher+HUD hub or on either BYO-Folder launcher screen to open Android’s file picker. On Android 7.1+ you can also long-press the app icon and choose **Import Mod**; this works even when BYO-Folder boots directly. After importing, tap **Choose primary pack** and optionally **Choose additional map pack**, then restart the game. **Display settings → Mods and custom maps** lets you manage packs later. Deselect either slot to turn that pack off. The additional map pack must contain only Levels data, and takes precedence on duplicate map paths; both layers are mounted without modifying the base game or saves. Standard Clean has no mod manager or import shortcut and never mounts an imported pack.
 
 - **[ModDB](https://www.moddb.com/games/battle-realms/mods) / [Nexus Mods](https://www.nexusmods.com/battlerealmszenedition):** use a data-only ZIP for Zen 1.60.1, a loose `.bre` / `.sam` map, or a compatible gameplay `.xlsx`. For 7z/RAR, extract on your computer and ZIP the game data folders. A ZIP may have a wrapper folder; for example `MyMod/Textures/Textures.H2O` replaces the stock archive, while `Levels/My Map.bre` adds a map. Supported asset folders are `Levels`, `AIProfiles`, `Effects`, `Interface`, `Models`, `Sound`, `Terrain` and `Textures`.
 - A gameplay workbook is mounted as `Battle Realms.xlsx`. Its first boot may take longer while the game builds that pack's own caches. Windows EXEs, DLLs, trainers, installers, replacement engines and classic-version database mods are not supported. A successful import confirms file layout, not gameplay compatibility. Use the same game data on every device in multiplayer.

@@ -159,6 +159,8 @@ public final class DisplaySettingsActivity extends Activity {
             "Share performance diagnostics",
             "Graphics driver: " + GPU_OPTIONS[graphicsProvider(this)]
         ));
+        options.add("LAN player name: " + (PlayerProfile.name(this).isEmpty() ? "Default" : PlayerProfile.name(this)));
+        options.add("Online PvP (Experimental): " + OnlinePvp.statusShort());
         if (getResources().getBoolean(R.bool.recomp_enable_mods)) options.add("Mods and custom maps");
         new AlertDialog.Builder(this, THEME)
             .setTitle(R.string.recomp_display_settings)
@@ -182,7 +184,9 @@ public final class DisplaySettingsActivity extends Activity {
                     case 6 -> InputTest.show(this, this::showSettings);
                     case 7 -> BootActivity.showDiagnostics(this, this::showSettings);
                     case 8 -> showGraphicsPicker();
-                    case 9 -> { startActivity(new Intent(this, ModManagerActivity.class)); finish(); }
+                    case 9 -> PlayerProfile.edit(this, this::showSettings);
+                    case 10 -> OnlinePvp.show(this, this::showSettings);
+                    case 11 -> { startActivity(new Intent(this, ModManagerActivity.class)); finish(); }
                 }
             })
             .setNegativeButton("Done", (d, w) -> finish())

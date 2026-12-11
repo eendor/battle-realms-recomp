@@ -15,6 +15,10 @@ package org.battlerealms.recomp;
 import java.io.*;
 public class ImportPack {
     public static void main(String[] args) throws IOException {
+        if (args.length == 1) {
+            System.out.print(ModPack.isMapOnly(new File(args[0])));
+            return;
+        }
         try (InputStream in = new FileInputStream(args[1])) {
             File pack = ModPack.install(new File(args[0]), args[2], in);
             System.out.print(pack.getName());
@@ -76,6 +80,20 @@ class ModImport(unittest.TestCase):
         pack = self.install("My Balance.xlsx", sheet)
         self.assertEqual((pack / "data/battle realms.xlsx").read_bytes(), sheet)
         self.install("invalid.xlsx", b"old workbook", success=False)
+
+    def test_map_only_layer(self):
+        def map_only(pack):
+            run = subprocess.run(["java", "-cp", str(self.classes), PACKAGE + ".ImportPack",
+                                  str(pack)], capture_output=True, text=True, check=True)
+            return run.stdout == "true"
+
+        sheet = archive([("[Content_Types].xml", b"types"), ("xl/workbook.xml", b"sheet")])
+        self.assertTrue(map_only(self.install("map.sam", b"map")))
+        self.assertTrue(map_only(self.install("map.zip", archive([("Levels/Nested/Map.bre", b"map")]))))
+        self.assertFalse(map_only(self.install("gameplay.xlsx", sheet)))
+        self.assertFalse(map_only(self.install("mixed.zip", archive([
+            ("Levels/Map.bre", b"map"), ("Battle Realms.xlsx", sheet)]))))
+        self.assertFalse(map_only(self.install("not-a-map.zip", archive([("Levels/TempBrushes.wbr", b"brush")]))))
 
     def test_bad_import_never_replaces_an_installed_pack(self):
         existing = self.install("Existing.bre", b"keep")

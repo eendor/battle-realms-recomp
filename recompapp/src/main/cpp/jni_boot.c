@@ -10,8 +10,10 @@
 #include "gles_platform.h"
 #include "gles_provider.h"
 #include "hardware_input.h"
+#include "pvp_tunnel.h"
 #include <android/native_window_jni.h>
 #include <android/input.h>
+#include <pthread.h>
 
 int         recomp_boot(const char *exe_path);
 const char *recomp_stop_reason_name(void);
@@ -249,6 +251,73 @@ JNIEXPORT jint JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeGetHudState(JNIEnv *env, jclass clazz) {
     (void)env; (void)clazz;
     return (jint)recomp_touch_hud_state();
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeFlushDiagnostics(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    recomp_diag_flush();
+}
+
+static pthread_mutex_t g_pvp_jni_lock = PTHREAD_MUTEX_INITIALIZER;
+static JavaVM *g_pvp_jvm = NULL;
+static jclass g_pvp_class = NULL;
+static jmethodID g_pvp_send_method = NULL;
+
+static void jni_pvp_send(const uint8_t *frame, size_t len) {
+    if (!frame || len < 8 || len > 16384) return;
+    pthread_mutex_lock(&g_pvp_jni_lock);
+    JavaVM *vm = g_pvp_jvm;
+    jclass cls = g_pvp_class;
+    jmethodID mid = g_pvp_send_method;
+    pthread_mutex_unlock(&g_pvp_jni_lock);
+    if (!vm || !cls || !mid) return;
+
+    JNIEnv *env = NULL;
+    bool attached = false;
+    jint rc = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+    if (rc == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != 0) return;
+        attached = true;
+    } else if (rc != JNI_OK || !env) {
+        return;
+    }
+    jbyteArray arr = (*env)->NewByteArray(env, (jsize)len);
+    if (arr) {
+        (*env)->SetByteArrayRegion(env, arr, 0, (jsize)len, (const jbyte *)frame);
+        (*env)->CallStaticVoidMethod(env, cls, mid, arr);
+        (*env)->DeleteLocalRef(env, arr);
+    }
+    if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    if (attached) (*vm)->DetachCurrentThread(vm);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_OnlinePvp_nativeSetSlot(JNIEnv *env, jclass clazz, jint slot) {
+    if (slot > 0) {
+        pthread_mutex_lock(&g_pvp_jni_lock);
+        if (!g_pvp_jvm) (*env)->GetJavaVM(env, &g_pvp_jvm);
+        if (!g_pvp_class) g_pvp_class = (*env)->NewGlobalRef(env, clazz);
+        if (!g_pvp_send_method && g_pvp_class) {
+            g_pvp_send_method = (*env)->GetStaticMethodID(env, g_pvp_class, "onNativeSend", "([B)V");
+        }
+        pthread_mutex_unlock(&g_pvp_jni_lock);
+        pvp_tunnel_set_send_callback(jni_pvp_send);
+    }
+    pvp_tunnel_set_slot((uint8_t)(slot > 0 && slot <= 8 ? slot : 0));
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_OnlinePvp_nativeOnPacket(JNIEnv *env, jclass clazz, jbyteArray frame, jint len) {
+    (void)clazz;
+    if (!frame || len < 8 || len > 16384) return;
+    uint8_t buf[16384];
+    (*env)->GetByteArrayRegion(env, frame, 0, len, (jbyte *)buf);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return;
+    }
+    pvp_tunnel_on_packet(buf, (size_t)len);
 }
 
 JNIEXPORT jstring JNICALL

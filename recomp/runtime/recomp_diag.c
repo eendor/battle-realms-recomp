@@ -237,8 +237,48 @@ void recomp_diag_record_cache(unsigned slot, bool hit, uint64_t ms, const char *
              hit ? "HIT" : "MISS", ms,
              (detail && detail[0]) ? " — " : "",
              (detail && detail[0]) ? detail : "");
-    publish_locked(true);
+    // Avoid overwriting the previous session's diagnostics with zeros during early boot
+    // (Clean edition boots immediately without a hub, so opening Display Settings early
+    // would otherwise read Total Frames: 0).
+    if (g_total_frames > 0) publish_locked(true);
     pthread_mutex_unlock(&g_diag_lock);
+}
+
+static void finalize_window_locked(void) {
+    if (g_win_frames == 0 || g_win_ns <= 0) return;
+    if (g_max_zoom < 0) strcpy(g_last_zoom, "n/a");
+    else snprintf(g_last_zoom, sizeof(g_last_zoom), "%d..%d%%", g_min_zoom, g_max_zoom);
+    g_min_zoom = 100;
+    g_max_zoom = -1;
+    g_last_avg_fps = (double)g_win_frames * 1e9 / (double)g_win_ns;
+    g_last_max_ms = (double)g_win_max_ns / 1e6;
+    g_last_min_fps = g_win_max_ns > 0 ? (1e9 / (double)g_win_max_ns) : 0.0;
+    g_last_avg_draws = (double)g_win_draws / (double)g_win_frames;
+    double frame_ms = (double)g_win_ns / ((double)g_win_frames * 1e6);
+    g_last_idle_ms = (double)g_win_idle_ns / ((double)g_win_frames * 1e6);
+    g_last_swap_ms = (double)g_win_swap_ns / ((double)g_win_frames * 1e6);
+    g_last_gl_busy_ms = frame_ms - g_last_idle_ms - g_last_swap_ms;
+    if (g_last_gl_busy_ms < 0.0) g_last_gl_busy_ms = 0.0;
+    recomp_android_log(ANDROID_LOG_INFO, "recomp",
+                       "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%), world_zoom=%s",
+                       g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
+                       g_render_w, g_render_h, g_render_scale, g_last_zoom);
+    uint64_t rank95 = (95 * g_win_frames + 99) / 100;
+    uint64_t rank99 = (99 * g_win_frames + 99) / 100;
+    uint64_t count = 0;
+    for (unsigned ms = 1; ms <= 5000; ++ms) {
+        uint64_t previous = count;
+        count += g_frame_ms[ms];
+        if (previous < rank95 && count >= rank95) g_last_p95_ms = ms;
+        if (count >= rank99) { g_last_p99_ms = ms; break; }
+    }
+    memset(g_frame_ms, 0, sizeof(g_frame_ms));
+    g_win_frames = 0;
+    g_win_draws = 0;
+    g_win_ns = 0;
+    g_win_idle_ns = 0;
+    g_win_swap_ns = 0;
+    g_win_max_ns = 0;
 }
 
 static void *freeze_watchdog(void *unused);
@@ -347,41 +387,10 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
 
     int64_t now = diag_now_ns();
     if (g_last_flush_ns == 0) g_last_flush_ns = now;
-    if (now - g_last_flush_ns >= 5000000000LL && g_win_frames > 0 && g_win_ns > 0) {
-        if (g_max_zoom < 0) strcpy(g_last_zoom, "n/a");
-        else snprintf(g_last_zoom, sizeof(g_last_zoom), "%d..%d%%", g_min_zoom, g_max_zoom);
-        g_min_zoom = 100;
-        g_max_zoom = -1;
-        g_last_avg_fps = (double)g_win_frames * 1e9 / (double)g_win_ns;
-        g_last_max_ms = (double)g_win_max_ns / 1e6;
-        g_last_min_fps = g_win_max_ns > 0 ? (1e9 / (double)g_win_max_ns) : 0.0;
-        g_last_avg_draws = (double)g_win_draws / (double)g_win_frames;
-        double frame_ms = (double)g_win_ns / ((double)g_win_frames * 1e6);
-        g_last_idle_ms = (double)g_win_idle_ns / ((double)g_win_frames * 1e6);
-        g_last_swap_ms = (double)g_win_swap_ns / ((double)g_win_frames * 1e6);
-        g_last_gl_busy_ms = frame_ms - g_last_idle_ms - g_last_swap_ms;
-        if (g_last_gl_busy_ms < 0.0) g_last_gl_busy_ms = 0.0;
-        recomp_android_log(ANDROID_LOG_INFO, "recomp",
-                           "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%), world_zoom=%s",
-                           g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
-                           g_render_w, g_render_h, g_render_scale, g_last_zoom);
-        uint64_t rank95 = (95 * g_win_frames + 99) / 100;
-        uint64_t rank99 = (99 * g_win_frames + 99) / 100;
-        uint64_t count = 0;
-        for (unsigned ms = 1; ms <= 5000; ++ms) {
-            uint64_t previous = count;
-            count += g_frame_ms[ms];
-            if (previous < rank95 && count >= rank95) g_last_p95_ms = ms;
-            if (count >= rank99) { g_last_p99_ms = ms; break; }
-        }
-        memset(g_frame_ms, 0, sizeof(g_frame_ms));
+    int64_t flush_interval = g_last_avg_fps == 0.0 ? 1000000000LL : 5000000000LL;
+    if (now - g_last_flush_ns >= flush_interval && g_win_frames > 0 && g_win_ns > 0) {
+        finalize_window_locked();
         publish_locked(false);
-        g_win_frames = 0;
-        g_win_draws = 0;
-        g_win_ns = 0;
-        g_win_idle_ns = 0;
-        g_win_swap_ns = 0;
-        g_win_max_ns = 0;
         g_last_flush_ns = now;
     }
     pthread_mutex_unlock(&g_diag_lock);
@@ -391,12 +400,16 @@ void recomp_diag_record_stop(const char *reason, const char *detail) {
     pthread_mutex_lock(&g_diag_lock);
     if (reason) snprintf(g_stop_reason, sizeof(g_stop_reason), "%s", reason);
     if (detail) snprintf(g_stop_detail, sizeof(g_stop_detail), "%s", detail);
+    finalize_window_locked();
     publish_locked(true);
     pthread_mutex_unlock(&g_diag_lock);
 }
 
 void recomp_diag_flush(void) {
     pthread_mutex_lock(&g_diag_lock);
-    publish_locked(true);
+    if (g_total_frames > 0) {
+        finalize_window_locked();
+        publish_locked(true);
+    }
     pthread_mutex_unlock(&g_diag_lock);
 }

@@ -81,7 +81,8 @@ static void fvf_element(VertexLayout *l, unsigned *offset, unsigned type, unsign
     *offset += element_types[type].bytes;
 }
 
-static bool vertex_layout(const D3dState *s, const D3dDeclaration *decl, VertexLayout *l) {
+static bool parse_vertex_layout(const D3dState *s, const D3dDeclaration *decl, VertexLayout *l) {
+    memset(l, 0, sizeof(*l));
     if (s->declaration) {
         if (!decl) return false;
         l->count = decl->count - 1;
@@ -116,6 +117,22 @@ static bool vertex_layout(const D3dState *s, const D3dDeclaration *decl, VertexL
         if (e->usage == 10 && e->index == 1) l->specular = true;
     }
     return position;
+}
+
+static const VertexLayout *resolve_vertex_layout(const D3dState *s, const D3dDeclaration *decl,
+                                                 VertexLayout *scratch) {
+    if (!s->declaration) {
+        static struct { uint32_t fvf; bool valid, ok; VertexLayout layout; } cache[16];
+        uint32_t fvf = s->fvf;
+        unsigned slot = (fvf ^ (fvf >> 5) ^ (fvf >> 10)) & 15u;
+        if (__builtin_expect(cache[slot].valid && cache[slot].fvf == fvf, 1))
+            return cache[slot].ok ? &cache[slot].layout : NULL;
+        cache[slot].fvf = fvf;
+        cache[slot].valid = true;
+        cache[slot].ok = parse_vertex_layout(s, NULL, &cache[slot].layout);
+        return cache[slot].ok ? &cache[slot].layout : NULL;
+    }
+    return parse_vertex_layout(s, decl, scratch) ? scratch : NULL;
 }
 
 static unsigned attr_location(const D3dElement *e) {
@@ -1009,6 +1026,8 @@ void d3d_destroy_upload_stream(D3dUploadStream *stream) {
         if (stream->fences[i]) glDeleteSync(stream->fences[i]);
     // Deleting a persistently mapped buffer ends its mapping. GL retains the
     // backing storage for earlier commands, including draws still in flight.
+    d3d_gl_forget_buffer(stream->persistent_name);
+    d3d_gl_forget_buffer(stream->name);
     glDeleteBuffers(1, &stream->persistent_name);
     glDeleteBuffers(1, &stream->name);
 }
@@ -1030,7 +1049,7 @@ static size_t coherent_upload(GLenum target, D3dUploadStream *s,
         size_t total = ARRAY_COUNT(s->fences) * region_size;
         glGenBuffers(1, &s->persistent_name);
         if (!s->persistent_name) goto fail;
-        glBindBuffer(target, s->persistent_name);
+        d3d_gl_bind_buffer(target, s->persistent_name);
         gles_ext.buffer_storage(target, total, NULL, flags);
         s->mapped = glMapBufferRange(target, 0, total, flags);
         if (!s->mapped) goto fail;
@@ -1058,7 +1077,7 @@ static size_t coherent_upload(GLenum target, D3dUploadStream *s,
     }
     memcpy(s->mapped + base, data, bytes);
     s->cursor = base + bytes;
-    glBindBuffer(target, s->persistent_name);
+    d3d_gl_bind_buffer(target, s->persistent_name);
     s->bound_name = s->persistent_name;
     return base;
 
@@ -1076,7 +1095,7 @@ static size_t stream_up_buffer(GLenum target, D3dUploadStream *stream,
                                const void *data, size_t bytes, unsigned alignment) {
     size_t mapped_base = coherent_upload(target, stream, data, bytes, alignment);
     if (mapped_base != SIZE_MAX) return mapped_base;
-    glBindBuffer(target, stream->name);
+    d3d_gl_bind_buffer(target, stream->name);
     stream->bound_name = stream->name;
     if (bytes && bytes <= stream->capacity) {
         size_t base = align_upload(stream->next, alignment);
@@ -1409,10 +1428,12 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
     const D3dState *s = &dev->rstate;
     if (s->vs || s->ps) return;
     D3dSurface *target = dev->rbind.target, *depth = dev->rbind.depth;
-    VertexLayout layout = {0};
+    VertexLayout scratch_layout;
     unsigned count = draw_count(type, call->primitives);
-#define AUDIT(result) audit_reject(dev, &layout, type, indexed, up_stride, count, result)
-    if (!target || !vertex_layout(s, dev->rbind.decl, &layout)) {
+    const VertexLayout *layout = target ? resolve_vertex_layout(s, dev->rbind.decl, &scratch_layout) : NULL;
+    static const VertexLayout empty_layout = {0};
+#define AUDIT(result) audit_reject(dev, layout ? layout : &empty_layout, type, indexed, up_stride, count, result)
+    if (!target || !layout) {
         AUDIT("Layout");
         return;
     }
@@ -1422,7 +1443,7 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
     }
     ProgramKey key;
     D3dImage *images[D3D_STAGES];
-    make_key(s, dev->rbind.textures, &layout, &key, images);
+    make_key(s, dev->rbind.textures, layout, &key, images);
     Program *program = find_program(dev, &key);
     if (!program || !program->handle) {
         AUDIT("Program");
@@ -1437,9 +1458,10 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
     raster_state(dev, depth != NULL, id != D3D_X8R8G8B8 && id != 20 && id != 23 && id != 33);
     if (!dev->gl_cache_valid) {
         glBindVertexArray(dev->vao);
+        d3d_gl_forget_buffer(0);
         dev->gl_cache_valid = true;
     }
-    bool audit = audit_shape(dev, &layout, type, indexed, up_stride, "OK");
+    bool audit = audit_shape(dev, layout, type, indexed, up_stride, "OK");
     GLuint query = 0, samples = 0;
     if (audit) {
         glGenQueries(1, &query);
@@ -1448,12 +1470,12 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
     const uint8_t *up_data = call->up ? call->up_vertices : NULL;
     bool drew = false;
     if (indexed) {
-        drew = draw_indexed(dev, &layout, modes[type], count, call->base, call->start, call->minimum,
+        drew = draw_indexed(dev, layout, modes[type], count, call->base, call->start, call->minimum,
                             call->vertices, up_data, up_stride, call->cpu_indices, call->up_format);
     } else {
         uint32_t stream_vertex = 0;
         drew = (uint64_t)call->start + count <= UINT32_MAX &&
-               bind_vertices(dev, &layout, 0, call->start + count, up_data, up_stride, &stream_vertex);
+               bind_vertices(dev, layout, 0, call->start + count, up_data, up_stride, &stream_vertex);
         if (drew) glDrawArrays(modes[type], call->start + stream_vertex, count);
     }
     if (query) {
@@ -1478,8 +1500,8 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
         return;
     }
     if (audit) {
-        audit_state(dev, &layout, type, indexed, up_stride, count, (int)samples);
-        audit_vertices(dev, &layout, call, count);
+        audit_state(dev, layout, type, indexed, up_stride, count, (int)samples);
+        audit_vertices(dev, layout, call, count);
     }
 #undef AUDIT
     ++dev->frame_draws;

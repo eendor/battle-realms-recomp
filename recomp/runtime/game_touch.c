@@ -39,10 +39,13 @@ enum {
     CameraX = 0x842ffc,
     CameraY = 0x843000,
     CameraZoom = 0x843008,
+    CameraPitch = 0x84300c,
     CameraRotation = 0x843010,
     CameraEnabled = 0x842ff0,
     CameraLocked = 0x84301c,
+    CameraPitchPending = 0x843048,
     CameraRotatePending = 0x84304c,
+    CameraNextPitch = 0x843058,
     CameraNextRotation = 0x84305c,
     CameraZoomNear = 0x843070,
     CameraZoomFar = 0x843074,
@@ -61,6 +64,7 @@ typedef struct {
     int64_t time_ms;
     bool mouse;  // primary mouse button rather than a finger
     bool pan;    // middle mouse button: camera pan only
+    bool orbit;  // Alt/Shift + middle mouse button: 3D orbit & tilt
 } TouchEvent;
 
 typedef struct {
@@ -93,6 +97,8 @@ static bool trace_touch;
 static _Atomic unsigned group_snapshot;
 static _Atomic bool gles_bar_enabled = false;
 static _Atomic bool map_rotation_enabled = true;
+static _Atomic bool camera_3d_enabled = true;
+static _Atomic bool camera_reset_pending = false;
 static _Atomic uint32_t order_mods = 0;
 static int64_t next_group_sample;
 
@@ -106,7 +112,7 @@ static struct {
     int slot;
     int64_t start_ms;
     int64_t hold_start_ms;
-    bool dragged, box, panning, deferred_press, mouse, pan_button;
+    bool dragged, box, panning, orbiting, deferred_press, mouse, pan_button;
     bool skip_armed;  // a Desk press during a skippable cutscene: holding still skips
     Point pan_prev;
     bool placing, place_has_world, place_rotating;
@@ -164,6 +170,14 @@ void recomp_touch_set_map_rotation(bool enabled) {
     atomic_store(&map_rotation_enabled, enabled);
 }
 
+void recomp_touch_set_camera_3d(bool enabled) {
+    atomic_store(&camera_3d_enabled, enabled);
+}
+
+void recomp_touch_reset_camera(void) {
+    atomic_store(&camera_reset_pending, true);
+}
+
 uint32_t recomp_touch_hud_state(void) {
     uint32_t snap = atomic_load(&group_snapshot);
     uint32_t mods = atomic_load(&order_mods);
@@ -213,7 +227,8 @@ static void queue_event(TouchEvent event) {
         events[event_count - 1].action == event.action &&
         events[event_count - 1].count == event.count &&
         events[event_count - 1].mouse == event.mouse &&
-        events[event_count - 1].pan == event.pan) {
+        events[event_count - 1].pan == event.pan &&
+        events[event_count - 1].orbit == event.orbit) {
         events[event_count - 1] = event;
     } else {
         if (event_count == QUEUE_SIZE) {
@@ -227,15 +242,19 @@ static void queue_event(TouchEvent event) {
 
 void recomp_touch_event(int action, int pointers, float x, float y,
                         float second_x, float second_y, int64_t time_ms) {
-    queue_event((TouchEvent){ action, pointers, {x, y}, {second_x, second_y}, time_ms, false, false });
+    queue_event((TouchEvent){ action, pointers, {x, y}, {second_x, second_y}, time_ms, false, false, false });
 }
 
 void recomp_touch_mouse_button(int action, float x, float y, int64_t time_ms) {
-    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, true, false });
+    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, true, false, false });
 }
 
 void recomp_touch_mouse_pan(int action, float x, float y, int64_t time_ms) {
-    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, false, true });
+    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, false, true, false });
+}
+
+void recomp_touch_mouse_orbit(int action, float x, float y, int64_t time_ms) {
+    queue_event((TouchEvent){ action, 1, {x, y}, {0, 0}, time_ms, false, false, true });
 }
 
 static bool contains(GlesRect rect, Point p) {
@@ -704,6 +723,38 @@ static void pan_camera_points(Cpu *cpu, GlesFrame frame, Point a, Point b) {
     }
 }
 
+static void set_camera_pitch(float deg) {
+    if (!isfinite(deg)) return;
+    deg = fminf(fmaxf(deg, 25.0f), 74.0f);
+    memcpy(guest_ptr(CameraNextPitch), &deg, sizeof(deg));
+    recomp_write32(CameraPitchPending, 1);
+}
+
+static void apply_zoom_3d_pitch(float zoom, float lo, float hi) {
+    if (!atomic_load(&camera_3d_enabled) || !(hi > lo)) return;
+    float u = fminf(fmaxf((hi - zoom) / (hi - lo), 0.0f), 1.0f);
+    float s = u * u * (3.0f - 2.0f * u);
+    // 40 deg classic RTS overhead at farthest zoom -> smoothly tilts down to
+    // 70 deg low-angle 3D perspective when zoomed in (#35).
+    set_camera_pitch(40.0f + 30.0f * s);
+}
+
+static void orbit_camera_delta(float dx, float dy) {
+    if (!recomp_read32(CameraEnabled) || recomp_read32(CameraLocked)) return;
+    if (dx != 0.0f) {
+        float rotation = guest_float(recomp_read32(CameraRotatePending) ?
+                                     CameraNextRotation : CameraRotation);
+        rotation = remainderf(rotation + dx * 0.25f, 360.0f);
+        memcpy(guest_ptr(CameraNextRotation), &rotation, sizeof(rotation));
+        recomp_write32(CameraRotatePending, 1);
+    }
+    if (dy != 0.0f) {
+        float pitch = guest_float(recomp_read32(CameraPitchPending) ?
+                                  CameraNextPitch : CameraPitch);
+        set_camera_pitch(pitch - dy * 0.2f);
+    }
+}
+
 static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
     if (!recomp_read32(CameraEnabled) || recomp_read32(CameraLocked)) return;
     TouchEvent before = gesture.previous;
@@ -744,6 +795,7 @@ static void camera_motion(Cpu *cpu, GlesFrame frame, TouchEvent now) {
         if (zoom != guest_float(CameraZoom)) {
             cpu->xmm[1].f32[0] = zoom;
             call(cpu, 0x515902, 0, 0, NULL);
+            apply_zoom_3d_pitch(zoom, lo, hi);
         }
     }
 }
@@ -763,6 +815,7 @@ static void cancel_gesture(Cpu *cpu) {
     win32_clear_cursor_pos();
     clear_box();
     gesture.panning = false;
+    gesture.orbiting = false;
     gesture.placing = false;
     gesture.place_rotating = false;
     gesture.mode = Idle;
@@ -831,6 +884,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.hold_start_ms = monotonic_ms();
         gesture.dragged = false;
         gesture.panning = false;
+        gesture.orbiting = false;
         gesture.pan_prev = event.first;
         gesture.placing = false;
         gesture.place_rotating = false;
@@ -838,9 +892,16 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         gesture.pan_button = event.pan;
         // A control shown during a skippable cutscene (the campaign scroll's
         // buttons, #30) still gets the tap; only a still hold skips.
-        bool skippable = !event.pan && !popup && cutscene_skippable(cpu);
+        bool skippable = !event.pan && !event.orbit && !popup && cutscene_skippable(cpu);
         gesture.skip_armed = false;
-        if (event.pan) {
+        if (event.orbit) {
+            if (world && on_frame && slot < 0 && !hud_hit(cpu, p)) {
+                gesture.mode = World;
+                gesture.orbiting = true;
+            } else {
+                gesture.mode = WaitForUp;
+            }
+        } else if (event.pan) {
             // Middle drag moves the camera over the map and nothing else.
             if (world && on_frame && slot < 0 && !hud_hit(cpu, p)) {
                 gesture.mode = World;
@@ -982,6 +1043,14 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 }
                 break;
             }
+            if (gesture.orbiting) {
+                if (!ended) {
+                    orbit_camera_delta(event.first.x - gesture.pan_prev.x,
+                                       event.first.y - gesture.pan_prev.y);
+                    gesture.pan_prev = event.first;
+                }
+                break;
+            }
             if (gesture.pan_button ||
                 (gesture.dragged && !recomp_read32(Placing) && !order_pending())) {
                 gesture.panning = true;
@@ -1032,6 +1101,7 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         if (ended) {
             clear_box();
             gesture.panning = false;
+            gesture.orbiting = false;
             gesture.placing = false;
             gesture.place_rotating = false;
             gesture.mode = Idle;
@@ -1191,6 +1261,7 @@ static void mouse_wheel_zoom(Cpu *cpu, float steps) {
     if (zoom != current) {
         cpu->xmm[1].f32[0] = zoom;
         call(cpu, 0x515902, 0, 0, NULL);
+        apply_zoom_3d_pitch(zoom, lo, hi);
     }
 }
 
@@ -1263,25 +1334,48 @@ void recomp_touch_frame(Cpu *cpu) {
         }
         sample_groups(cpu);
     }
+    if (atomic_exchange(&camera_reset_pending, false) &&
+        world_ready(top_panel(active_desk())) &&
+        recomp_read32(CameraEnabled) && !recomp_read32(CameraLocked)) {
+        float zero = 0.0f;
+        set_camera_pitch(40.0f);
+        memcpy(guest_ptr(CameraNextRotation), &zero, sizeof(zero));
+        recomp_write32(CameraRotatePending, 1);
+    }
     if (moved && gesture.mode == Idle) {
         GlesFrame frame = gles_presented_frame();
         // (-1, -1) is the pointer leaving the window. Elsewhere outside the
-        // image (black bars, a display cutout), map_point clamps to the nearest
-        // edge pixel, so pushing the pointer to the screen edge still scrolls
-        // the camera as it does on PC (#32).
+        // image (black bars, a display cutout) or within an edge margin, snap
+        // to the exact edge pixel so pushing the pointer to the screen edge
+        // reliably scrolls the camera as on PC (#32, #36).
         if (hover.x >= 0 && hover.y >= 0 &&
             frame.destination.right > frame.destination.left &&
             frame.destination.bottom > frame.destination.top) {
             Pixel p = map_point(frame, hover);
             if (world_ready(top_panel(active_desk()))) {
+                float edge = 8.0f * atomic_load(&dp_scale);
+                if (hover.x <= frame.destination.left + edge) p.x = frame.source.left;
+                else if (hover.x >= frame.destination.right - 1.0f - edge) p.x = frame.source.right - 1;
+                if (hover.y <= frame.destination.top + edge) p.y = frame.source.top;
+                else if (hover.y >= frame.destination.bottom - 1.0f - edge) p.y = frame.source.bottom - 1;
                 win32_set_cursor_pos(p.x, p.y);
+                world_point(p);
                 if (gesture.mode == Idle && !hud_hit(cpu, p) && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
-                    world_point(p);
                     // Move the building preview (and its validity) with the pointer.
                     if (recomp_read32(Placing)) call(cpu, 0x533feb, 0, 0, NULL);
                 }
             } else desk_set_cursor(frame, p);
-        } else win32_clear_cursor_pos();
+        } else {
+            win32_clear_cursor_pos();
+            if (world_ready(top_panel(active_desk())) &&
+                frame.source.right > frame.source.left &&
+                frame.source.bottom > frame.source.top) {
+                world_point((Pixel){
+                    (frame.source.left + frame.source.right) / 2,
+                    (frame.source.top + frame.source.bottom) / 2
+                });
+            }
+        }
     }
     if (ocount) {
         GlesFrame frame = gles_presented_frame();

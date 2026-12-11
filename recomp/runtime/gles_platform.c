@@ -23,7 +23,29 @@
 #define LOGE(...) recomp_android_log(ANDROID_LOG_ERROR, "recomp", __VA_ARGS__)
 #define LOGI(...) recomp_android_log(ANDROID_LOG_INFO, "recomp", __VA_ARGS__)
 
-static pthread_mutex_t submit_lock = PTHREAD_MUTEX_INITIALIZER;
+static _Atomic uint32_t submit_lock_state;
+
+static inline void submit_lock_acquire(void) {
+    uint32_t expected = 0u;
+    if (__builtin_expect(atomic_compare_exchange_strong_explicit(
+            &submit_lock_state, &expected, 1u, memory_order_acquire, memory_order_relaxed), 1))
+        return;
+    for (;;) {
+        if (expected == 2u ||
+            atomic_compare_exchange_strong_explicit(&submit_lock_state, &expected, 2u,
+                                                    memory_order_relaxed, memory_order_relaxed))
+            gles_futex_wait(&submit_lock_state, 2u);
+        expected = 0u;
+        if (atomic_compare_exchange_strong_explicit(&submit_lock_state, &expected, 2u,
+                                                    memory_order_acquire, memory_order_relaxed))
+            return;
+    }
+}
+
+static inline void submit_lock_release(void) {
+    if (__builtin_expect(atomic_exchange_explicit(&submit_lock_state, 0u, memory_order_release) != 1u, 0))
+        gles_futex_wake(&submit_lock_state, 1);
+}
 
 static pthread_t worker;
 static int worker_started;
@@ -88,11 +110,11 @@ void *gles_begin_command(size_t size) {
         return direct_command;
     }
     if (!submitter_tid) submitter_tid = gettid();
-    pthread_mutex_lock(&submit_lock);
+    submit_lock_acquire();
     if (atomic_load_explicit(&last_submitter_tid, memory_order_relaxed) != submitter_tid)
         atomic_store_explicit(&last_submitter_tid, submitter_tid, memory_order_relaxed);
     void *payload = start_worker() ? gles_queue_reserve(size) : NULL;
-    if (!payload) pthread_mutex_unlock(&submit_lock);
+    if (!payload) submit_lock_release();
     return payload;
 }
 
@@ -107,7 +129,7 @@ void gles_end_command(GlesCommand fn) {
         return;
     }
     gles_queue_commit(fn);
-    pthread_mutex_unlock(&submit_lock);
+    submit_lock_release();
     if (sync_commands) gles_run(run_noop, NULL);
 }
 
@@ -144,7 +166,7 @@ int gles_run(void (*task)(void *), void *arg) {
     memcpy(payload, &pointer, sizeof(pointer));
     // Everything submitted earlier runs first, so the task sees all of it.
     gles_queue_commit(run_sync_task);
-    pthread_mutex_unlock(&submit_lock);
+    submit_lock_release();
     gles_await_phase(&sync.done, GLES_SUBMITTED);
     return 1;
 }

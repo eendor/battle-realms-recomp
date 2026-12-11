@@ -52,6 +52,9 @@ void *com_impl(uint32_t object, const ComClass *cls);
 // The class of a live host object, or NULL.
 const ComClass *com_class_of(uint32_t object);
 
+// Resolves both host state and class under a single lock acquisition.
+void *com_impl_with_class(uint32_t object, const ComClass **out_cls);
+
 uint32_t com_add_ref(uint32_t object);
 uint32_t com_release(uint32_t object);
 uint32_t com_ref_count(uint32_t object);

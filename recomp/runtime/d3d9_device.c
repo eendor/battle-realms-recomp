@@ -1,5 +1,6 @@
 #include "d3d9_internal.h"
 #include "gles_extensions.h"
+#include "gles_handoff.h"
 #include "android_perfhint.h"
 #include "game_native.h"
 #include "recomp_profile.h"
@@ -10,7 +11,28 @@
 #include <stdlib.h>
 #include <time.h>
 
-pthread_mutex_t d3d_lock = PTHREAD_MUTEX_INITIALIZER;
+_Atomic uint32_t d3d_lock_state;
+
+void d3d_lock_slow(void) {
+    uint32_t expected = 0u;
+    if (atomic_compare_exchange_strong_explicit(&d3d_lock_state, &expected, 1u,
+                                                memory_order_acquire, memory_order_relaxed))
+        return;
+    for (;;) {
+        if (expected == 2u ||
+            atomic_compare_exchange_strong_explicit(&d3d_lock_state, &expected, 2u,
+                                                    memory_order_relaxed, memory_order_relaxed))
+            gles_futex_wait(&d3d_lock_state, 2u);
+        expected = 0u;
+        if (atomic_compare_exchange_strong_explicit(&d3d_lock_state, &expected, 2u,
+                                                    memory_order_acquire, memory_order_relaxed))
+            return;
+    }
+}
+
+void d3d_unlock_slow(void) {
+    gles_futex_wake(&d3d_lock_state, 1);
+}
 
 typedef struct {
     uint32_t device;
@@ -21,9 +43,9 @@ typedef struct {
 static ComClass block_class;
 
 uint32_t d3d_release_object(uint32_t object) {
-    pthread_mutex_lock(&d3d_lock);
+    d3d_lock_acquire();
     uint32_t count = com_release(object);
-    pthread_mutex_unlock(&d3d_lock);
+    d3d_lock_release();
     return count;
 }
 
@@ -266,6 +288,7 @@ static uint32_t reset_device(D3dDevice *dev, uint32_t address, bool reset_state)
     com_release(dev->depth);
     dev->swapchain = swap;
     dev->depth = depth;
+    dev->bindings_dirty = true;
     dev->params = p;
     if (reset_state) default_state(dev);
     else {
@@ -527,6 +550,7 @@ D3D_METHOD(Device, SetRenderTarget) {
         return;
     }
     d3d_replace_ref(&dev->target, ARG32(2));
+    dev->bindings_dirty = true;
     D3dLevel *level = d3d_subresource(s->image, s->face, s->level);
     dev->state.viewport = (D3dViewport){ 0, 0, level->width, level->height, 0, 1 };
     d3d_mark_state(dev, &dev->state.viewport, sizeof(dev->state.viewport));
@@ -545,6 +569,7 @@ D3D_METHOD(Device, SetDepthStencilSurface) {
         return;
     }
     d3d_replace_ref(&dev->depth, object);
+    dev->bindings_dirty = true;
     RETURN(S_OK, 2);
 }
 D3D_METHOD(Device, GetDepthStencilSurface) {
@@ -569,7 +594,12 @@ D3D_METHOD(Device, SetTransform) {
     unsigned i = ARG32(1);
     uint32_t addr = ARG32(2);
     if (valid_transform(i) && addr) {
-        memcpy(*EDIT(transforms[i]), guest_ptr(addr), 64);
+        const void *src = guest_ptr(addr);
+        if (!dev->recording && memcmp(dev->state.transforms[i], src, 64) == 0) {
+            RETURN(S_OK, 3);
+            return;
+        }
+        memcpy(*EDIT(transforms[i]), src, 64);
         bump_transform_epoch(dev, i);
         RETURN(S_OK, 3);
     } else RETURN(D3D_INVALIDCALL, 3);
@@ -630,7 +660,12 @@ STRUCT_GET(GetViewport, viewport)
 D3D_METHOD(Device, SetMaterial) {
     DEV; uint32_t addr = ARG32(1);
     if (addr) {
-        memcpy(EDIT(material), guest_ptr(addr), sizeof(dev->state.material));
+        const void *src = guest_ptr(addr);
+        if (!dev->recording && memcmp(&dev->state.material, src, sizeof(dev->state.material)) == 0) {
+            RETURN(S_OK, 2);
+            return;
+        }
+        memcpy(EDIT(material), src, sizeof(dev->state.material));
         if (!dev->recording) ++dev->ep.material;
     }
     RETURN(addr ? S_OK : D3D_INVALIDCALL, 2);
@@ -698,6 +733,7 @@ D3D_METHOD(Device, SetRenderState) {
     unsigned i = ARG32(1);
     if (i >= ARRAY_COUNT(dev->state.rs)) { RETURN(D3D_INVALIDCALL, 3); return; }
     uint32_t val = ARG32(2);
+    if (!dev->recording && dev->state.rs[i] == val) { RETURN(S_OK, 3); return; }
     uint32_t *slot = EDIT(rs[i]);
     if (*slot != val) {
         *slot = val;
@@ -799,44 +835,59 @@ D3D_METHOD(Device, SetTexture) {
     DEV;
     unsigned i = ARG32(1);
     uint32_t object = ARG32(2);
-    if (i >= D3D_STAGES || (object && !d3d_texture(object))) { RETURN(D3D_INVALIDCALL, 3); return; }
+    if (i >= D3D_STAGES) { RETURN(D3D_INVALIDCALL, 3); return; }
+    if (!dev->recording && dev->state.textures[i] == object) { RETURN(S_OK, 3); return; }
+    if (object && !d3d_texture(object)) { RETURN(D3D_INVALIDCALL, 3); return; }
     d3d_replace_ref(EDIT(textures[i]), object);
     RETURN(S_OK, 3);
 }
 
-#define STAGE_ACCESSOR(method, member, limit, setter, epoch_field, watch_idx) \
+#define STAGE_ACCESSOR(method, member, limit, setter, epoch_field, watch_cond) \
     D3D_METHOD(Device, method) { \
         DEV; unsigned i = ARG32(1), j = ARG32(2); uint32_t value = ARG32(3); \
         if (i >= D3D_STAGES || j >= (limit) || (!(setter) && !value)) { \
             RETURN(D3D_INVALIDCALL, 4); return; \
         } \
         if (setter) { \
+            if (!dev->recording && dev->state.member[i][j] == value) { RETURN(S_OK, 4); return; } \
             uint32_t *slot = EDIT(member[i][j]); \
             if (*slot != value) { \
                 *slot = value; \
-                if (!dev->recording && ((watch_idx) < 0 || (int)j == (watch_idx))) ++dev->epoch_field; \
+                if (!dev->recording && (watch_cond)) ++dev->epoch_field; \
             } \
         } else recomp_write32(value, dev->state.member[i][j]); \
         RETURN(S_OK, 4); \
     }
-STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep.tss_const, 32)
-STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep.tss_const, 32)
-STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep.sampler_misc, -1)
-STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep.sampler_misc, -1)
+STAGE_ACCESSOR(GetTextureStageState, tss, 33, false, ep.tss_const, false)
+STAGE_ACCESSOR(SetTextureStageState, tss, 33, true, ep.tss_const, j == 32u)
+STAGE_ACCESSOR(GetSamplerState, sampler, 14, false, ep.sampler_misc, false)
+STAGE_ACCESSOR(SetSamplerState, sampler, 14, true, ep.sampler_misc, j == 4u || j == 8u)
 
 // The guest clears its unused stages on every mesh. Check the live D3D
 // state once under its normal lock. Recording and custom vtables still need
 // the actual calls even if the values currently match.
 bool recomp_native_stage_idle(uint32_t device, uint32_t stage) {
     if (!device || stage >= D3D_STAGES || recomp_trace_imports) return false;
-    pthread_mutex_lock(&d3d_lock);
+    static uint32_t cached_set_tex_thunk;
+    static uint32_t cached_set_tss_thunk;
+    d3d_lock_acquire();
     uint32_t table = recomp_read32(device);
-    D3dDevice *dev = table && table == d3d_device_class.vtable ? d3d_device(device) : NULL;
-    bool idle = dev && !dev->recording && !dev->state.textures[stage] &&
-                dev->state.tss[stage][1] == 1 && dev->state.tss[stage][4] == 1 &&
-                recomp_host_lookup(recomp_read32(table + 65 * 4)) == Device_SetTexture &&
-                recomp_host_lookup(recomp_read32(table + 67 * 4)) == Device_SetTextureStageState;
-    pthread_mutex_unlock(&d3d_lock);
+    D3dDevice *dev = (table && table == d3d_device_class.vtable) ? d3d_device(device) : NULL;
+    bool idle = false;
+    if (dev && !dev->recording && !dev->state.textures[stage] &&
+        dev->state.tss[stage][1] == 1 && dev->state.tss[stage][4] == 1) {
+        uint32_t t65 = recomp_read32(table + 65 * 4);
+        uint32_t t67 = recomp_read32(table + 67 * 4);
+        if (__builtin_expect(t65 == cached_set_tex_thunk && t67 == cached_set_tss_thunk && t65 != 0, 1)) {
+            idle = true;
+        } else if (recomp_host_lookup(t65) == Device_SetTexture &&
+                   recomp_host_lookup(t67) == Device_SetTextureStageState) {
+            cached_set_tex_thunk = t65;
+            cached_set_tss_thunk = t67;
+            idle = true;
+        }
+    }
+    d3d_lock_release();
     return idle;
 }
 
@@ -878,9 +929,11 @@ D3D_METHOD(Device, DrawIndexedPrimitive) {
 }
 // D3D9 unbinds stream 0 (and the index buffer) after a UP draw.
 static void unbind_up(D3dDevice *dev, bool indices) {
-    d3d_replace_ref(&dev->state.streams[0].object, 0);
-    d3d_mark_state(dev, &dev->state.streams[0].object, sizeof(dev->state.streams[0].object));
-    if (!indices) return;
+    if (dev->state.streams[0].object) {
+        d3d_replace_ref(&dev->state.streams[0].object, 0);
+        d3d_mark_state(dev, &dev->state.streams[0].object, sizeof(dev->state.streams[0].object));
+    }
+    if (!indices || !dev->state.indices) return;
     d3d_replace_ref(&dev->state.indices, 0);
     d3d_mark_state(dev, &dev->state.indices, sizeof(dev->state.indices));
 }
@@ -898,6 +951,87 @@ D3D_METHOD(Device, DrawIndexedPrimitiveUP) {
     unbind_up(dev, true);
     RETURN(result, 9);
 }
+
+// Direct fast paths for the game's SEH-wrapped D3D9 draw helpers (0x67fa15,
+// 0x67fa71, 0x67fabf). Skipping _setjmp + guest __SEH_prolog4 + vtable lookup
+// cuts ~900 setjmp frames/sec on heavy scenes while staying 100% faithful.
+static inline D3dDevice *fast_draw_device(uint32_t device, unsigned slot,
+                                          RecompFn expected_fn, uint32_t *cached_thunk) {
+    uint32_t table = recomp_read32(device);
+    if (__builtin_expect(!table || table != d3d_device_class.vtable, 0)) return NULL;
+    uint32_t thunk = recomp_read32(table + slot * 4u);
+    if (__builtin_expect(thunk != *cached_thunk || !thunk, 0)) {
+        if (recomp_host_lookup(thunk) != expected_fn) return NULL;
+        *cached_thunk = thunk;
+    }
+    return d3d_device(device);
+}
+
+bool recomp_native_draw_indexed_up(Cpu *cpu) {
+    uint32_t device = cpu->ecx;
+    if (__builtin_expect(!device || recomp_trace_imports, 0)) return false;
+    static uint32_t cached_thunk;
+    d3d_lock_acquire();
+    D3dDevice *dev = fast_draw_device(device, 84u, Device_DrawIndexedPrimitiveUP, &cached_thunk);
+    if (__builtin_expect(!dev, 0)) {
+        d3d_lock_release();
+        return false;
+    }
+    uint32_t num_vertices = recomp_read32(cpu->esp + 0x08u);
+    uint32_t prim_count   = recomp_read32(cpu->esp + 0x0cu);
+    uint32_t up_indices   = recomp_read32(cpu->esp + 0x10u);
+    uint32_t up_data      = recomp_read32(cpu->esp + 0x18u);
+    uint32_t up_stride    = recomp_read32(cpu->esp + 0x1cu);
+    uint32_t hr = d3d_record_draw(dev, 4u, prim_count, 0, 0, 0, num_vertices,
+                                  up_data, up_stride, up_indices, 101u, true);
+    unbind_up(dev, true);
+    d3d_lock_release();
+    cpu->eax = hr;
+    cpu->esp += 4u;
+    return true;
+}
+
+bool recomp_native_draw_primitive(Cpu *cpu) {
+    uint32_t device = cpu->ecx;
+    if (__builtin_expect(!device || recomp_trace_imports, 0)) return false;
+    static uint32_t cached_thunk;
+    d3d_lock_acquire();
+    D3dDevice *dev = fast_draw_device(device, 81u, Device_DrawPrimitive, &cached_thunk);
+    if (__builtin_expect(!dev, 0)) {
+        d3d_lock_release();
+        return false;
+    }
+    uint32_t prim_type    = cpu->edx;
+    uint32_t start_vertex = recomp_read32(cpu->esp + 0x04u);
+    uint32_t prim_count   = recomp_read32(cpu->esp + 0x08u);
+    uint32_t hr = d3d_record_draw(dev, prim_type, prim_count, 0, start_vertex,
+                                  0, 0, 0, 0, 0, 0, false);
+    d3d_lock_release();
+    cpu->eax = hr;
+    cpu->esp += 4u;
+    return true;
+}
+
+bool recomp_native_draw_indexed(Cpu *cpu) {
+    uint32_t device = cpu->ecx;
+    if (__builtin_expect(!device || recomp_trace_imports, 0)) return false;
+    static uint32_t cached_thunk;
+    d3d_lock_acquire();
+    D3dDevice *dev = fast_draw_device(device, 82u, Device_DrawIndexedPrimitive, &cached_thunk);
+    if (__builtin_expect(!dev, 0)) {
+        d3d_lock_release();
+        return false;
+    }
+    uint32_t num_vertices = recomp_read32(cpu->esp + 0x0cu);
+    uint32_t start_index  = recomp_read32(cpu->esp + 0x10u);
+    uint32_t prim_count   = recomp_read32(cpu->esp + 0x14u);
+    uint32_t hr = d3d_record_draw(dev, 4u, prim_count, 0, start_index, 0,
+                                  num_vertices, 0, 0, 0, 0, true);
+    d3d_lock_release();
+    cpu->eax = hr;
+    cpu->esp += 4u;
+    return true;
+}
 D3D_UNSUPPORTED(Device, ProcessVertices, 7)
 D3D_METHOD(Device, CreateVertexDeclaration) {
     RETURN(d3d_new_declaration(ARG32(0), ARG32(1), ARG32(2)), 3);
@@ -905,6 +1039,10 @@ D3D_METHOD(Device, CreateVertexDeclaration) {
 D3D_METHOD(Device, SetVertexDeclaration) {
     DEV;
     uint32_t object = ARG32(1);
+    if (!dev->recording && dev->state.declaration == object && dev->state.fvf == 0) {
+        RETURN(S_OK, 2);
+        return;
+    }
     if (object && !com_impl(object, &d3d_decl_class)) { RETURN(D3D_INVALIDCALL, 2); return; }
     d3d_replace_ref(EDIT(declaration), object);
     *EDIT(fvf) = 0;
@@ -915,7 +1053,12 @@ D3D_METHOD(Device, GetVertexDeclaration) {
 }
 D3D_METHOD(Device, SetFVF) {
     DEV;
-    *EDIT(fvf) = ARG32(1);
+    uint32_t fvf = ARG32(1);
+    if (!dev->recording && dev->state.fvf == fvf && dev->state.declaration == 0) {
+        RETURN(S_OK, 2);
+        return;
+    }
+    *EDIT(fvf) = fvf;
     d3d_replace_ref(EDIT(declaration), 0);
     RETURN(S_OK, 2);
 }
@@ -963,15 +1106,21 @@ CONSTANT_ACCESSOR(GetPixelShaderConstantB, pb, false)
 D3D_METHOD(Device, SetStreamSource) {
     DEV;
     unsigned i = ARG32(1);
-    uint32_t object = ARG32(2);
-    D3dBuffer *buffer = d3d_buffer(object, false);
-    if (i >= D3D_STREAMS || (object && (!buffer || ARG32(3) >= buffer->length || ARG32(4) > 2048))) {
+    uint32_t object = ARG32(2), offset = ARG32(3), stride = ARG32(4);
+    if (i >= D3D_STREAMS) { RETURN(D3D_INVALIDCALL, 5); return; }
+    if (!dev->recording && dev->state.streams[i].object == object &&
+        dev->state.streams[i].offset == offset && dev->state.streams[i].stride == stride) {
+        RETURN(S_OK, 5);
+        return;
+    }
+    D3dBuffer *buffer = object ? d3d_buffer(object, false) : NULL;
+    if (object && (!buffer || offset >= buffer->length || stride > 2048)) {
         RETURN(D3D_INVALIDCALL, 5);
         return;
     }
     d3d_replace_ref(EDIT(streams[i].object), object);
-    *EDIT(streams[i].offset) = ARG32(3);
-    *EDIT(streams[i].stride) = ARG32(4);
+    *EDIT(streams[i].offset) = offset;
+    *EDIT(streams[i].stride) = stride;
     RETURN(S_OK, 5);
 }
 D3D_METHOD(Device, GetStreamSource) {
@@ -1000,6 +1149,7 @@ D3D_METHOD(Device, GetStreamSourceFreq) {
 D3D_METHOD(Device, SetIndices) {
     DEV;
     uint32_t object = ARG32(1);
+    if (!dev->recording && dev->state.indices == object) { RETURN(S_OK, 2); return; }
     if (object && !d3d_buffer(object, true)) { RETURN(D3D_INVALIDCALL, 2); return; }
     d3d_replace_ref(EDIT(indices), object);
     RETURN(S_OK, 2);

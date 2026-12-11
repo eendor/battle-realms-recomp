@@ -4,7 +4,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.7-blue?style=flat-square)](#android-v0117)
+[![Android build](https://img.shields.io/badge/Android-v0.11.8-blue?style=flat-square)](#android-v0118)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
@@ -13,7 +13,7 @@
   <br><sub>🎬 Running on a Xiaomi phone (Helio G95, Mali-G76) at its native 2400×1080 resolution.</sub>
 </p>
 
-📱 **Android v0.11.7:** [Download an APK](#android-downloads) or read [what changed](#android-v0117).
+📱 **Android v0.11.8:** [Download an APK](#android-downloads) or read [what changed](#android-v0118).
 
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app before installing. Tap **Scan app** — starting with v0.11.7, Standard editions remove the high-risk `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` permissions and scan as safe. The app is built from the source in this repository and contains no game files.
@@ -84,39 +84,37 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Android downloads
 
-| v0.11.7 APK | What happens on launch | Import Mod |
+| v0.11.8 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-recomp/BattleRealmsRecomp-v0.11.7-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-recomp/BattleRealmsRecomp-v0.11.7-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-recomp/BattleRealmsRecomp-v0.11.8-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-recomp/BattleRealmsRecomp-v0.11.8-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.7-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.7-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.8-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.8-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
 
 🔄 **Updates:** Standard Clean and Launcher+HUD check for a newer standard release at startup and offer **Download Update**, which opens the matching GitHub release APK in your browser. Install it over the existing app to keep your game data and saves. BYO-Folder editions are updated by installing the matching BYO APK manually.
 
-🚀 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
+🚀 **First launch:** The standard editions use three direct ZIP mirrors (Hugging Face, Internet Archive, and Google Drive) with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-<a id="android-v0117"></a>
+<a id="android-v0118"></a>
 
-## 🆕 Android v0.11.7
+## 🆕 Android v0.11.8
 
-- 🛡️ **Play Protect scan fixed:** Standard editions now request only `INTERNET` and `CHANGE_WIFI_MULTICAST_STATE` (removing `REQUEST_INSTALL_PACKAGES`, `MANAGE_EXTERNAL_STORAGE`, and internal APK self-installation) and keep the proven `-O2` game code. Update notifications open the matching GitHub APK link in your browser instead, and Google Play Protect scans the APK as safe. (Use the BYO-Folder edition if you want to load a local PC game folder from phone storage.)
-- ⚡ **Smoother frame rate in busy scenes:** keeps v0.11.2.1 frame pacing/pinning and the `-O2` game library while adding runtime-only optimizations for heavy scenes (such as burning huts in Kenji's first journey):
-  - **Incremental GL raster state:** only sends OpenGL ES state calls that actually changed between draws instead of re-sending ~20 calls on every blend/depth switch.
-  - **Cache-line separated render queue:** isolates the game/GL thread ring-buffer counters on separate 64-byte cache lines to prevent false sharing.
-  - **Unpinned background threads:** archive prefetch, shader cache writer, diagnostic writer and freeze watchdog release big-core affinity so they never compete with the game or GL threads.
-- 🔢 **Version code 22:** installs cleanly over v0.11.6 (version code 20) and earlier builds.
-- ✅ **Fixes kept from v0.11.4–v0.11.6:**
-  - **Run orders (#33):** tap the same spot again (or double right click) to run.
-  - **Mouse (#32):** right click cancels an armed ability cursor, and edge scrolling works at the screen edge.
-  - **Large modded matches (#31):** extra game heap when the 384 MB heap fills.
-  - **Diagnostics:** memory lines and freeze detection (no frame for 5 s).
+- ⚡ **Higher frame rate in heavy scenes:** replaces hot lifted game-thread and per-draw bottlenecks on top of the `-O2` guest build:
+  - **Native ARM64 math, 3D & CRT hooks:** `_rintf`, `_lrintf`, `__ftol3`, `fmod`, `atan2`, `sqrt`, trig wrappers & 3600-entry trig lookup tables, `Vec3` length/normalize, 4×4 matrix identity/multiply, quaternion-to-matrix, quaternion SLERP, 6-plane sphere frustum culling, 2D texture channel swizzle, keyframe mesh animation (positions, normals, UVs), fog-of-war 3×3 smoothing & minimap fog masking, struct copies, and native `_memset` / `_memmove` / `_memcmp` / `_strlen` / `_strcmp`.
+  - **Direct SEH-free D3D9 draws & faster GL stream:** bypasses per-draw `_setjmp`/SEH prologs on the hot D3D9 draw helpers, uses a lock-free chunked COM table, inline atomic futex locks, combined state+draw packets, dirty-masked state sync, GL buffer-bind & FVF layout caching, batched GL queue tail updates, and a 1024-entry thread-local dispatch cache.
+  - **Frame split diagnostics:** **Display settings → Share performance diagnostics** now reports `Recent Frame Split (GL busy / wait game / GPU swap)`.
+- 🎥 **3D camera zoom, tilt & rotation (#35):** zooming in (pinch or mouse wheel) now smoothly tilts the camera from the classic 40° overhead view down to a 70° low-angle 3D view so you can see the sides of buildings, units and scenery. Hold **Alt** or **Shift** + **middle-mouse drag** to freely orbit and tilt (`25°–74°`), or twist with two fingers on touch. Toggle **3D camera zoom** or tap **Reset camera angle** in **Display settings**.
+- 🖱️ **Mouse edge-scrolling fixed (#36):** moving a mouse cursor to any screen edge (including across the HUD overlay or letterbox border) now snaps to the viewport edge and reliably scrolls the camera; leaving the window recenters so scrolling stops cleanly.
+- 🌐 **Reliable download mirrors:** removed the rate-limited Dropbox mirror from standard builds; first-launch setup now uses Hugging Face, Internet Archive, and Google Drive with automatic resume and failover.
+- 🛡️ **Play Protect safe (from v0.11.7):** Standard editions request only `INTERNET` and `CHANGE_WIFI_MULTICAST_STATE` and scan as safe in Google Play Protect (`versionCode 23`).
+- ✅ **Fixes kept from v0.11.4–v0.11.7:** run orders (#33), mouse cursor cancel (#32), extra game heap for large modded matches (#31), and memory/freeze diagnostics.
 
-🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build once and install v0.11.7 cleanly.
+🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.8 cleanly.
 
 ## 🎮 Controls
 
@@ -199,7 +197,7 @@ See [touch controls](docs/TOUCH_UX.md), [guest input bindings](docs/RECOMP_INPUT
 <details>
 <summary><b>📦 Is the game included?</b></summary>
 
-No game files are in the APK. The standard editions download the game data on first launch (with resume and four mirrors). BYO-Folder editions use your own PC game folder instead.
+No game files are in the APK. The standard editions download the game data on first launch (with resume and three mirrors). BYO-Folder editions use your own PC game folder instead.
 
 </details>
 

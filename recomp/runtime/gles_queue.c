@@ -133,16 +133,20 @@ void gles_queue_consume(void) {
     uint64_t consumed = atomic_load(&tail);
     for (;;) {
         uint64_t available = await_work(consumed);
+        unsigned batch = 0;
         while (consumed != available) {
             Packet *packet = (Packet *)(ring + (consumed & QUEUE_MASK));
             GlesCommand fn = packet->fn;
             uint64_t size = packet->size;
             if (fn) fn(packet + 1);
             consumed += size;
-            atomic_store(&tail, consumed);
-            if (atomic_load(&producer_parked)) {
-                atomic_store(&producer_parked, 0);
-                gles_futex_wake(&producer_parked, 1);
+            if (++batch == 16u || consumed == available) {
+                batch = 0;
+                atomic_store(&tail, consumed);
+                if (atomic_load(&producer_parked)) {
+                    atomic_store(&producer_parked, 0);
+                    gles_futex_wake(&producer_parked, 1);
+                }
             }
         }
     }

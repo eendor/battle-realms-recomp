@@ -115,10 +115,12 @@ D3dSurface *d3d_surface(uint32_t object) {
 }
 
 D3dImage *d3d_texture(uint32_t object) {
-    const ComClass *cls = com_class_of(object);
-    if (cls != &texture_class && cls != &cube_class && cls != &volume_tex_class) return NULL;
-    D3dTexture *texture = com_impl(object, cls);
-    return texture ? texture->image : NULL;
+    if (!object) return NULL;
+    const ComClass *cls = NULL;
+    D3dTexture *texture = com_impl_with_class(object, &cls);
+    if (!texture || (cls != &texture_class && cls != &cube_class && cls != &volume_tex_class))
+        return NULL;
+    return texture->image;
 }
 
 uint32_t d3d_new_surface(uint32_t device, uint32_t width, uint32_t height, uint32_t usage,
@@ -267,6 +269,7 @@ bool d3d_upload_image(D3dImage *image) {
 }
 
 void d3d_invalidate_gl_cache(D3dDevice *dev) {
+    d3d_gl_forget_buffer(0);
     if (!dev) return;
     dev->gl_cache_valid = false;
     dev->gl_fbo_bound = false;
@@ -858,6 +861,20 @@ uint32_t d3d_new_buffer(uint32_t device, bool index, uint32_t length, uint32_t u
     return S_OK;
 }
 
+static GLuint g_bound_vbo, g_bound_ibo;
+
+void d3d_gl_bind_buffer(GLenum target, GLuint name) {
+    GLuint *slot = (target == GL_ELEMENT_ARRAY_BUFFER) ? &g_bound_ibo : &g_bound_vbo;
+    if (*slot == name) return;
+    glBindBuffer(target, name);
+    *slot = name;
+}
+
+void d3d_gl_forget_buffer(GLuint name) {
+    if (!name || g_bound_vbo == name) g_bound_vbo = 0;
+    if (!name || g_bound_ibo == name) g_bound_ibo = 0;
+}
+
 // GL thread. Dirty ranges arrive as upload commands (d3d9_stream.c).
 void d3d_upload_buffer(D3dBuffer *buffer, bool discard, uint32_t offset, uint32_t size,
                        const void *data) {
@@ -865,10 +882,11 @@ void d3d_upload_buffer(D3dBuffer *buffer, bool discard, uint32_t offset, uint32_
     bool initial = !buffer->name;
     bool dynamic = (buffer->usage & D3D_USAGE_DYNAMIC) != 0;
     if (initial) glGenBuffers(1, &buffer->name);
-    glBindBuffer(target, buffer->name);
+    d3d_gl_bind_buffer(target, buffer->name);
     if (initial || discard) {
         glBufferData(target, buffer->length, NULL, dynamic ? GL_STREAM_DRAW : GL_STATIC_DRAW);
         if (initial && glGetError() != GL_NO_ERROR) {
+            d3d_gl_forget_buffer(buffer->name);
             glDeleteBuffers(1, &buffer->name);
             buffer->name = 0;
             return;
@@ -883,7 +901,7 @@ bool d3d_bind_buffer(D3dBuffer *buffer) {
         d3d_upload_buffer(buffer, false, 0, 0, NULL);
         return buffer->name != 0;
     }
-    glBindBuffer(buffer->type == 7 ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER, buffer->name);
+    d3d_gl_bind_buffer(buffer->type == 7 ? GL_ELEMENT_ARRAY_BUFFER : GL_ARRAY_BUFFER, buffer->name);
     return true;
 }
 

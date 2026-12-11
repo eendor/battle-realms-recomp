@@ -85,7 +85,7 @@ Java_org_battlerealms_recomp_BootActivity_nativeHardwareKey(
 }
 
 // Mouse primary-button state. Only touched from the Android UI thread.
-static bool mouse_left_down, mouse_right_down, mouse_middle_down;
+static bool mouse_left_down, mouse_right_down, mouse_middle_down, mouse_orbit_down;
 
 JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, jclass clazz) {
@@ -93,9 +93,9 @@ Java_org_battlerealms_recomp_BootActivity_nativeResetHardwareInput(JNIEnv *env, 
     recomp_hardware_reset();
     mouse_right_down = false;
     recomp_touch_mouse_hover(-1, -1);
-    if (mouse_left_down || mouse_middle_down) {
+    if (mouse_left_down || mouse_middle_down || mouse_orbit_down) {
         recomp_touch_cancel();
-        mouse_left_down = mouse_middle_down = false;
+        mouse_left_down = mouse_middle_down = mouse_orbit_down = false;
     }
 }
 
@@ -124,9 +124,19 @@ Java_org_battlerealms_recomp_BootActivity_nativeMouse(
     }
     mouse_right_down = right;
     if (wheel != 0) recomp_touch_mouse_wheel(wheel);
-    // Middle drag pans the camera only. Ignored while the left button owns
-    // the pointer.
+    // Middle drag pans the camera; Alt/Shift+Middle drag orbits & tilts 3D view (#35).
+    // Ignored while the left button owns the pointer.
     bool middle = (buttons & MOUSE_BUTTON_TERTIARY) != 0 && !mouse_left_down;
+    bool want_orbit = middle && (mouse_orbit_down || (!mouse_middle_down && (meta & (AMETA_ALT_ON | AMETA_SHIFT_ON)) != 0));
+    if (want_orbit) {
+        if (!mouse_orbit_down) recomp_touch_mouse_orbit(MOUSE_ACTION_DOWN, x, y, time_ms);
+        else recomp_touch_mouse_orbit(MOUSE_ACTION_MOVE, x, y, time_ms);
+        mouse_orbit_down = true;
+        return;
+    } else if (mouse_orbit_down) {
+        recomp_touch_mouse_orbit(MOUSE_ACTION_UP, x, y, time_ms);
+        mouse_orbit_down = false;
+    }
     if (middle && !mouse_middle_down) recomp_touch_mouse_pan(MOUSE_ACTION_DOWN, x, y, time_ms);
     else if (middle) recomp_touch_mouse_pan(MOUSE_ACTION_MOVE, x, y, time_ms);
     else if (mouse_middle_down) recomp_touch_mouse_pan(MOUSE_ACTION_UP, x, y, time_ms);
@@ -149,9 +159,9 @@ Java_org_battlerealms_recomp_BootActivity_nativeMouseLeave(JNIEnv *env, jclass c
     (void)env; (void)clazz;
     mouse_right_down = false;
     recomp_touch_mouse_hover(-1, -1);
-    if (mouse_left_down || mouse_middle_down) {
+    if (mouse_left_down || mouse_middle_down || mouse_orbit_down) {
         mouse_pointer(MOUSE_ACTION_CANCEL, 0, 0, 0);
-        mouse_left_down = mouse_middle_down = false;
+        mouse_left_down = mouse_middle_down = mouse_orbit_down = false;
     }
 }
 
@@ -221,6 +231,18 @@ JNIEXPORT void JNICALL
 Java_org_battlerealms_recomp_BootActivity_nativeSetMapRotation(JNIEnv *env, jclass clazz, jboolean enabled) {
     (void)env; (void)clazz;
     recomp_touch_set_map_rotation(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeSetCamera3d(JNIEnv *env, jclass clazz, jboolean enabled) {
+    (void)env; (void)clazz;
+    recomp_touch_set_camera_3d(enabled == JNI_TRUE);
+}
+
+JNIEXPORT void JNICALL
+Java_org_battlerealms_recomp_BootActivity_nativeResetCamera(JNIEnv *env, jclass clazz) {
+    (void)env; (void)clazz;
+    recomp_touch_reset_camera();
 }
 
 JNIEXPORT jint JNICALL

@@ -49,7 +49,36 @@ MOBILE_CAMERA_HOOKS = {
 # Pure library routines replaced by exact native bodies (see game_native.c),
 # chosen from on-device profiles of the boot path.
 NATIVE_HOOKS = {
+    0x49C64E: "recomp_native_vec3_length(cpu)",
+    0x49C695: "recomp_native_vec3_normalize(cpu)",
+    0x4D8807: "recomp_native_clamped_acosf(cpu)",
+    0x4E01D5: "recomp_native_sinf_xmm0(cpu)",
+    0x4E01FB: "recomp_native_cosf_xmm0(cpu)",
+    0x50D2BA: "recomp_native_fog_smooth_3x3(cpu)",
+    0x51FAF5: "recomp_native_copy_156(cpu)",
     0x60693A: "recomp_native_fnv1a(cpu)",
+    0x677C7B: "recomp_native_frustum_sphere(cpu)",
+    0x67FA15: "recomp_native_draw_indexed_up(cpu)",
+    0x67FA71: "recomp_native_draw_primitive(cpu)",
+    0x67FABF: "recomp_native_draw_indexed(cpu)",
+    0x68AAE0: "recomp_native_copy_20(cpu)",
+    0x68C4E9: "recomp_native_mat4_identity(cpu)",
+    0x68C6C8: "recomp_native_mat4_mul(cpu)",
+    0x68CE37: "recomp_native_quat_to_mat3(cpu)",
+    0x68D807: "recomp_native_quat_slerp(cpu)",
+    0x691E92: "recomp_native_trig_table_a(cpu)",
+    0x691ECC: "recomp_native_trig_table_b(cpu)",
+    0x730660: "recomp_native_ftol3(cpu)",
+    0x731710: "recomp_native_memset(cpu)",
+    0x731870: "recomp_native_memmove(cpu)",
+    0x731E13: "recomp_native_memcmp(cpu)",
+    0x739D30: "recomp_native_strlen(cpu)",
+    0x73A710: "recomp_native_sqrt(cpu)",
+    0x73A720: "recomp_native_lrintf(cpu)",
+    0x73B770: "recomp_native_atan2(cpu)",
+    0x73FE30: "recomp_native_strcmp(cpu)",
+    0x73FEC0: "recomp_native_fmod(cpu)",
+    0x74F6B0: "recomp_native_rintf(cpu)",
 }
 
 # The 1.60.1 skinner looks up a vertex group's first index by summing
@@ -465,6 +494,16 @@ class Recompiler(Emitter):
                 body.extend(f"  {s}" for s in SKIN_GROUP_HOOKS.get(addr, ()))
             if known_mesh and addr == 0x67FFBD:
                 body.append("  if (recomp_native_index_prefix(cpu)) goto L_0067ffc2;")
+            if self.mobile_game and addr == 0x681859:
+                body.append("  if (recomp_native_swizzle_rgba(cpu)) goto L_006818da;")
+            if self.mobile_game and addr == 0x641F32:
+                body.append("  if (recomp_native_anim_positions(cpu)) goto L_0064220a;")
+            if self.mobile_game and addr == 0x64229E:
+                body.append("  if (recomp_native_anim_normals(cpu)) goto L_00642446;")
+            if self.mobile_game and addr == 0x642698:
+                body.append("  if (recomp_native_anim_uvs(cpu)) goto L_00642807;")
+            if self.mobile_game and addr == 0x54CD64:
+                body.append("  if (recomp_native_minimap_fog_mask(cpu)) goto L_0054ce6b;")
             if known_mesh and ea == APPLY_TEXTURE_STAGE:
                 if addr == ea:
                     body.append("  bool idle_stage = false;")
@@ -481,7 +520,7 @@ class Recompiler(Emitter):
                 body.append(f"  if ({MOBILE_VIDEO_HOOKS[addr]}) return;")
             if self.mobile_game and addr in MOBILE_CAMERA_HOOKS:
                 body.append(f"  {MOBILE_CAMERA_HOOKS[addr]};")
-            if self.mobile_game and addr == ea and addr in NATIVE_HOOKS:
+            if self.mobile_game and addr == ea and addr in NATIVE_HOOKS and ea not in self.eh_frames:
                 body.append(f"  if ({NATIVE_HOOKS[addr]}) return;")
             if self.mobile_game and addr in BOOT_PROFILE_HOOKS:
                 body.append(f"  {BOOT_PROFILE_HOOKS[addr]};")
@@ -548,8 +587,10 @@ class Recompiler(Emitter):
         # wrapper cannot jump past initialization of the cached base.
         source = header + dispatch[:1] + bind_guest_memory(dispatch[1:] + body) + ["}", ""]
         if has_frame:
+            entry_hook = f"  if ({NATIVE_HOOKS[ea]}) return;" if (self.mobile_game and ea in NATIVE_HOOKS) else None
             source += [
                 f"void fn_{ea:08x}(Cpu *cpu) {{",
+                *([entry_hook] if entry_hook else []),
                 "  RecompFrame frame;",
                 f"  recomp_frame_push(cpu, &frame, {ea:#x}u, {self.eh_frames[ea]}u);",
                 f"  if (_setjmp(frame.jb) == 0) fn_{ea:08x}_body(cpu, 0u);",

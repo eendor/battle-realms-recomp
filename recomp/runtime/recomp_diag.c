@@ -32,12 +32,17 @@ static uint64_t g_win_draws;
 static int g_min_zoom = 100, g_max_zoom = -1;
 static char g_last_zoom[24] = "n/a";
 static int64_t  g_win_ns;
+static uint64_t g_win_idle_ns;
+static uint64_t g_win_swap_ns;
 static int64_t  g_win_max_ns;
 static int64_t  g_session_max_ns;
 static double   g_last_avg_fps;
 static double   g_last_min_fps;
 static double   g_last_max_ms;
 static double   g_last_avg_draws;
+static double   g_last_gl_busy_ms;
+static double   g_last_idle_ms;
+static double   g_last_swap_ms;
 // One-ms buckets for the recent window; dt_ns above 5 s is already excluded.
 static unsigned g_frame_ms[5001], g_last_p95_ms, g_last_p99_ms;
 static uint64_t g_stutter_frames_33ms;
@@ -162,6 +167,7 @@ static void publish_locked(bool wait) {
             "Recent Avg FPS: %.1f\n"
             "Recent P95 Frame: %u ms\n"
             "Recent P99 Frame: %u ms\n"
+            "Recent Frame Split (GL busy / wait game / GPU swap): %.1f / %.1f / %.1f ms\n"
             "Recent Worst Frame: %.1f ms (%.1f FPS)\n"
             "Session Worst Frame: %.1f ms\n"
             "Stutter Frames (>33ms / >50ms): %" PRIu64 " / %" PRIu64 "\n"
@@ -188,6 +194,7 @@ static void publish_locked(bool wait) {
             pacing,
             g_total_frames,
             g_last_avg_fps, g_last_p95_ms, g_last_p99_ms,
+            g_last_gl_busy_ms, g_last_idle_ms, g_last_swap_ms,
             g_last_max_ms, g_last_min_fps,
             session_max_ms,
             g_stutter_frames_33ms, g_stutter_frames_50ms,
@@ -325,6 +332,8 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
     ++g_frame_ms[(dt_ns + 999999) / 1000000];
     g_win_draws += draws;
     g_win_ns += dt_ns;
+    g_win_idle_ns += work[DIAG_WORK_IDLE_NS];
+    g_win_swap_ns += work[DIAG_WORK_SWAP_NS];
     if (dt_ns > g_win_max_ns) g_win_max_ns = dt_ns;
     if (dt_ns > g_session_max_ns) g_session_max_ns = dt_ns;
     if (dt_ns > 33333333LL) ++g_stutter_frames_33ms;
@@ -347,6 +356,11 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_last_max_ms = (double)g_win_max_ns / 1e6;
         g_last_min_fps = g_win_max_ns > 0 ? (1e9 / (double)g_win_max_ns) : 0.0;
         g_last_avg_draws = (double)g_win_draws / (double)g_win_frames;
+        double frame_ms = (double)g_win_ns / ((double)g_win_frames * 1e6);
+        g_last_idle_ms = (double)g_win_idle_ns / ((double)g_win_frames * 1e6);
+        g_last_swap_ms = (double)g_win_swap_ns / ((double)g_win_frames * 1e6);
+        g_last_gl_busy_ms = frame_ms - g_last_idle_ms - g_last_swap_ms;
+        if (g_last_gl_busy_ms < 0.0) g_last_gl_busy_ms = 0.0;
         recomp_android_log(ANDROID_LOG_INFO, "recomp",
                            "Perf: avg=%.1f FPS, worst=%.1f ms, draws=%.0f/f, res=%dx%d (%d%%), world_zoom=%s",
                            g_last_avg_fps, g_last_max_ms, g_last_avg_draws,
@@ -365,6 +379,8 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
         g_win_frames = 0;
         g_win_draws = 0;
         g_win_ns = 0;
+        g_win_idle_ns = 0;
+        g_win_swap_ns = 0;
         g_win_max_ns = 0;
         g_last_flush_ns = now;
     }

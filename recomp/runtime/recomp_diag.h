@@ -12,7 +12,9 @@ void recomp_diag_record_frame(int64_t dt_ns, uint32_t draws, int render_w, int r
 // Times are in nanoseconds: the GL thread waiting for game commands, inside
 // eglSwapBuffers, and the game thread reading game files (page faults included).
 enum { DIAG_WORK_SHADER = 0, DIAG_WORK_READBACK = 1, DIAG_WORK_UPLOAD_BYTES = 2,
-       DIAG_WORK_IDLE_NS = 3, DIAG_WORK_SWAP_NS = 4, DIAG_WORK_DISK_NS = 5, DIAG_WORK_KINDS = 6 };
+       DIAG_WORK_IDLE_NS = 3, DIAG_WORK_SWAP_NS = 4, DIAG_WORK_DISK_NS = 5,
+       DIAG_WORK_GAME_WAIT_NS = 6,  // game thread blocked on the GL thread
+       DIAG_WORK_KINDS = 7 };
 void recomp_diag_note(unsigned kind, uint64_t amount);
 // Frames per second over the last half second, times ten (0 before the first frame).
 int recomp_diag_live_fps_x10(void);

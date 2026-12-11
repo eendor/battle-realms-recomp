@@ -47,21 +47,31 @@ class PlayProtect(unittest.TestCase):
         self.assertIn('android:usesCleartextTraffic="false"', manifest)
 
 
-class PerformancePathIsV0113(unittest.TestCase):
-    """v0.11.6 restores the v0.11.2.1 render, pacing and CPU-affinity code."""
-
-    def test_no_later_performance_changes(self):
-        ffp = (RUNTIME / "d3d9_ffp.c").read_text(encoding="utf-8")
-        self.assertNotIn("#define CHANGED(i)", ffp)
-        present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
-        self.assertNotIn("prefer_fast_gl", present)
-        self.assertIn("recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);", present)
-        hint = (RUNTIME / "android_perfhint.c").read_text(encoding="utf-8")
-        self.assertNotIn("g_gl_set", hint)
-        diag = (RUNTIME / "recomp_diag.c").read_text(encoding="utf-8")
-        self.assertNotIn("Recent frame split", diag)
-        self.assertNotIn("gles_queue", diag)
-
-
 if __name__ == "__main__":
     unittest.main()
+
+
+class HeavySceneFrames(unittest.TestCase):
+    def test_raster_state_sends_only_changes(self):
+        ffp = (RUNTIME / "d3d9_ffp.c").read_text(encoding="utf-8")
+        raster = body(ffp, "static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {")
+        self.assertIn("#define CHANGED(i) (all || o[i] != snap[i])", raster)
+        self.assertIn("bool fresh = all || !o[BLEND];", raster)
+        self.assertIn("bool fresh = !stencil_was;", raster)
+        self.assertIn("if (all) glFrontFace(GL_CCW);", raster)
+        # Back-face stencil state is part of the snapshot, so changes to it are seen.
+        self.assertIn("r[186], r[187], r[188], r[189]", raster)
+        self.assertIn("uint32_t gl_rs_cached[28];", (RUNTIME / "d3d9_internal.h").read_text(encoding="utf-8"))
+
+    def test_report_splits_frame_between_threads(self):
+        diag = (RUNTIME / "recomp_diag.c").read_text(encoding="utf-8")
+        self.assertIn("Recent frame split: GL thread busy %.1f ms, game thread waiting for GL %.1f ms", diag)
+        self.assertIn("recomp_diag_note(DIAG_WORK_GAME_WAIT_NS", (RUNTIME / "gles_queue.c").read_text(encoding="utf-8"))
+
+    def test_background_threads_leave_the_big_cores(self):
+        for name, entry in (("recomp_diag.c", "static void *report_writer(void *unused) {"),
+                            ("recomp_diag.c", "static void *freeze_watchdog(void *unused) {"),
+                            ("d3d9_ffp.c", "static void *warm_save(void *unused) {"),
+                            ("gles_blob_cache.c", "static void *writer(void *unused) {"),
+                            ("archive_warm.c", "static void *thread_start(void *raw) {")):
+            self.assertIn("recomp_cpu_allow_all();", body((RUNTIME / name).read_text(encoding="utf-8"), entry), name)

@@ -4,7 +4,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.6-blue?style=flat-square)](#android-v0116)
+[![Android build](https://img.shields.io/badge/Android-v0.11.7-blue?style=flat-square)](#android-v0117)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
@@ -13,7 +13,7 @@
   <br><sub>🎬 Running on a Xiaomi phone (Helio G95, Mali-G76) at its native 2400×1080 resolution.</sub>
 </p>
 
-📱 **Android v0.11.6:** [Download an APK](#android-downloads) or read [what changed](#android-v0116).
+📱 **Android v0.11.7:** [Download an APK](#android-downloads) or read [what changed](#android-v0117).
 
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 and later remove the two v0.11.4 additions behind that block and install normally. If Play Protect blocks a release, report the exact message in an issue.
@@ -84,14 +84,14 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Android downloads
 
-| v0.11.6 APK | What happens on launch | Import Mod |
+| v0.11.7 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-recomp/BattleRealmsRecomp-v0.11.6-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-recomp/BattleRealmsRecomp-v0.11.7-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-recomp/BattleRealmsRecomp-v0.11.7-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.6-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.7-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.7-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -100,22 +100,15 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 🚀 **First launch:** The standard editions use four direct ZIP mirrors with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-<a id="android-v0116"></a>
+<a id="android-v0117"></a>
 
-## 🆕 Android v0.11.6
+## 🆕 Android v0.11.7
 
-- ⏪ **v0.11.2.1 frame rate:** v0.11.4–v0.11.6 builds ran slower than v0.11.2 and v0.11.2.1 in busy scenes, such as the burning huts in Kenji's first journey. All of the performance code is back to exactly what v0.11.2.1 shipped:
-  - the render queue and the Direct3D 9 → OpenGL ES layer;
-  - frame pacing and the CPU performance hints;
-  - CPU core pinning and background threads.
-
-  The game code itself is the same as in every release since v0.11.
-- ✅ **Fixes kept from v0.11.4–v0.11.6:**
-  - **Run orders (#33):** tap the same spot again (or double right click) to run.
-  - **Mouse (#32):** right click cancels an armed ability cursor, and edge scrolling works at the screen edge.
-  - **Large modded matches (#31):** extra game heap when the 384 MB heap fills.
-  - **Diagnostics:** memory lines and freeze detection (no frame for 5 s).
-  - **Play Protect:** the fix for the "Harmful app blocked" message, with the same signing key as v0.11.3.
+- ⚡ **Faster game code:** in busy scenes such as the burning huts in Kenji's first journey, the game's own code limits the frame rate, not graphics. The translated game code is now built with `-O3` and tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity), and so is the port's runtime. Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged.
+- 🔁 **Render queue:** the counters shared by the game and GL threads sit on separate CPU cache lines, and the GL thread no longer writes freeze-report bookkeeping for every command.
+- ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
+- 🛠️ **Fixes kept from v0.11.4–v0.11.5:** run orders (#33), the mouse fixes (#32), the extra heap for large modded matches (#31), and the memory and freeze report lines.
+- 🛡️ **Play Protect:** some v0.11.6 builds were blocked as "Harmful app"; v0.11.7 has a new version code; Play Protect may still recommend a scan, which is expected for apps from outside Google Play.
 
 🔄 **Updating:** v0.11 and later offer this release at startup with **Update Now**, including every v0.11.5 build.
 

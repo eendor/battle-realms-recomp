@@ -78,7 +78,7 @@ You supply the PC game folder on your phone. BYO reads it in place without downl
 ```mermaid
 flowchart LR
   A["🗡️ Battle_Realms_F.exe<br/>x86 · Win32 · DirectX 9"] -->|"lifted to C"| B["📄 C source"]
-  B -->|"clang -O3 · ARM64"| C["⚙️ Native game code"]
+  B -->|"clang · ARM64"| C["⚙️ Native game code"]
   C --> D["🪟 Host runtime<br/>Win32 · COM · DirectSound · ACM"]
   C --> E["🎨 Direct3D 9 calls<br/>recorded into a command queue"]
   E --> F["🧵 GL thread<br/>OpenGL ES 3"]
@@ -143,7 +143,6 @@ edges.
 
 <img align="right" src="https://media.giphy.com/media/14cix8XqL8Rt6w/200.gif" width="180" alt="Rocket launch">
 
-- ⚡ **Faster game code:** v0.11.5 diagnostics reports from a Helio G95 phone show the game thread, not graphics, limiting busy scenes such as the burning huts in Kenji's first journey. There the graphics thread is busy about 5–6.5 ms per frame, and most slow frames are game-thread frames. The game's translated code was built with plain `-O2` for a generic ARMv8 core. It is now built with `-O3`, tuned for Cortex-A76-class fast cores (Helio G9x, Snapdragon 7xx/8xx, Dimensity). Tuning only changes instruction scheduling, so the APK still runs on every 64-bit ARM phone. Floating-point results and gameplay are unchanged: no fast-math, and the same strict-overflow and aliasing rules.
 - 🔁 **Render queue:** the queue counters shared by the game and GL threads are on separate CPU cache lines, so a command no longer bounces one line between the two cores. The GL thread no longer writes freeze-report bookkeeping for every command. The freeze report reads the same information from the queue position.
 - ✅ **Kept from v0.11.5:** sending only changed render state, background threads off the fast cores, and the "Recent frame split" report line.
 

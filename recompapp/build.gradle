@@ -66,8 +66,8 @@ android {
         applicationId 'org.battlerealms.recomp'
         minSdk 24
         targetSdk 35
-        versionCode 23
-        versionName '0.11.8-byo-folder'
+        versionCode 24
+        versionName '0.11.9-byo-folder'
         resValue 'bool', 'recomp_enable_mods', 'true'
         buildConfigField 'boolean', 'ENABLE_HUD', isHudEdition.toString()
         buildConfigField 'boolean', 'ENABLE_LAUNCHER_HUB', isHudEdition.toString()

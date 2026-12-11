@@ -81,8 +81,8 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.8-byo-folder.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.8-byo-folder/BattleRealmsRecomp-v0.11.8-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.9-byo-folder.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -91,7 +91,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.8-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.9-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -104,11 +104,11 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 Both BYO editions have an **Import Mod** button on the folder launcher. On Android 7.1+ long-press the app icon and choose **Import Mod** to open the picker even when BYO-Folder skips the launcher. **Display settings → Mods and custom maps** also opens the manager.
 
-Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gameplay workbook (`.xlsx`). Tap **Choose active pack**, select the pack, then quit and relaunch. Select **Unmodified game** to turn it off. Windows executables, DLLs, and mods requiring newer game logic are unsupported. For ModDB or Nexus Mods, use a local data file.
+Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gameplay workbook (`.xlsx`). Tap **Choose primary pack** and optionally **Choose additional map pack** (map-only `Levels/` pack), then quit and relaunch. Deselect either slot to turn it off. Windows executables, DLLs, and mods requiring newer game logic are unsupported. For ModDB or Nexus Mods, use a local data file.
 
 ### 🔄 Updating
 
-Install the v0.11.8 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.8 cleanly.
+Install the v0.11.9 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.9 cleanly.
 
 ### ❌ If the folder is rejected
 
@@ -131,16 +131,15 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## 🆕 What's new in v0.11.8-byo-folder
+## 🆕 What's new in v0.11.9-byo-folder
 
-- ⚡ **Higher frame rate in heavy scenes:** replaces hot lifted game-thread and per-draw bottlenecks on top of the `-O2` guest build:
-  - **Native ARM64 math, 3D & CRT hooks:** `_rintf`, `_lrintf`, `__ftol3`, `fmod`, `atan2`, `sqrt`, trig wrappers & 3600-entry trig lookup tables, `Vec3` length/normalize, 4×4 matrix identity/multiply, quaternion-to-matrix, quaternion SLERP, 6-plane sphere frustum culling, 2D texture channel swizzle, keyframe mesh animation (positions, normals, UVs), fog-of-war 3×3 smoothing & minimap fog masking, struct copies, and native `_memset` / `_memmove` / `_memcmp` / `_strlen` / `_strcmp`.
-  - **Direct SEH-free D3D9 draws & faster GL stream:** bypasses per-draw `_setjmp`/SEH prologs on the hot D3D9 draw helpers, uses a lock-free chunked COM table, inline atomic futex locks, combined state+draw packets, dirty-masked state sync, GL buffer-bind & FVF layout caching, batched GL queue tail updates, and a 1024-entry thread-local dispatch cache.
-  - **Frame split diagnostics:** **Display settings → Share performance diagnostics** now reports `Recent Frame Split (GL busy / wait game / GPU swap)`.
-- 🎥 **3D camera zoom, tilt & rotation (#35):** zooming in (pinch or mouse wheel) smoothly tilts the camera from the classic 40° overhead view down to a 70° low-angle 3D view so you can see the sides of buildings, units and scenery. Hold **Alt** or **Shift** + **middle-mouse drag** to freely orbit and tilt (`25°–74°`), or twist with two fingers on touch. Toggle **3D camera zoom** or tap **Reset camera angle** in **Display settings**.
-- 🖱️ **Mouse edge-scrolling fixed (#36):** moving a mouse cursor to any screen edge (including across the HUD overlay or letterbox border) now snaps to the viewport edge and reliably scrolls the camera; leaving the window recenters so scrolling stops cleanly.
-- 🔢 **Version code 23:** installs cleanly over v0.11.7 (`versionCode 22`) and earlier builds.
-- ✅ **Fixes kept from v0.11.4–v0.11.7:** run orders (#33), mouse cursor cancel (#32), extra game heap for large modded matches (#31), and memory/freeze diagnostics.
+- 🌐 **Online PvP (Experimental):** Create a public/private room or join by 6-character code from the launcher or **Display settings → Online PvP (Experimental)**, then open **Multiplayer → LAN** in-game to play over the internet via a `10.240.0.0/24` virtual-LAN WebSocket tunnel (custom relay URL configurable).
+- 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the launcher or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
+- 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
+- 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.
+- 📊 **Clean edition diagnostics fixed:** Startup cache logging no longer overwrites `diagnostics.txt` with all zeros before frames render, and opening **Share performance diagnostics** now flushes the live frame window first.
+- 🧩 **Multi-pack mod mounting & safer custom maps:** Layer a primary gameplay pack alongside an additional map-only pack (**Mods and custom maps**), guard `BitSet` routines (`0x4db55f` / `0x4db58f` / `0x4db605`) against null-pointer `0x00000000` crashes on broken legacy `.sam`/`.bre` custom maps, and display a clear warning if an outdated pre-1.60.1 `.xlsx` workbook exits with `ExitProcess(-1)`.
+- 🔢 **Version code 24:** installs cleanly over v0.11.8 (`versionCode 23`) and earlier builds while keeping all v0.11.4–v0.11.8 performance optimizations, 3D camera zoom (#35), and mouse edge-scrolling fixes (#36).
 
 ## 🎮 Controls
 

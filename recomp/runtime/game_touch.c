@@ -112,7 +112,7 @@ static struct {
     int slot;
     int64_t start_ms;
     int64_t hold_start_ms;
-    bool dragged, box, panning, orbiting, deferred_press, mouse, pan_button;
+    bool dragged, box, panning, orbiting, deferred_press, hud_hover, hud_reading, mouse, pan_button;
     bool skip_armed;  // a Desk press during a skippable cutscene: holding still skips
     Point pan_prev;
     bool placing, place_has_world, place_rotating;
@@ -339,7 +339,7 @@ static void desk_set_cursor_inset(GlesFrame frame, Pixel p, int inset) {
     win32_set_cursor_pos(p.x, p.y);
 }
 
-enum { HUD_INFO_HOLD_MS = 600, HUD_EDGE_INSET = 16 };
+enum { HUD_INFO_HOLD_MS = 450, HUD_EDGE_INSET = 1 };
 static int64_t monotonic_ms(void);
 
 static void desk_event(Cpu *cpu, uint32_t fn, Pixel p) {
@@ -452,10 +452,49 @@ static bool double_tap_deselect(Cpu *cpu, int64_t now_ms) {
     return false;
 }
 
+static bool selection_has_peasant(Cpu *cpu) {
+    if (!recomp_read32(SelectedUnits)) return false;
+    cpu->esp -= 4;
+    uint32_t iter_addr = cpu->esp;
+    recomp_write32(iter_addr, 0);
+    bool found = false;
+    for (uint32_t unit = call(cpu, 0x5a75d5, 0, 1, &iter_addr); unit;
+         unit = call(cpu, 0x5a75f7, 0, 1, &iter_addr)) {
+        if (unit < 0x10000u) break;
+        uint32_t def = recomp_read32(unit + 0x74);
+        if (def >= 0x10000u && recomp_read32(def + 0x54) == 1u) {
+            found = true;
+            break;
+        }
+    }
+    cpu->esp += 4;
+    return found;
+}
+
+// True when the touch sits on a rice patch or water source (0x53632f / 0x5361d2)
+// so peasants ordered to harvest still farm even when another friendly peasant
+// is already standing on that rice or water spot.
+static bool resource_harvest_hit(Cpu *cpu) {
+    uint32_t prop = call(cpu, 0x53632f, WorldInput, 0, NULL);
+    if (prop >= 0x10000u && recomp_read32(prop + 0x74) == 0 && recomp_read32(prop + 0x6c) == 0x37u)
+        return true;
+    uint32_t terrain_obj = call(cpu, 0x5361d2, WorldInput, 0, NULL);
+    if (terrain_obj >= 0x10000u) {
+        uint32_t kind = recomp_read32(terrain_obj + 0x5c);
+        if (kind == 0x32u || kind == 0x38u) return true;
+    }
+    return false;
+}
+
 static bool order_onto_building(Cpu *cpu, int64_t now_ms) {
     uint32_t sel_units = recomp_read32(SelectedUnits);
     uint32_t sel_bldg = recomp_read32(SelectedBuilding);
-    if ((!sel_units && !sel_bldg) || pick_unit(cpu)) return false;
+    if (!sel_units && !sel_bldg) return false;
+    uint32_t unit = pick_unit(cpu);
+    // When peasants are selected, allow ordering onto a friendly Water Well /
+    // Hut / Keep even if another friendly peasant is walking in front of it.
+    if (unit && (!selection_has_peasant(cpu) || recomp_read32(unit + 0x240) != recomp_read32(Player)))
+        return false;
     uint32_t building = friendly_building(cpu);
     if (!building || (sel_bldg && !sel_units && building == sel_bldg)) return false;
     bool second = building == last_building_tap && now_ms - last_building_tap_ms <= DOUBLE_TAP_MS;
@@ -526,7 +565,8 @@ static void finish_world(Cpu *cpu, int64_t now_ms) {
         // Desktop rules: left click selects; right click (mouse_order) orders.
         last_deselect_ptr = 0;
         call(cpu, 0x533ec9, WorldInput, 0, NULL);
-    } else if ((!gesture.dragged && order_onto_building(cpu, now_ms)) ||
+    } else if ((!gesture.dragged && selection_has_peasant(cpu) && resource_harvest_hit(cpu)) ||
+               (!gesture.dragged && order_onto_building(cpu, now_ms)) ||
                (has_selection() && !friendly_hit(cpu))) {
         last_deselect_ptr = 0;
         smart_order(cpu, 0, !gesture.dragged && repeat_order(gesture.start));
@@ -810,7 +850,7 @@ static void trigger_cutscene_skip(Cpu *cpu) {
 }
 
 static void cancel_gesture(Cpu *cpu) {
-    if (gesture.mode == Desk && !gesture.deferred_press)
+    if (gesture.mode == Desk && !gesture.deferred_press && !gesture.hud_hover)
         desk_event(cpu, DeskRelease, off_desk);
     win32_clear_cursor_pos();
     clear_box();
@@ -818,6 +858,8 @@ static void cancel_gesture(Cpu *cpu) {
     gesture.orbiting = false;
     gesture.placing = false;
     gesture.place_rotating = false;
+    gesture.hud_hover = false;
+    gesture.hud_reading = false;
     gesture.mode = Idle;
 }
 
@@ -925,13 +967,20 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
                 // (Settings, Skirmish, Main Menu, Options) need immediate press + live
                 // motion so sliders (Game Speed, audio) and scrollbars drag & jump properly.
                 gesture.deferred_press = popup;
-                if (!gesture.deferred_press) {
+                gesture.hud_hover = !popup && world && !event.mouse;
+                gesture.hud_reading = false;
+                if (gesture.hud_hover) {
+                    // Hover match HUD controls without pressing yet: DeskPress sets
+                    // panel+0x10c and dismisses native upgrade/Yin tooltips (0x64bd3b).
+                    // Quick tap fires the click on lift; hold or slide reads tooltips.
+                    desk_set_cursor_inset(frame, p, HUD_EDGE_INSET);
+                    desk_event(cpu, DeskMove, p);
+                    desk_tick(cpu);
+                } else if (!gesture.deferred_press) {
                     desk_set_cursor_inset(frame, p, world && !event.mouse ? HUD_EDGE_INSET : 0);
                     desk_event(cpu, DeskMove, p);
                     desk_event(cpu, DeskPress, p);
                     desk_tick(cpu);
-                    // In a match the pointer stays on the HUD control while the
-                    // finger is down, so the game shows its hover description.
                 }
             } else if (world && !call(cpu, 0x4e49bf, 0, 0, NULL)) {
                 gesture.mode = World;
@@ -988,7 +1037,43 @@ static void process(Cpu *cpu, GlesFrame frame, TouchEvent event) {
         switch (gesture.mode) {
         case Desk: {
             Pixel target = on_frame ? p : off_desk;
-            if (gesture.deferred_press) {
+            if (gesture.hud_hover) {
+                int64_t held_ms = monotonic_ms() - gesture.hold_start_ms;
+                if (!ended) {
+                    if (gesture.dragged && !gesture.hud_reading && held_ms < 250) {
+                        // Immediate drag on match HUD (e.g. minimap pan): engage press now.
+                        gesture.hud_hover = false;
+                        desk_set_cursor_inset(frame, gesture.start_pixel, HUD_EDGE_INSET);
+                        desk_event(cpu, DeskMove, gesture.start_pixel);
+                        desk_event(cpu, DeskPress, gesture.start_pixel);
+                        desk_set_cursor_inset(frame, target, HUD_EDGE_INSET);
+                        desk_event(cpu, DeskMove, target);
+                        desk_tick(cpu);
+                    } else {
+                        if (held_ms >= HUD_INFO_HOLD_MS) gesture.hud_reading = true;
+                        desk_set_cursor_inset(frame, target, HUD_EDGE_INSET);
+                        desk_event(cpu, DeskMove, target);
+                        desk_tick(cpu);
+                    }
+                } else {
+                    bool read_only = gesture.hud_reading || gesture.dragged || held_ms >= HUD_INFO_HOLD_MS;
+                    if (read_only || !on_frame) {
+                        desk_set_cursor(frame, off_desk);
+                        desk_event(cpu, DeskMove, off_desk);
+                        desk_tick(cpu);
+                        win32_clear_cursor_pos();
+                    } else {
+                        desk_set_cursor(frame, target);
+                        desk_event(cpu, DeskMove, target);
+                        desk_event(cpu, DeskPress, target);
+                        desk_tick(cpu);
+                        desk_event(cpu, DeskRelease, target);
+                        win32_clear_cursor_pos();
+                    }
+                    gesture.hud_hover = false;
+                    gesture.hud_reading = false;
+                }
+            } else if (gesture.deferred_press) {
                 if (ended && on_frame) {
                     desk_set_cursor(frame, gesture.start_pixel);
                     desk_event(cpu, DeskMove, gesture.start_pixel);

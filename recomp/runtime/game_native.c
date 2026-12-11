@@ -601,6 +601,69 @@ bool recomp_native_minimap_fog_mask(Cpu *cpu) {
     return true;
 }
 
+// BitSet::ClearBit(idx) at 0x4db55f, BitSet::SetBit(idx) at 0x4db58f, and
+// BitSet::SetAll() at 0x4db605. Adds null-pointer and bounds guards so
+// broken legacy .sam/.bre custom map headers cannot SIGSEGV on [esi+8] == 0.
+bool recomp_native_bitset_clear(Cpu *cpu) {
+    uint32_t self = cpu->ecx;
+    uint32_t idx = recomp_read32(cpu->esp + 4u);
+    if (self >= 0x10000u && (uint64_t)self + 12ull <= RECOMP_GUEST_SIZE) {
+        uint8_t *mem = recomp_guest_memory(cpu);
+        uint32_t bits = recomp_mem_read32(mem, self + 8u);
+        uint32_t cap = recomp_mem_read32(mem, self + 4u);
+        uint64_t word_addr = (uint64_t)bits + (uint64_t)(idx >> 5) * 4ull;
+        if (bits >= 0x10000u && word_addr + 4ull <= RECOMP_GUEST_SIZE &&
+            (cap == 0 || idx <= (cap | 31u))) {
+            uint32_t mask = 1u << (idx & 31u);
+            uint32_t w = recomp_mem_read32(mem, (uint32_t)word_addr);
+            if (w & mask) {
+                recomp_mem_write32(mem, self, recomp_mem_read32(mem, self) - 1u);
+                recomp_mem_write32(mem, (uint32_t)word_addr, w & ~mask);
+            }
+        }
+    }
+    cpu->esp += 8u;
+    return true;
+}
+
+bool recomp_native_bitset_set(Cpu *cpu) {
+    uint32_t self = cpu->ecx;
+    uint32_t idx = recomp_read32(cpu->esp + 4u);
+    if (self >= 0x10000u && (uint64_t)self + 12ull <= RECOMP_GUEST_SIZE) {
+        uint8_t *mem = recomp_guest_memory(cpu);
+        uint32_t bits = recomp_mem_read32(mem, self + 8u);
+        uint32_t cap = recomp_mem_read32(mem, self + 4u);
+        uint64_t word_addr = (uint64_t)bits + (uint64_t)(idx >> 5) * 4ull;
+        if (bits >= 0x10000u && word_addr + 4ull <= RECOMP_GUEST_SIZE &&
+            (cap == 0 || idx <= (cap | 31u))) {
+            uint32_t mask = 1u << (idx & 31u);
+            uint32_t w = recomp_mem_read32(mem, (uint32_t)word_addr);
+            if (!(w & mask)) {
+                recomp_mem_write32(mem, self, recomp_mem_read32(mem, self) + 1u);
+                recomp_mem_write32(mem, (uint32_t)word_addr, w | mask);
+            }
+        }
+    }
+    cpu->esp += 8u;
+    return true;
+}
+
+bool recomp_native_bitset_set_all(Cpu *cpu) {
+    uint32_t self = cpu->ecx;
+    if (self >= 0x10000u && (uint64_t)self + 12ull <= RECOMP_GUEST_SIZE) {
+        uint8_t *mem = recomp_guest_memory(cpu);
+        uint32_t count = recomp_mem_read32(mem, self + 4u);
+        uint32_t bits = recomp_mem_read32(mem, self + 8u);
+        uint64_t bytes = ((uint64_t)(count >> 5) + 1ull) * 4ull;
+        if (bits >= 0x10000u && (uint64_t)bits + bytes <= RECOMP_GUEST_SIZE) {
+            memset(mem + bits, 0xFF, (size_t)bytes);
+            recomp_mem_write32(mem, self, count);
+        }
+    }
+    cpu->esp += 4u;
+    return true;
+}
+
 // Vec3::Length() at 0x49c64e (thiscall, returns length in xmm0, ret).
 bool recomp_native_vec3_length(Cpu *cpu) {
     uint32_t addr = cpu->ecx;

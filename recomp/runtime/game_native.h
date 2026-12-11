@@ -42,6 +42,9 @@ bool recomp_native_trig_table_a(Cpu *cpu);
 bool recomp_native_trig_table_b(Cpu *cpu);
 bool recomp_native_fog_smooth_3x3(Cpu *cpu);
 bool recomp_native_minimap_fog_mask(Cpu *cpu);
+bool recomp_native_bitset_clear(Cpu *cpu);
+bool recomp_native_bitset_set(Cpu *cpu);
+bool recomp_native_bitset_set_all(Cpu *cpu);
 
 // Prepare the last iteration of the lifted maximum-index scan.
 bool recomp_native_index_prefix(Cpu *cpu);

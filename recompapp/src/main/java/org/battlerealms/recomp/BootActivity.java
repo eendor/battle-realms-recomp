@@ -120,6 +120,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static native void nativeSetCamera3d(boolean enabled);
     private static native void nativeResetCamera();
     private static native int nativeGetHudState();
+    private static native void nativeFlushDiagnostics();
     private static native String nativeBoot(String exePath, String installDir, String runtimeDir, String modPack,
                                               boolean profileBoot, boolean auditDraws,
                                               boolean traceTouch);
@@ -195,7 +196,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
                 loading.setVisibility(View.GONE);
                 launcher.setVisibility(View.GONE);
                 changeFolderButton.setVisibility(bundledApk ? View.GONE : View.VISIBLE);
-                output.setText(report);
+                if (report.contains("ExitProcess(4294967295)") && ModManagerActivity.activeWorkbook()) {
+                    String warning = "The selected gameplay workbook may be incompatible with Zen Edition 1.60.1. "
+                        + "Disable the primary mod pack and relaunch, or import an updated workbook.";
+                    output.setText(warning + "\n\n" + report);
+                } else {
+                    output.setText(report);
+                }
                 status.setVisibility(View.VISIBLE);
                 return;
             }
@@ -362,6 +369,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private static String buildFullDiagnosticsReport(Context context) {
+        try { nativeFlushDiagnostics(); } catch (Throwable ignored) {}
         StringBuilder sb = new StringBuilder();
         sb.append("App Version: ").append(BuildConfig.VERSION_NAME)
           .append(BuildConfig.ENABLE_HUD ? " (BYO-Folder HUD)\n" : " (BYO-Folder Clean)\n");
@@ -908,6 +916,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         Button importMod = makeStyledButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF);
         importMod.setOnClickListener(v -> ModManagerActivity.openImport(this));
         card.addView(importMod, new LinearLayout.LayoutParams(-1, -2));
+        Button profile = makeStyledButton("LAN player name", 0xFF2A2A34, 0xFFFFFFFF);
+        profile.setOnClickListener(v -> PlayerProfile.edit(this, null));
+        card.addView(profile, new LinearLayout.LayoutParams(-1, -2));
+        Button pvp = makeStyledButton("Online PvP (Experimental)", 0xFF243B55, 0xFFFFFFFF);
+        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
+        card.addView(pvp, new LinearLayout.LayoutParams(-1, -2));
         launcher.addView(wrapper, new ScrollView.LayoutParams(-1, -2));
         root.addView(launcher, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -1324,6 +1338,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             Log.i(TAG, "Boot asset-staging " + (SystemClock.elapsedRealtime() - stageStart)
                 + "ms (installDir=" + installDir + ", runtimeDir=" + runtimeDir + ")");
             filesReady = true;
+            PlayerProfile.apply(context, runtimeDir != null ? runtimeDir : installDir);
             String modPack = ModManagerActivity.beginSession(context);
             sessionReport = nativeBoot(exeFile.getPath(), installDir.getPath(),
                 runtimeDir != null ? runtimeDir.getPath() : "", modPack,

@@ -1,6 +1,7 @@
 // The guest reads 32-bit IP_ADAPTER_ADDRESSES and nested SOCKET_ADDRESS
 // lists. Marshal the Android addresses without carrying any host pointers.
 #include "recomp_runtime.h"
+#include "pvp_tunnel.h"
 #include "win32_abi.h"
 
 #include <ifaddrs.h>
@@ -86,7 +87,8 @@ WIN32_IMPORT(iphlpapi, GetAdaptersAddresses) {
     bool unicast = !(flags & SKIP_UNICAST), prefixes = flags & INCLUDE_PREFIX;
     unsigned record_size = (unicast ? UNICAST_SIZE + ADDRESS_SIZE : 0) +
                            (prefixes ? PREFIX_SIZE + ADDRESS_SIZE : 0);
-    uint32_t needed = 0;
+    bool add_pvp = pvp_tunnel_is_active() && (!host_family || host_family == AF_INET);
+    uint32_t needed = add_pvp ? (ADAPTER_SIZE + NAME_SIZE + record_size) : 0;
     for (const struct ifaddrs *a = interfaces; a; a = a->ifa_next) {
         if (!ip_address(a, host_family)) continue;
         needed += record_size;
@@ -103,6 +105,53 @@ WIN32_IMPORT(iphlpapi, GetAdaptersAddresses) {
     memset(recomp_ptr(out), 0, needed);
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     uint32_t next_adapter = 0;
+    if (add_pvp) {
+        uint32_t adapter = out, name = adapter + ADAPTER_SIZE, wide = name + IF_NAMESIZE;
+        next_adapter = adapter + 8;
+        out += ADAPTER_SIZE + NAME_SIZE;
+        const char *ifname = "brpvp0";
+        size_t length = strlen(ifname);
+        recomp_write32(adapter, ADAPTER_SIZE);
+        recomp_write32(adapter + 4, 99u);
+        recomp_write32(adapter + 12, name);
+        recomp_write32(adapter + 32, wide + 2 * (IF_NAMESIZE - 1));
+        recomp_write32(adapter + 36, wide);
+        recomp_write32(adapter + 40, wide);
+        memcpy(recomp_ptr(name), ifname, length);
+        for (size_t i = 0; i < length; ++i) recomp_write16(wide + 2 * i, (uint8_t)ifname[i]);
+        recomp_write32(adapter + 56, 0x80u); // IPv4 enabled + multicast capable
+        recomp_write32(adapter + 60, 1400u); // MTU
+        recomp_write32(adapter + 64, 6u);    // IF_TYPE_ETHERNET_CSMACD
+        recomp_write32(adapter + 68, 1u);    // IfOperStatusUp
+
+        struct sockaddr_in v_addr = {0}, v_mask = {0};
+        v_addr.sin_family = AF_INET;
+        v_addr.sin_addr.s_addr = pvp_tunnel_local_ip_be();
+        v_mask.sin_family = AF_INET;
+        v_mask.sin_addr.s_addr = htonl(0xFFFFFF00u);
+        struct ifaddrs fake = {
+            .ifa_addr = (struct sockaddr *)&v_addr,
+            .ifa_netmask = (struct sockaddr *)&v_mask,
+        };
+        if (unicast) {
+            recomp_write32(adapter + 16, out);
+            recomp_write32(out, UNICAST_SIZE);
+            recomp_write32(out + 28, 4);
+            recomp_write32(out + 32, UINT32_MAX);
+            recomp_write32(out + 36, UINT32_MAX);
+            recomp_write32(out + 40, UINT32_MAX);
+            recomp_write8(out + 44, 24);
+            adapter_address(out, out + UNICAST_SIZE, &fake, false);
+            out += UNICAST_SIZE + ADDRESS_SIZE;
+        }
+        if (prefixes) {
+            recomp_write32(adapter + 140, out);
+            recomp_write32(out, PREFIX_SIZE);
+            recomp_write32(out + 20, 24);
+            adapter_address(out, out + PREFIX_SIZE, &fake, true);
+            out += PREFIX_SIZE + ADDRESS_SIZE;
+        }
+    }
     for (const struct ifaddrs *a = interfaces; a; a = a->ifa_next) {
         if (!first_address(interfaces, a, host_family)) continue;
         uint32_t adapter = out, name = adapter + ADAPTER_SIZE, wide = name + IF_NAMESIZE;

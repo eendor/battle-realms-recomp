@@ -17,7 +17,6 @@ import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.provider.Settings;
 import android.text.InputType;
 import android.util.Log;
 import android.view.Gravity;
@@ -144,16 +143,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private TextView hubInfo;
     private TextView hubDiagSummary;
     private Button hubPlayButton;
-    private Button hubFolderButton;
     private ShortcutHudOverlay hudOverlay;
-    private boolean pendingOpenFolderBrowser;
     private FrameLayout downloader;
     private TextView dlTitle;
     private TextView dlStatus;
     private TextView dlDetail;
     private ProgressBar dlProgress;
     private Button retryButton;
-    private Button secondaryButton;
     private ScrollView status;
     private SurfaceView gameSurface;
     private TextInputSink textInputSink;
@@ -189,12 +185,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private boolean launcherHudEnabled;
     private boolean readyToBoot;
     private volatile boolean downloadActive;
-    private volatile boolean updateActive;
-    private volatile boolean pendingInstallUpdate;
     private volatile boolean downloadCancelled;
-    private String pendingUpdateTag;
-    private String pendingUpdateUrl;
-    private String pendingUpdateFallbackUrl;
     private WifiManager.MulticastLock lanLock;
 
     private final Runnable refreshStatus = new Runnable() {
@@ -228,12 +219,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             if (nativeHasGuestFrame()) {
                 loading.setVisibility(View.GONE);
                 if (launcherHub != null) launcherHub.setVisibility(View.GONE);
-                if (!updateActive) {
-                    downloader.setVisibility(View.GONE);
-                    syncSoftKeyboard();
-                }
+                downloader.setVisibility(View.GONE);
+                syncSoftKeyboard();
                 if (hudOverlay != null) {
-                    hudOverlay.updateState(updateActive ? 0 : nativeGetHudState());
+                    hudOverlay.updateState(nativeGetHudState());
                 }
             } else {
                 if (hudOverlay != null) hudOverlay.updateState(0);
@@ -340,35 +329,16 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         bundledApk = hasBundledGameAssets(this);
         applySavedSettings();
-        cleanupOldUpdateApk();
         initStartupMode();
         checkForAppUpdateAsync();
     }
-
-    private static final String PREFS_SETTINGS = "recomp-settings";
-    private static final String PREF_LOCAL_DIR = "local_game_dir";
 
     private boolean isLauncherHudEnabled() {
         int id = getResources().getIdentifier("enable_launcher_hud", "bool", getPackageName());
         return id != 0 && getResources().getBoolean(id);
     }
 
-    private File getSavedLocalDir() {
-        String p = getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE).getString(PREF_LOCAL_DIR, "");
-        if (p == null || p.trim().isEmpty()) return null;
-        return new File(p.trim());
-    }
-
-    private void setSavedLocalDir(File dir) {
-        getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-            .edit().putString(PREF_LOCAL_DIR, dir != null ? dir.getAbsolutePath() : "").apply();
-    }
-
     private File resolveReadyGameDir() {
-        File local = getSavedLocalDir();
-        if (local != null && LocalFolderBrowser.isValidFolderQuick(local)) {
-            return local;
-        }
         File priv = new File(getFilesDir(), "game");
         if (validateGameDir(priv) == null) return priv;
         return null;
@@ -405,55 +375,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         startActivity(new Intent(this, DisplaySettingsActivity.class));
     }
 
-    private void openLocalFolderPicker() {
-        File saved = getSavedLocalDir();
-        File priv = new File(getFilesDir(), "game");
-        boolean hasAutoData = validateGameDir(priv) == null;
-        if (saved != null && hasAutoData) {
-            new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Game Data Source")
-                .setItems(new String[] {
-                    "Browse for Another Local Folder",
-                    "Switch Back to Auto-Downloaded Data"
-                }, (d, which) -> {
-                    if (which == 0) {
-                        launchFolderBrowserNow(saved);
-                    } else {
-                        setSavedLocalDir(null);
-                        refreshHubSummary();
-                    }
-                })
-                .setNegativeButton("Cancel", null)
-                .show();
-            return;
-        }
-        launchFolderBrowserNow(saved);
-    }
-
-    private void launchFolderBrowserNow(File startDir) {
-        if (!LocalFolderBrowser.hasStoragePermission(this)) {
-            pendingOpenFolderBrowser = true;
-        }
-        LocalFolderBrowser.open(this, startDir, !getConfiguredMirrors().isEmpty(),
-            new LocalFolderBrowser.Callback() {
-                @Override
-                public void onFolderSelected(File dir) {
-                    setSavedLocalDir(dir);
-                    if (launcherHudEnabled) {
-                        refreshHubSummary();
-                    } else {
-                        launchFromHub();
-                    }
-                }
-
-                @Override
-                public void onRequestDownloadFallback() {
-                    setSavedLocalDir(null);
-                    startDataDownloadFromHub();
-                }
-            });
-    }
-
     private void startDataDownloadFromHub() {
         readyToBoot = false;
         loading.setVisibility(View.GONE);
@@ -465,12 +386,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         } else {
             dlTitle.setText("Game Data Download Unavailable");
             dlStatus.setText("No download mirror is configured in this build.");
-            dlDetail.setText("Use Local Folder to load your Battle Realms: Zen Edition 1.60.1 (DX9) files.");
+            dlDetail.setText("Use the BYO-Folder edition to load a local Battle Realms: Zen Edition 1.60.1 folder.");
             dlProgress.setIndeterminate(false);
             dlProgress.setProgress(0);
             retryButton.setVisibility(View.GONE);
-            secondaryButton.setText("📁 Use Local Folder");
-            secondaryButton.setVisibility(View.VISIBLE);
         }
     }
 
@@ -481,22 +400,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
         File ready = resolveReadyGameDir();
         if (ready != null) {
-            if (ready.equals(getSavedLocalDir())) {
-                String err = LocalFolderBrowser.validateFolder(ready);
-                if (err != null) {
-                    new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                        .setTitle("Local Folder Error")
-                        .setMessage(err)
-                        .setPositiveButton("Pick Folder", (d, w) -> launchFolderBrowserNow(ready.getParentFile()))
-                        .setNeutralButton("Auto-Download 1.60.1", (d, w) -> {
-                            setSavedLocalDir(null);
-                            startDataDownloadFromHub();
-                        })
-                        .setNegativeButton("Close", null)
-                        .show();
-                    return;
-                }
-            }
             launchFromHub();
             return;
         }
@@ -528,25 +431,17 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (hubInfo != null) {
             hubInfo.setText("Battle Realms: Zen Edition 1.60.1 (DX9) · v" + currentVersionName(this));
         }
-        File local = getSavedLocalDir();
-        boolean localOk = local != null && LocalFolderBrowser.isValidFolderQuick(local);
         File priv = new File(getFilesDir(), "game");
         boolean privOk = bundledApk || validateGameDir(priv) == null;
         if (hubPlayButton != null) {
-            hubPlayButton.setText((localOk || privOk) ? "▶ Play Battle Realms" : "⬇ Download & Play");
-        }
-        if (hubFolderButton != null) {
-            hubFolderButton.setText(localOk ? "📁 Local Folder ✓" : "📁 Local Folder");
+            hubPlayButton.setText(privOk ? "▶ Play Battle Realms" : "⬇ Download & Play");
         }
         if (hubDiagSummary != null) {
             StringBuilder sb = new StringBuilder();
-            if (localOk) {
-                String path = local.getAbsolutePath().replace("/storage/emulated/0", "Internal Storage");
-                sb.append("Data Source: Local Folder (").append(path).append(")");
-            } else if (privOk) {
+            if (privOk) {
                 sb.append("Data Source: ").append(bundledApk ? "Bundled APK" : "Auto-Downloaded (Ready)");
             } else {
-                sb.append("Game data not installed — tap Download & Play or pick a Local 1.60.1 Folder (pasa-pasa).");
+                sb.append("Game data not installed — tap Download & Play to install automatically.");
             }
             String raw = readDiagnosticsFile(this);
             if (!raw.isEmpty()) {
@@ -649,34 +544,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         }
     }
 
-    @Override
-    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == LocalFolderBrowser.REQ_STORAGE_PERMISSION && pendingOpenFolderBrowser) {
-            pendingOpenFolderBrowser = false;
-            if (LocalFolderBrowser.hasStoragePermission(this)) {
-                launchFolderBrowserNow(getSavedLocalDir());
-            }
-        }
-    }
-
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == LocalFolderBrowser.REQ_STORAGE_PERMISSION && pendingOpenFolderBrowser) {
-            pendingOpenFolderBrowser = false;
-            if (LocalFolderBrowser.hasStoragePermission(this)) {
-                launchFolderBrowserNow(getSavedLocalDir());
-            }
-        }
-    }
-
     private void handleBack() {
-        if (updateActive) {
-            downloadCancelled = true;
-            dismissAppUpdateUi();
-            return;
-        }
         if (sessionReport != null || !readyToBoot) {
             downloadCancelled = true;
             finish();
@@ -723,7 +591,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private boolean gameInputReady() {
-        return resumed && surfaceReady && readyToBoot && !updateActive
+        return resumed && surfaceReady && readyToBoot
             && sessionReport == null && hasWindowFocus() && nativeHasGuestFrame();
     }
 
@@ -1073,16 +941,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         b1.rightMargin = dp(8);
         buttons.addView(hubPlayButton, b1);
 
-        hubFolderButton = makeStyledButton("📁 Local Folder", 0xFF2A2A34, 0xFFFFFFFF);
-        hubFolderButton.setPadding(dp(14), dp(9), dp(14), dp(9));
-        hubFolderButton.setSingleLine(true);
-        hubFolderButton.setMinWidth(0);
-        hubFolderButton.setMinimumWidth(0);
-        hubFolderButton.setOnClickListener(v -> openLocalFolderPicker());
-        LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
-        b2.rightMargin = dp(8);
-        buttons.addView(hubFolderButton, b2);
-
         Button diagBtn = makeStyledButton("📊 Diagnostics", 0xFF2B4C7E, 0xFFFFFFFF);
         diagBtn.setPadding(dp(14), dp(9), dp(14), dp(9));
         diagBtn.setSingleLine(true);
@@ -1169,33 +1027,8 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
 
         retryButton = makeStyledButton("Retry Download", 0xFFB8862D, 0xFF101010);
         retryButton.setVisibility(View.GONE);
-        retryButton.setOnClickListener(v -> {
-            if (updateActive && pendingUpdateUrl != null) {
-                File apk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
-                if (apk.isFile() && hasZipMagic(apk) && "Install Update".equals(retryButton.getText().toString())) {
-                    installDownloadedUpdate();
-                } else {
-                    startAppUpdateDownload(pendingUpdateTag, pendingUpdateUrl, pendingUpdateFallbackUrl);
-                }
-            } else {
-                startDownload(getConfiguredMirrors());
-            }
-        });
-        LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
-        b1.rightMargin = dp(10);
-        buttons.addView(retryButton, b1);
-
-        secondaryButton = makeStyledButton("Continue Playing", 0xFF32323A, 0xFFFFFFFF);
-        secondaryButton.setVisibility(View.GONE);
-        secondaryButton.setOnClickListener(v -> {
-            if (updateActive) {
-                dismissAppUpdateUi();
-            } else {
-                downloadCancelled = true;
-                openLocalFolderPicker();
-            }
-        });
-        buttons.addView(secondaryButton, new LinearLayout.LayoutParams(-2, -2));
+        retryButton.setOnClickListener(v -> startDownload(getConfiguredMirrors()));
+        buttons.addView(retryButton, new LinearLayout.LayoutParams(-2, -2));
 
         content.addView(buttons, btnRowLp);
         downloader.addView(content, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
@@ -1233,24 +1066,9 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             if (!indeterminate && progressPermille >= 0) {
                 dlProgress.setProgress(Math.max(0, Math.min(1000, progressPermille)));
             }
-            if (!updateActive) {
-                retryButton.setText("Retry Download");
-                if (!launcherHudEnabled) {
-                    secondaryButton.setText("📁 Use Local Folder");
-                    secondaryButton.setVisibility(View.VISIBLE);
-                } else {
-                    secondaryButton.setVisibility(View.GONE);
-                }
-            }
+            retryButton.setText("Retry Download");
             retryButton.setVisibility(showRetry ? View.VISIBLE : View.GONE);
         });
-    }
-
-    private void cleanupOldUpdateApk() {
-        File cached = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
-        if (cached.exists()) cached.delete();
-        File part = new File(getCacheDir(), UpdateApkProvider.APK_NAME + ".part");
-        if (part.exists()) part.delete();
     }
 
     private static String currentVersionName(Context context) {
@@ -1359,202 +1177,24 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void showUpdateDialog(String tag, String apkUrl, String fallbackUrl, long apkSize) {
-        if (isFinishing() || isDestroyed() || updateActive || downloadActive) return;
+        if (isFinishing() || isDestroyed() || downloadActive) return;
+        final String targetUrl = (apkUrl != null && !apkUrl.isEmpty()) ? apkUrl : fallbackUrl;
+        if (targetUrl == null || targetUrl.isEmpty()) return;
         String sizeText = apkSize > 0
             ? String.format(Locale.US, " (%.1f MB)", apkSize / 1048576.0) : "";
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Update Available (" + tag + ")")
-            .setMessage("A new version of Battle Realms (recomp) is ready to install" + sizeText
-                + ".\n\nYour downloaded game data and saved games will be preserved.")
-            .setPositiveButton("Update Now", (d, w) -> startAppUpdateDownload(tag, apkUrl, fallbackUrl))
+            .setMessage("A new version of Battle Realms (recomp) is available" + sizeText
+                + ".\n\nDownload it from GitHub in your browser and install over the current app to keep your game data and saves.")
+            .setPositiveButton("Download Update", (d, w) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)));
+                } catch (Exception e) {
+                    Log.w(TAG, "Cannot open update URL", e);
+                }
+            })
             .setNegativeButton("Later", null)
             .show();
-    }
-
-    private void dismissAppUpdateUi() {
-        updateActive = false;
-        pendingInstallUpdate = false;
-        secondaryButton.setVisibility(View.GONE);
-        if (nativeHasGuestFrame()) {
-            downloader.setVisibility(View.GONE);
-        } else if (readyToBoot) {
-            downloader.setVisibility(View.GONE);
-            loading.setVisibility(View.VISIBLE);
-        } else {
-            initStartupMode();
-        }
-    }
-
-    private static String formatSpeed(double bytesPerSec) {
-        if (bytesPerSec >= 1048576.0) {
-            return String.format(Locale.US, "%.1f MB/s", bytesPerSec / 1048576.0);
-        }
-        return String.format(Locale.US, "%.0f KB/s", bytesPerSec / 1024.0);
-    }
-
-    private void startAppUpdateDownload(String tag, String apkUrl, String fallbackUrl) {
-        updateActive = true;
-        pendingInstallUpdate = false;
-        pendingUpdateTag = tag;
-        pendingUpdateUrl = apkUrl;
-        pendingUpdateFallbackUrl = fallbackUrl;
-        downloadCancelled = false;
-
-        runOnUiThread(() -> {
-            hideSoftKeyboard();
-            loading.setVisibility(View.GONE);
-            if (launcherHub != null) launcherHub.setVisibility(View.GONE);
-            downloader.setVisibility(View.VISIBLE);
-            downloader.bringToFront();
-            dlTitle.setText("Updating to " + tag);
-            dlStatus.setText("Connecting to update server…");
-            dlDetail.setText("Your game data and saves will remain intact.");
-            dlProgress.setIndeterminate(true);
-            dlProgress.setProgress(0);
-            retryButton.setVisibility(View.GONE);
-            secondaryButton.setVisibility(View.GONE);
-        });
-
-        new Thread(() -> {
-            File partFile = new File(getCacheDir(), UpdateApkProvider.APK_NAME + ".part");
-            File finalApk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
-            List<String> urls = new ArrayList<>();
-            if (apkUrl != null && !apkUrl.isEmpty()) urls.add(apkUrl);
-            if (fallbackUrl != null && !fallbackUrl.isEmpty()) urls.add(fallbackUrl);
-
-            IOException lastErr = new IOException("No update URL");
-            boolean ok = false;
-            for (String u : urls) {
-                if (downloadCancelled) return;
-                if (partFile.exists()) partFile.delete();
-                HttpURLConnection conn = null;
-                try {
-                    conn = openFollowingRedirects(u, 0);
-                    int code = conn.getResponseCode();
-                    if (code != HttpURLConnection.HTTP_OK) {
-                        throw new IOException("HTTP " + code);
-                    }
-                    long total = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                        ? conn.getContentLengthLong() : conn.getContentLength();
-                    long written = 0;
-                    long winStartMs = SystemClock.elapsedRealtime();
-                    long winBytes = 0;
-                    long lastUiMs = 0;
-                    boolean checkedMagic = false;
-                    byte[] buf = new byte[128 * 1024];
-
-                    try (InputStream in = conn.getInputStream();
-                         FileOutputStream out = new FileOutputStream(partFile)) {
-                        int n;
-                        while ((n = in.read(buf)) != -1) {
-                            if (downloadCancelled) return;
-                            if (!checkedMagic) {
-                                if (n < 4 || buf[0] != 0x50 || buf[1] != 0x4B) {
-                                    throw new IOException("Downloaded file is not a valid APK");
-                                }
-                                checkedMagic = true;
-                            }
-                            out.write(buf, 0, n);
-                            written += n;
-                            winBytes += n;
-                            long now = SystemClock.elapsedRealtime();
-                            if (now - lastUiMs >= 200) {
-                                double elapsedSec = Math.max(0.2, (now - winStartMs) / 1000.0);
-                                double bps = winBytes / elapsedSec;
-                                if (elapsedSec >= 2.0) {
-                                    winStartMs = now;
-                                    winBytes = 0;
-                                }
-                                int permille = total > 0 ? (int) ((written * 1000L) / total) : -1;
-                                String stat = total > 0
-                                    ? String.format(Locale.US, "%.1f / %.1f MB (%d%%) • %s",
-                                        written / 1048576.0, total / 1048576.0, permille / 10, formatSpeed(bps))
-                                    : String.format(Locale.US, "%.1f MB • %s",
-                                        written / 1048576.0, formatSpeed(bps));
-                                updateDlUi("Updating to " + tag, stat,
-                                    "Downloading launcher update…",
-                                    total <= 0, permille, false);
-                                lastUiMs = now;
-                            }
-                        }
-                    }
-                    if (total > 0 && written < total) {
-                        throw new IOException("Download ended early");
-                    }
-                    if (finalApk.exists()) finalApk.delete();
-                    if (!partFile.renameTo(finalApk)) {
-                        throw new IOException("Could not stage update APK");
-                    }
-                    ok = true;
-                    break;
-                } catch (IOException e) {
-                    lastErr = e;
-                    Log.w(TAG, "Update mirror failed (" + u + "): " + e.getMessage());
-                    if (partFile.exists()) partFile.delete();
-                } finally {
-                    if (conn != null) conn.disconnect();
-                }
-            }
-            if (ok) {
-                runOnUiThread(this::installDownloadedUpdate);
-            } else if (!downloadCancelled) {
-                final String msg = lastErr.getMessage();
-                runOnUiThread(() -> {
-                    dlTitle.setText("Update Failed");
-                    dlStatus.setText(msg);
-                    dlDetail.setText("You can retry or continue playing your current version.");
-                    dlProgress.setIndeterminate(false);
-                    retryButton.setText("Retry Update");
-                    retryButton.setVisibility(View.VISIBLE);
-                    secondaryButton.setVisibility(View.VISIBLE);
-                });
-            }
-        }, "app-updater").start();
-    }
-
-    private void installDownloadedUpdate() {
-        File apk = new File(getCacheDir(), UpdateApkProvider.APK_NAME);
-        if (!apk.isFile()) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && !getPackageManager().canRequestPackageInstalls()) {
-            pendingInstallUpdate = true;
-            dlTitle.setText("Allow App Updates");
-            dlStatus.setText("Enable \"Install unknown apps\" for Battle Realms, then press Back.");
-            dlDetail.setText("Android requires this one-time permission to install launcher updates.");
-            dlProgress.setIndeterminate(false);
-            dlProgress.setProgress(1000);
-            retryButton.setText("Install Update");
-            retryButton.setVisibility(View.VISIBLE);
-            secondaryButton.setVisibility(View.VISIBLE);
-            try {
-                Intent perm = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:" + getPackageName()));
-                startActivity(perm);
-            } catch (Exception e) {
-                Log.w(TAG, "Cannot open unknown app sources settings", e);
-            }
-            return;
-        }
-        pendingInstallUpdate = false;
-        dlTitle.setText("Ready to Install " + (pendingUpdateTag != null ? pendingUpdateTag : ""));
-        dlStatus.setText("Confirm the Android update prompt to finish.");
-        dlDetail.setText("Your game data and saves will not be deleted.");
-        dlProgress.setIndeterminate(false);
-        dlProgress.setProgress(1000);
-        retryButton.setText("Install Update");
-        retryButton.setVisibility(View.VISIBLE);
-        secondaryButton.setVisibility(View.VISIBLE);
-
-        Intent install = new Intent(Intent.ACTION_VIEW);
-        install.setDataAndType(UpdateApkProvider.CONTENT_URI,
-            "application/vnd.android.package-archive");
-        install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-        try {
-            startActivity(install);
-        } catch (Exception e) {
-            Log.e(TAG, "Failed to launch package installer", e);
-            dlStatus.setText("Could not launch installer: " + e.getMessage());
-        }
     }
 
     private void startDownload(List<String> mirrors) {
@@ -1908,10 +1548,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             lanLock.acquire();
         }
         nativeSetActive(surfaceReady);
-        if (pendingInstallUpdate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                && getPackageManager().canRequestPackageInstalls()) {
-            installDownloadedUpdate();
-        }
         refreshStatus.run();
     }
 
@@ -1993,7 +1629,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         if (MouseCursorView.isMouse(event)) return onSurfaceMouse(event, event.getX(), event.getY());
         // A finger takes over from the mouse pointer.
         if (mouseCursor != null && event.getActionMasked() == MotionEvent.ACTION_DOWN) mouseCursor.hide();
-        if (!resumed || !surfaceReady || !readyToBoot || updateActive) return false;
+        if (!resumed || !surfaceReady || !readyToBoot) return false;
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             touchingSurface = true;
@@ -2066,16 +1702,6 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         try {
             long stageStart = SystemClock.elapsedRealtime();
             File installDir = new File(context.getFilesDir(), "game");
-            if (!bundled) {
-                String savedLocal = context.getSharedPreferences(PREFS_SETTINGS, MODE_PRIVATE)
-                    .getString(PREF_LOCAL_DIR, "");
-                if (savedLocal != null && !savedLocal.trim().isEmpty()) {
-                    File cand = new File(savedLocal.trim());
-                    if (LocalFolderBrowser.isValidFolderQuick(cand)) {
-                        installDir = cand;
-                    }
-                }
-            }
             File runtimeDir;
             if (bundled) {
                 installDir = stageAssetPrefix(context, GAME_ASSETS, installDir, "bundled-files",

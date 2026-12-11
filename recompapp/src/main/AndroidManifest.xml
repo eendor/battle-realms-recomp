@@ -1,9 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE"/>
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
-    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
-    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
     <uses-feature android:glEsVersion="0x00030000" android:required="true"/>
     <application
         android:allowBackup="false"
@@ -35,10 +32,5 @@
             android:enabled="@bool/recomp_enable_mods"
             android:excludeFromRecents="true" android:taskAffinity="${applicationId}.modSettings"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation"/>
-        <provider
-            android:name=".UpdateApkProvider"
-            android:authorities="org.battlerealms.recomp.updateprovider"
-            android:exported="false"
-            android:grantUriPermissions="true"/>
     </application>
 </manifest>

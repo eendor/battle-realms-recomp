@@ -51,12 +51,12 @@ class AddressSpace(unittest.TestCase):
 
 
 class FreezeDiagnostics(unittest.TestCase):
-    def test_render_path_is_v0113(self):
-        # The render queue and GL platform are the v0.11.2.1 (v0.11.3) code:
-        # no per-command or per-wait bookkeeping.
+    def test_render_queue_cache_lines_without_bookkeeping(self):
+        # Cache-line separated atomics avoid false sharing; no per-command or per-wait bookkeeping.
+        self.assertIn("#define QUEUE_LINE _Alignas(64)", source("gles_queue.c"))
         for name in ("gles_queue.c", "gles_platform.c"):
             text = source(name)
-            for gone in ("game_wait", "gl_sequence", "gl_command", "note_task", "QUEUE_LINE"):
+            for gone in ("game_wait", "gl_sequence", "gl_command", "note_task"):
                 self.assertNotIn(gone, text, name)
 
     def test_report_has_memory_and_freezes(self):

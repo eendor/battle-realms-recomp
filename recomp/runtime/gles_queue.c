@@ -23,13 +23,17 @@ _Static_assert(sizeof(Packet) == 16, "the header keeps payloads 16-byte aligned"
 _Static_assert(GLES_QUEUE_MAX_INLINE * 2 + 64 <= QUEUE_BYTES, "a padded command always fits");
 
 static uint8_t *ring;
-static _Atomic uint64_t head;  // end of the last published command
-static _Atomic uint64_t tail;  // end of the last finished command
-static _Atomic uint32_t consumer_parked;
-static _Atomic uint32_t producer_parked;
-static _Atomic uint32_t frames_submitted;
-static _Atomic uint32_t frames_retired;
-static _Atomic uint32_t frame_waiter;
+// Each counter is written by one thread and read by the other. Keeping them on
+// separate cache lines stops every command from bouncing a shared line
+// between the game and GL cores.
+#define QUEUE_LINE _Alignas(64)
+static QUEUE_LINE _Atomic uint64_t head;  // end of the last published command
+static QUEUE_LINE _Atomic uint64_t tail;  // end of the last finished command
+static QUEUE_LINE _Atomic uint32_t consumer_parked;
+static QUEUE_LINE _Atomic uint32_t producer_parked;
+static QUEUE_LINE _Atomic uint32_t frames_submitted;
+static QUEUE_LINE _Atomic uint32_t frames_retired;
+static QUEUE_LINE _Atomic uint32_t frame_waiter;
 static Packet *reserved;
 static uint64_t reserved_end;
 

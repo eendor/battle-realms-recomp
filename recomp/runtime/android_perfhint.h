@@ -12,10 +12,6 @@ void recomp_perfhint_set_target_ns(int64_t target_ns);
 // Restricts thread `tid` (0 = the caller) to the big cores of a big.LITTLE
 // CPU. No-op on CPUs whose cores all have the same capacity.
 void recomp_cpu_prefer_fast(int tid);
-// The same for the GL thread, minus the fastest core: that core is kept for
-// the game thread, and the GPU driver threads the GL thread starts inherit
-// this narrower mask.
-void recomp_cpu_prefer_fast_gl(int tid);
 // Lets the calling thread run on every core again. New guest threads call it
 // first, since they would otherwise inherit their creator's big-core mask.
 void recomp_cpu_allow_all(void);

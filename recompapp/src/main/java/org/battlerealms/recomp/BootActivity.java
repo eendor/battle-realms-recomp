@@ -82,6 +82,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private static volatile boolean filesReady;
     private static volatile boolean firstBoot;
     private static boolean guestStarted;
+    private static BootActivity activeInstance;
 
     static {
         System.loadLibrary("recompjni");
@@ -799,6 +800,18 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         root.addView(loading, new FrameLayout.LayoutParams(-1, -1));
     }
 
+    private Button makeCompactButton(String text, int bgColor, int textColor, float textSizeSp, int padH, int padV) {
+        Button button = makeStyledButton(text, bgColor, textColor);
+        button.setTextSize(textSizeSp);
+        button.setPadding(dp(padH), dp(padV), dp(padH), dp(padV));
+        button.setSingleLine(true);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        return button;
+    }
+
     private void addLauncherScreen(FrameLayout root) {
         launcher = new ScrollView(this);
         launcher.setBackgroundColor(Color.BLACK);
@@ -808,120 +821,140 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         LinearLayout wrapper = new LinearLayout(this);
         wrapper.setOrientation(LinearLayout.VERTICAL);
         wrapper.setGravity(Gravity.CENTER);
-        wrapper.setPadding(dp(28), dp(16), dp(28), dp(16));
+        wrapper.setPadding(dp(16), dp(8), dp(16), dp(8));
+
+        android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
+        int landscapeW = Math.max(dm.widthPixels, dm.heightPixels);
+        int landscapeH = Math.min(dm.widthPixels, dm.heightPixels);
+        int logoH = Math.max(dp(40), Math.min(dp(56), landscapeH / 7));
 
         int logo = getResources().getIdentifier("br_logo", "drawable", getPackageName());
         if (logo != 0) {
             ImageView image = new ImageView(this);
             image.setImageResource(logo);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            int width = Math.min(280, getResources().getConfiguration().screenWidthDp - 80);
-            wrapper.addView(image, new LinearLayout.LayoutParams(dp(Math.max(120, width)), dp(86)));
+            int width = Math.min(dp(210), landscapeW - dp(48));
+            wrapper.addView(image, new LinearLayout.LayoutParams(Math.max(dp(120), width), logoH));
         }
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Bring-Your-Own-Folder Edition (In-Place • Zero Copy)");
         subtitle.setTextColor(0xFFD9B26F);
-        subtitle.setTextSize(15f);
+        subtitle.setTextSize(13f);
         subtitle.setTypeface(Typeface.DEFAULT_BOLD);
         subtitle.setGravity(Gravity.CENTER);
-        subtitle.setPadding(0, dp(6), 0, dp(4));
+        subtitle.setSingleLine(true);
+        subtitle.setPadding(0, dp(3), 0, dp(2));
         wrapper.addView(subtitle);
 
         TextView desc = new TextView(this);
-        desc.setText("Choose the Zen Edition 1.60.1 (32-bit DX9) PC folder, not the classic GOG release.\n"
-            + "Zero downloads, zero copying — runs directly in-place.");
+        desc.setText("Select your Zen Edition 1.60.1 (32-bit DX9) PC folder — runs directly in-place.");
         desc.setTextColor(0xFFCCCCCC);
-        desc.setTextSize(13f);
+        desc.setTextSize(11f);
         desc.setGravity(Gravity.CENTER);
-        desc.setPadding(0, 0, 0, dp(12));
+        desc.setSingleLine(true);
+        desc.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        desc.setPadding(0, 0, 0, dp(6));
         wrapper.addView(desc);
 
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(12), dp(16), dp(12));
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(dp(12), dp(8), dp(12), dp(8));
         GradientDrawable cardBg = new GradientDrawable();
         cardBg.setColor(0xFF16161A);
-        cardBg.setCornerRadius(dp(10));
+        cardBg.setCornerRadius(dp(8));
         cardBg.setStroke(dp(1), 0x44D9B26F);
         card.setBackground(cardBg);
-        int cardWidth = Math.min(dp(520), getResources().getDisplayMetrics().widthPixels - dp(64));
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(260), cardWidth), -2);
-        cardLp.bottomMargin = dp(14);
+        int cardWidth = Math.min(dp(640), landscapeW - dp(40));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(Math.max(dp(280), cardWidth), -2);
+        cardLp.bottomMargin = dp(8);
         wrapper.addView(card, cardLp);
 
         launcherPath = new TextView(this);
         launcherPath.setTextColor(0xFFFFFFFF);
-        launcherPath.setTextSize(13f);
+        launcherPath.setTextSize(12f);
         launcherPath.setTypeface(Typeface.MONOSPACE);
-        card.addView(launcherPath);
+        launcherPath.setGravity(Gravity.CENTER);
+        launcherPath.setSingleLine(true);
+        launcherPath.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        card.addView(launcherPath, new LinearLayout.LayoutParams(-1, -2));
 
         launcherStatus = new TextView(this);
-        launcherStatus.setTextSize(13f);
-        launcherStatus.setPadding(0, dp(6), 0, 0);
-        card.addView(launcherStatus);
+        launcherStatus.setTextSize(11f);
+        launcherStatus.setGravity(Gravity.CENTER);
+        launcherStatus.setMaxLines(2);
+        launcherStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        launcherStatus.setPadding(0, dp(3), 0, 0);
+        card.addView(launcherStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout toolsRow = new LinearLayout(this);
+        toolsRow.setOrientation(LinearLayout.HORIZONTAL);
+        toolsRow.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(-1, -2);
+        toolsLp.topMargin = dp(8);
+
+        Button importMod = makeCompactButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF, 11.5f, 10, 6);
+        importMod.setOnClickListener(v -> ModManagerActivity.openImport(this));
+        LinearLayout.LayoutParams t1 = new LinearLayout.LayoutParams(-2, -2);
+        t1.rightMargin = dp(6);
+        toolsRow.addView(importMod, t1);
+
+        Button profile = makeCompactButton("LAN Name", 0xFF2A2A34, 0xFFFFFFFF, 11.5f, 10, 6);
+        profile.setOnClickListener(v -> PlayerProfile.edit(this, null));
+        LinearLayout.LayoutParams t2 = new LinearLayout.LayoutParams(-2, -2);
+        t2.rightMargin = dp(6);
+        toolsRow.addView(profile, t2);
+
+        Button pvp = makeCompactButton("Online PvP (Beta)", 0xFF243B55, 0xFFFFFFFF, 11.5f, 10, 6);
+        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
+        LinearLayout.LayoutParams t3 = new LinearLayout.LayoutParams(-2, -2);
+        t3.rightMargin = dp(6);
+        toolsRow.addView(pvp, t3);
+
+        Button displayButton = makeCompactButton("Display", 0xFF2A2A34, 0xFFFFFFFF, 11.5f, 10, 6);
+        displayButton.setOnClickListener(v -> showDisplaySettings());
+        LinearLayout.LayoutParams t4 = new LinearLayout.LayoutParams(-2, -2);
+        t4.rightMargin = dp(6);
+        toolsRow.addView(displayButton, t4);
+
+        Button diagBtn = makeCompactButton("Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF, 11.5f, 10, 6);
+        diagBtn.setOnClickListener(v -> showDiagnostics(this, null));
+        toolsRow.addView(diagBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        card.addView(toolsRow, toolsLp);
 
         LinearLayout buttons = new LinearLayout(this);
         buttons.setOrientation(LinearLayout.HORIZONTAL);
         buttons.setGravity(Gravity.CENTER);
 
-        permButton = makeStyledButton("1. Grant Storage", 0xFF2B4C7E, 0xFFFFFFFF);
+        permButton = makeCompactButton("1. Grant Storage", 0xFF2B4C7E, 0xFFFFFFFF, 12.5f, 12, 8);
         permButton.setOnClickListener(v -> requestStorageAccess());
         LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(-2, -2);
-        b1.rightMargin = dp(10);
+        b1.rightMargin = dp(8);
         buttons.addView(permButton, b1);
 
-        browseButton = makeStyledButton("2. Browse Folder", 0xFF3A3A44, 0xFFFFFFFF);
+        browseButton = makeCompactButton("2. Browse Folder", 0xFF3A3A44, 0xFFFFFFFF, 12.5f, 12, 8);
         browseButton.setOnClickListener(v -> openInAppFolderBrowser(
             selectedGameDir != null && selectedGameDir.isDirectory()
                 ? selectedGameDir : Environment.getExternalStorageDirectory()));
         LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(-2, -2);
-        b2.rightMargin = dp(10);
+        b2.rightMargin = dp(8);
         buttons.addView(browseButton, b2);
 
-        playButton = makeStyledButton("Play", 0xFFB8862D, 0xFF101010);
+        playButton = makeCompactButton("▶ Play", 0xFFB8862D, 0xFF101010, 12.5f, 16, 8);
         playButton.setOnClickListener(v -> onPlayClicked());
-        buttons.addView(playButton, new LinearLayout.LayoutParams(-2, -2));
-
-        wrapper.addView(buttons);
-        LinearLayout extraBtns = new LinearLayout(this);
-        extraBtns.setOrientation(LinearLayout.HORIZONTAL);
-        extraBtns.setGravity(Gravity.CENTER);
-        LinearLayout.LayoutParams extraLp = new LinearLayout.LayoutParams(-2, -2);
-        extraLp.topMargin = dp(10);
-
-        Button diagBtn = makeStyledButton("Share Diagnostics", 0xFF1F2A3C, 0xFFBFD7FF);
-        diagBtn.setTextSize(12f);
-        diagBtn.setPadding(dp(14), dp(6), dp(14), dp(6));
-        diagBtn.setOnClickListener(v -> showDiagnostics(this, null));
-        extraBtns.addView(diagBtn);
+        LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(-2, -2);
+        if (BuildConfig.ENABLE_HUD) b3.rightMargin = dp(8);
+        buttons.addView(playButton, b3);
 
         if (BuildConfig.ENABLE_HUD) {
-            Button hudBtn = makeStyledButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A);
+            Button hudBtn = makeCompactButton("⚙ HUD", 0xFF2A2A34, 0xFFE8C67A, 12.5f, 12, 8);
             hudBtn.setOnClickListener(v -> { if (hudOverlay != null) hudOverlay.showCustomizeDialog(); });
-            LinearLayout.LayoutParams hbLp = new LinearLayout.LayoutParams(-2, -2);
-            hbLp.leftMargin = dp(8);
-            extraBtns.addView(hudBtn, hbLp);
+            buttons.addView(hudBtn, new LinearLayout.LayoutParams(-2, -2));
         }
-        LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(-2, -2);
-        ebLp.topMargin = dp(10);
-        card.addView(extraBtns, ebLp);
 
-        Button displayButton = makeDisplaySettingsButton();
-        displayButton.setTextSize(12f);
-        displayButton.setPadding(dp(14), dp(6), dp(14), dp(6));
-        LinearLayout.LayoutParams displayLp = new LinearLayout.LayoutParams(-2, -2);
-        displayLp.topMargin = dp(8);
-        card.addView(displayButton, displayLp);
-        Button importMod = makeStyledButton(getString(R.string.recomp_import_mod), 0xFF2A2A34, 0xFFFFFFFF);
-        importMod.setOnClickListener(v -> ModManagerActivity.openImport(this));
-        card.addView(importMod, new LinearLayout.LayoutParams(-1, -2));
-        Button profile = makeStyledButton("LAN player name", 0xFF2A2A34, 0xFFFFFFFF);
-        profile.setOnClickListener(v -> PlayerProfile.edit(this, null));
-        card.addView(profile, new LinearLayout.LayoutParams(-1, -2));
-        Button pvp = makeStyledButton("Online PvP (Experimental)", 0xFF243B55, 0xFFFFFFFF);
-        pvp.setOnClickListener(v -> OnlinePvp.show(this, null));
-        card.addView(pvp, new LinearLayout.LayoutParams(-1, -2));
+        wrapper.addView(buttons, new LinearLayout.LayoutParams(-1, -2));
         launcher.addView(wrapper, new ScrollView.LayoutParams(-1, -2));
         root.addView(launcher, new FrameLayout.LayoutParams(-1, -1));
     }
@@ -1150,6 +1183,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onResume() {
         super.onResume();
+        activeInstance = this;
         applyDisplayMode();
         resumed = true;
         applyFpsSettings();
@@ -1178,7 +1212,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             lanLock.release();
             lanLock = null;
         }
-        nativeSetActive(false);
+        if (activeInstance == this) nativeSetActive(false);
         status.removeCallbacks(refreshStatus);
         super.onPause();
     }
@@ -1186,8 +1220,12 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
-        if (focused) hideSystemBars();
-        else resetHardwareInput();
+        if (focused) {
+            hideSystemBars();
+            if (resumed && surfaceReady) nativeSetActive(true);
+        } else {
+            resetHardwareInput();
+        }
     }
 
     private void hideSystemBars() {
@@ -1223,6 +1261,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     private void maybeStartGuest() {
         if (!readyToBoot || !surfaceReady || guestStarted) return;
         guestStarted = true;
+        if (resumed) nativeSetActive(true);
         Context context = getApplicationContext();
         nativeConfigureGraphics(DisplaySettingsActivity.graphicsProvider(context),
                 context.getApplicationInfo().nativeLibraryDir, context.getCacheDir().getAbsolutePath());
@@ -1239,8 +1278,10 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
         resetHardwareInput();
-        nativeSetActive(false);
-        nativeSetSurface(null);
+        if (activeInstance == this || activeInstance == null) {
+            nativeSetActive(false);
+            nativeSetSurface(null);
+        }
     }
 
     private boolean onSurfaceTouch(View view, MotionEvent event) {

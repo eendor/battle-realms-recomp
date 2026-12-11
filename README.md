@@ -81,8 +81,8 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.6-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.6-byo-folder/BattleRealmsRecomp-v0.11.6-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.7-byo-folder.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk (~76 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.7-byo-folder/BattleRealmsRecomp-v0.11.7-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -91,7 +91,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.6-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.7-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -108,7 +108,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### 🔄 Updating
 
-Install the v0.11.6 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app APK updater, so an earlier BYO install is not notified of this update.
+Install the v0.11.7 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build first and install v0.11.7 cleanly.
 
 ### ❌ If the folder is rejected
 
@@ -131,20 +131,19 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## 🆕 What's new in v0.11.6-byo-folder
+## 🆕 What's new in v0.11.7-byo-folder
 
-- ⏪ **v0.11.2.1 frame rate:** v0.11.4–v0.11.6 builds ran slower than v0.11.2 and v0.11.2.1 in busy scenes, such as the burning huts in Kenji's first journey. All of the performance code is back to exactly what v0.11.2.1 shipped:
-  - the render queue and the Direct3D 9 → OpenGL ES layer;
-  - frame pacing and the CPU performance hints;
-  - CPU core pinning and background threads.
-
-  The game code itself is the same as in every release since v0.11.
+- ⚡ **Smoother frame rate without Play Protect blocks:** keeps the proven `-O2` game code and v0.11.2.1 frame pacing/pinning, while adding runtime-only optimizations for busy scenes (such as burning huts in Kenji's first journey):
+  - **Incremental GL raster state:** only sends OpenGL ES state calls that actually changed between draws instead of re-sending ~20 calls on every blend/depth switch.
+  - **Cache-line separated render queue:** isolates the game/GL thread ring-buffer counters on separate 64-byte cache lines to prevent false sharing.
+  - **Unpinned background threads:** archive prefetch, shader cache writer, diagnostic writer and freeze watchdog release big-core affinity so they never compete with the game or GL threads.
+- 🔢 **Version code 22:** installs cleanly over v0.11.6 (version code 20) and earlier builds.
 - ✅ **Fixes kept from v0.11.4–v0.11.6:**
   - **Run orders (#33):** tap the same spot again (or double right click) to run.
   - **Mouse (#32):** right click cancels an armed ability cursor, and edge scrolling works at the screen edge.
   - **Large modded matches (#31):** extra game heap when the 384 MB heap fills.
   - **Diagnostics:** memory lines and freeze detection (no frame for 5 s).
-  - **Play Protect:** the fix for the "Harmful app blocked" message, with the same signing key as v0.11.3.
+  - **Play Protect:** signed with the same key as v0.11.1–v0.11.6 and avoids the `-O3` guest rebuild and system-query APIs that triggered blocks.
 
 ## 🎮 Controls
 

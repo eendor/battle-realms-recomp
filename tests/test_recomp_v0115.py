@@ -47,20 +47,21 @@ class PlayProtect(unittest.TestCase):
         self.assertIn('android:usesCleartextTraffic="false"', manifest)
 
 
-class PerformancePathIsV0113(unittest.TestCase):
-    """v0.11.6 restores the v0.11.2.1 render, pacing and CPU-affinity code."""
+class PerformancePathV0118(unittest.TestCase):
+    """v0.11.8 keeps v0.11.2.1 pacing/pinning plus incremental raster_state and unpinned helpers."""
 
-    def test_no_later_performance_changes(self):
+    def test_runtime_optimizations_without_regressions(self):
         ffp = (RUNTIME / "d3d9_ffp.c").read_text(encoding="utf-8")
-        self.assertNotIn("#define CHANGED(i)", ffp)
+        self.assertIn("#define CHANGED(i)", ffp)
+        self.assertIn("recomp_cpu_allow_all();", ffp)
         present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
         self.assertNotIn("prefer_fast_gl", present)
         self.assertIn("recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);", present)
         hint = (RUNTIME / "android_perfhint.c").read_text(encoding="utf-8")
         self.assertNotIn("g_gl_set", hint)
         diag = (RUNTIME / "recomp_diag.c").read_text(encoding="utf-8")
-        self.assertNotIn("Recent frame split", diag)
-        self.assertNotIn("gles_queue", diag)
+        self.assertNotIn("dladdr", diag)
+        self.assertIn("recomp_cpu_allow_all();", diag)
 
 
 if __name__ == "__main__":

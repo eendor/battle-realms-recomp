@@ -111,7 +111,10 @@ static void write_report(const DiagReport *report) {
     if (!ok || rename(temp, report->path) != 0) unlink(temp);
 }
 
+void recomp_cpu_allow_all(void);
+
 static void *report_writer(void *unused) {
+    recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
     (void)unused;
     pthread_mutex_lock(&g_diag_lock);
     for (;;) {
@@ -239,6 +242,7 @@ static void start_watchdog(void) {
 
 static void *freeze_watchdog(void *unused) {
     (void)unused;
+    recomp_cpu_allow_all();   // not on the big cores the render threads are pinned to
     int64_t resumed_ns = 0;
     bool was_active = true;
     int64_t saved_ns = 0;

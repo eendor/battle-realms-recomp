@@ -153,12 +153,36 @@ static void *prefetch(void *arg) {
     return NULL;
 }
 
+typedef struct { void *(*fn)(void *); void *arg; } ThreadStart;
+
+#ifdef __ANDROID__
+void recomp_cpu_allow_all(void);
+#endif
+
+// A new thread inherits its creator's affinity. The game thread is pinned to
+// the big cores; this background work must not compete with it there.
+static void *thread_start(void *raw) {
+    ThreadStart start = *(ThreadStart *)raw;
+    free(raw);
+#ifdef __ANDROID__
+    recomp_cpu_allow_all();
+#endif
+    return start.fn(start.arg);
+}
+
 static void start_detached(void *(*fn)(void *), void *arg, bool *started) {
     pthread_t thread;
     pthread_attr_t attr;
+    ThreadStart *start = malloc(sizeof(*start));
+    if (!start) {
+        if (started) *started = false;
+        return;
+    }
+    *start = (ThreadStart){ fn, arg };
     pthread_attr_init(&attr);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    bool ok = pthread_create(&thread, &attr, fn, arg) == 0;
+    bool ok = pthread_create(&thread, &attr, thread_start, start) == 0;
+    if (!ok) free(start);
     pthread_attr_destroy(&attr);
     if (started) *started = ok;
 }

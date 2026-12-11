@@ -128,6 +128,9 @@ static int last_group = -1;
 static int64_t last_group_ms;
 
 void recomp_touch_enable(float density) {
+    // The gesture bindings below contain 1.60.1 guest addresses. A new image
+    // needs its own validated bindings before any gesture can use them.
+    if (!RECOMP_GAME_LEGACY_1601) return;
     if (isfinite(density) && density > 0) atomic_store(&dp_scale, density);
     atomic_store(&touch_enabled, true);
 }

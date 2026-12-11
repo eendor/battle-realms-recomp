@@ -6,6 +6,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "recomp"))
@@ -62,8 +63,11 @@ def lift_code(start, code):
     )
     fn = {"ea": start, "end": end, "name": "fixture", "size": len(code),
           "chunks": [{"start": start, "end": end}]}
-    rc = Recompiler({"functions": [fn, {"ea": MOCK_CALL}, {"ea": MOCK_UPLOAD}],
-                     "imports": [], "switches": []}, pe)
+    # This intentionally synthetic image exercises the 1.60.1 hook itself.
+    # Production hook selection still requires the exact original PE digest.
+    with patch("recompile.uses_legacy_mobile_hooks", return_value=True):
+        rc = Recompiler({"functions": [fn, {"ea": MOCK_CALL}, {"ea": MOCK_UPLOAD}],
+                         "imports": [], "switches": []}, pe)
     rc.mid_entries, rc.emitted_entries, rc.dropped_entries = {}, {}, []
     source, _, failed = rc.emit_function(fn)
     if failed:

@@ -117,6 +117,7 @@ void recomp_boot_level_begin(void) {
 
 void recomp_boot_presented(void) {
     if (!recomp_boot_has_presented()) atomic_store(&guest_presented, true);
+#if RECOMP_GAME_LEGACY_1601
     if (!atomic_load(&main_loop) || atomic_load(&level_presented)) return;
     // Original Zen EXE's front end (0) and running/paused world (1/2).
     // Called after a successful swap, with guest rendering suspended on EGL.
@@ -131,9 +132,11 @@ void recomp_boot_presented(void) {
                                "Boot level-to-first-match %"PRIu64"ms", now_ms() - load);
         }
     }
+#endif
 }
 
 int recomp_world_zoom_percent(void) {
+#if RECOMP_GAME_LEGACY_1601
     // Read only during Present, while the guest that owns the camera is
     // suspended. The front end and loading screens have no usable range.
     if (!atomic_load_explicit(&level_presented, memory_order_relaxed) ||
@@ -144,6 +147,9 @@ int recomp_world_zoom_percent(void) {
         return -1;
     float near = fminf(a, b), far = fmaxf(a, b);
     return (int)lroundf(100 * (fminf(fmaxf(zoom, near), far) - near) / (far - near));
+#else
+    return -1;
+#endif
 }
 
 bool recomp_boot_has_presented(void) {

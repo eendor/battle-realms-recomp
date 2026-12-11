@@ -36,7 +36,7 @@ static uint32_t     g_module_count = 0;
 static const char *kKnownModules[] = {
     "kernel32.dll", "user32.dll", "gdi32.dll", "advapi32.dll", "shell32.dll",
     "winmm.dll", "ws2_32.dll", "msacm32.dll", "imm32.dll", "rpcrt4.dll",
-    "dinput8.dll", "dsound.dll", "d3d9.dll", "dxgi.dll", "discord_game_sdk.dll",
+    "dinput8.dll", "dsound.dll", "d3d9.dll", "dxgi.dll", "d3d11.dll", "discord_game_sdk.dll",
     // Imported by the recompiled steam_api.dll (gbe_fork).
     "ntdll.dll", "ole32.dll", "bcrypt.dll", "iphlpapi.dll", "dbghelp.dll",
     "setupapi.dll", "xinput1_4.dll",

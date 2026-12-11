@@ -6,6 +6,7 @@
 // pre-built caches can be bundled directly in the APK for fast FIRST boot on
 // any device, while still invalidating automatically if a user mods the game.
 #include "recomp_runtime.h"
+#if RECOMP_GAME_LEGACY_1601
 #include "recomp_diag.h"
 #include "recomp_profile.h"
 
@@ -461,3 +462,4 @@ bool recomp_workbook_load_or_run(Cpu *cpu) {
 bool recomp_scriptcmd_load_or_run(Cpu *cpu) {
     return snapshot_load_or_run(1u, "scriptcmd.cache", fn_005bf055, 0x4c187bu, 0u, false, cpu);
 }
+#endif // the 1.60.1 cache layout is not valid for other images

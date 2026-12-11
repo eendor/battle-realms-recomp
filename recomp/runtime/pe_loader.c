@@ -417,7 +417,7 @@ static int map_image(const char *path, uint32_t load_base, const GuestModuleInfo
         uint32_t crc = crc32_of(file, (size_t)st.st_size);
         if ((uint64_t)st.st_size != expect->file_size || crc != expect->crc32) {
             snprintf(g_pe_last_error, sizeof(g_pe_last_error),
-                     "%s version mismatch (got %lld bytes, CRC %08x; requires Battle Realms: Zen Edition 1.60.1 32-bit DX9: %u bytes, CRC %08x)",
+                     "%s version mismatch (got %lld bytes, CRC %08x; this compiled image requires %u bytes, CRC %08x)",
                      expect->name, (long long)st.st_size, crc, expect->file_size, expect->crc32);
             fprintf(stderr, "recomp: %s (%s)\n", g_pe_last_error, path);
             goto done;
@@ -425,7 +425,7 @@ static int map_image(const char *path, uint32_t load_base, const GuestModuleInfo
     }
     if (parse_headers(file, (size_t)st.st_size, info) != 0) {
         snprintf(g_pe_last_error, sizeof(g_pe_last_error),
-                 "%s is not a valid 32-bit PE32 executable (64-bit / DX11 builds are not supported)",
+                 "%s is not a valid 32-bit PE32 executable",
                  path);
         goto done;
     }

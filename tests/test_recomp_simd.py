@@ -402,6 +402,26 @@ class LiftedInstructionSemantics(unittest.TestCase):
                           expect={"xmm0": pmaddwd(a, b)}))
         self.check(cases)
 
+    def test_byte_alignment_and_insertion(self):
+        a, b = bytes(range(16)), bytes(range(16, 32))
+        cases = []
+        for shift in (0, 1, 4, 8, 12, 15, 16, 31, 32, 255):
+            want = ((b + a + bytes(256))[shift:shift + 16]).ljust(16, b"\x00")
+            cases.append(Case(f"palignr reg {shift}", bytes.fromhex("660f3a0fc1") + bytes([shift]),
+                              xmm0=a, xmm1=b, expect={"xmm0": want, "xmm1": b}))
+            cases.append(Case(f"palignr mem {shift}", bytes.fromhex("660f3a0f06") + bytes([shift]),
+                              xmm0=a, memory=b, expect={"xmm0": want}))
+        cases.append(Case("palignr alias", bytes.fromhex("660f3a0fc008"), xmm0=a,
+                          expect={"xmm0": (a + a)[8:24]}))
+        for lane in (0, 7, 15, 31):
+            want = bytearray(a)
+            want[lane & 15] = 0xBC
+            cases.append(Case(f"pinsrb reg {lane}", bytes.fromhex("660f3a20c1") + bytes([lane]),
+                              xmm0=a, regs={"ecx": 0x123456BC}, expect={"xmm0": bytes(want)}))
+            cases.append(Case(f"pinsrb mem {lane}", bytes.fromhex("660f3a2006") + bytes([lane]),
+                              xmm0=a, memory=b"\xbc", expect={"xmm0": bytes(want)}))
+        self.check(cases)
+
     def test_x87_arithmetic_operand_order(self):
         # Start with ST(0)=8 and ST(1)=2. The explicit destination and the
         # direction of subtraction/division vary independently.

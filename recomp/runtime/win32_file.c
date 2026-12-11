@@ -571,6 +571,7 @@ static void get_attributes(Cpu *cpu, bool wide, bool extended) {
 
 WIN32_IMPORT(kernel32, GetFileAttributesA) { get_attributes(cpu, false, false); }
 WIN32_IMPORT(kernel32, GetFileAttributesW) { get_attributes(cpu, true, false); }
+WIN32_IMPORT(kernel32, GetFileAttributesExA) { get_attributes(cpu, false, true); }
 WIN32_IMPORT(kernel32, GetFileAttributesExW) { get_attributes(cpu, true, true); }
 
 WIN32_IMPORT(kernel32, SetFileAttributesA) {
@@ -733,9 +734,8 @@ WIN32_IMPORT(kernel32, CopyFile2) {
     return_stdcall(cpu, error ? 0x80070000u | error : 0, 3);
 }
 
-static void move_file(Cpu *cpu, bool wide) {
+static void move_file(Cpu *cpu, bool wide, uint32_t flags, unsigned argc) {
     char source[MAX_PATH_LEN], target[MAX_PATH_LEN];
-    uint32_t flags = ARG32(2);
     bool exists;
     if (wide) {
         guest_path_wide(ARG32(0), source, sizeof(source));
@@ -761,11 +761,13 @@ static void move_file(Cpu *cpu, bool wide) {
         }
     }
     if (error) win32_set_last_error(error);
-    return_stdcall(cpu, error == 0, 3);
+    return_stdcall(cpu, error == 0, argc);
 }
 
-WIN32_IMPORT(kernel32, MoveFileExA) { move_file(cpu, false); }
-WIN32_IMPORT(kernel32, MoveFileExW) { move_file(cpu, true); }
+// MoveFile allows a cross-volume copy for files, but never replaces a target.
+WIN32_IMPORT(kernel32, MoveFileA) { move_file(cpu, false, 2u, 2); }
+WIN32_IMPORT(kernel32, MoveFileExA) { move_file(cpu, false, ARG32(2), 3); }
+WIN32_IMPORT(kernel32, MoveFileExW) { move_file(cpu, true, ARG32(2), 3); }
 
 static uint32_t directory_error(int error) {
     if (error == EEXIST) return ERROR_ALREADY_EXISTS;
@@ -824,6 +826,30 @@ static void get_current_directory(Cpu *cpu, bool wide) {
 
 WIN32_IMPORT(kernel32, GetCurrentDirectoryA) { get_current_directory(cpu, false); }
 WIN32_IMPORT(kernel32, GetCurrentDirectoryW) { get_current_directory(cpu, true); }
+
+WIN32_IMPORT(kernel32, GetTempPathW) {
+    // Keep temporary files in the same virtual Windows filesystem as the
+    // game. The absolute path must resolve through translate_path regardless
+    // of the guest's current working directory.
+    char guest[MAX_PATH_LEN], host[MAX_PATH_LEN];
+    snprintf(guest, sizeof(guest), "%s\\Temp\\", win32_guest_root());
+    unsigned length = path_to_wide(0, guest);
+    uint32_t cap = ARG32(0), out = ARG32(1);
+    if (!out || cap <= length) {
+        return_stdcall(cpu, length + 1, 2);
+        return;
+    }
+    translate_path(guest, host, sizeof(host));
+    struct stat st;
+    if (!host[0] || (mkdir(host, 0700) != 0 && errno != EEXIST) ||
+        stat(host, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        win32_set_last_error(ERROR_PATH_NOT_FOUND);
+        return_stdcall(cpu, 0, 2);
+        return;
+    }
+    path_to_wide(out, guest);
+    return_stdcall(cpu, length, 2);
+}
 
 static void set_current_directory(Cpu *cpu, const char *guest) {
     char path[MAX_PATH_LEN];

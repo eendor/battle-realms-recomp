@@ -38,6 +38,7 @@ from capstone import CS_ARCH_X86, CS_MODE_32, Cs
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from eh_frames import collect_eh
+from image_identity import file_sha256, require_identity
 from lift import has_fallthrough
 
 # Mnemonics whose immediate operand is a branch target. Conditional jumps all
@@ -96,6 +97,7 @@ def main():
     args = parser.parse_args()
 
     image = json.loads(args.image.read_text(encoding="utf-8"))
+    require_identity(image, "input_sha256", file_sha256(args.pe), str(args.image))
     pe = pefile.PE(str(args.pe), fast_load=True)
     pe.parse_data_directories()
     base = pe.OPTIONAL_HEADER.ImageBase
@@ -209,6 +211,7 @@ def main():
     eh_frames, eh_resume_sites = collect_eh(image, pe)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps({
+        "analysis_sha256": file_sha256(args.image),
         "stored_code_pointers": len(stored),
         "function_entries": len(stored & entries),
         "mid_function": {hex(k): [hex(a) for a in v] for k, v in needed.items() if v},

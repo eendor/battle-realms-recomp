@@ -26,15 +26,13 @@ import pefile
 from capstone import CS_GRP_JUMP, CS_OP_IMM, CS_OP_MEM, CS_OP_REG
 
 from emit import Emitter
+from image_identity import LEGACY_GAME_SHA256, file_sha256, require_identity
 from lift import Unsupported, has_fallthrough
 
 
 # Address-based Android adaptations are valid only for the exact 1.60.1
 # executable they were developed against. The 1.61 lift must use generic
 # instruction translation until its own adaptations have been validated.
-LEGACY_GAME_SHA256 = "05a1572b7befa6854875171f4e2a777eb9ce8188ade2249bf809c2b1578e51e3"
-
-
 def uses_legacy_mobile_hooks(pe):
     header = pe.OPTIONAL_HEADER
     if header.ImageBase != 0x400000 or getattr(header, "AddressOfEntryPoint", None) != 0x33050E:
@@ -639,6 +637,9 @@ def main():
     args = parser.parse_args()
 
     image = json.loads(args.image.read_text(encoding="utf-8"))
+    input_sha256 = file_sha256(args.pe)
+    analysis_sha256 = file_sha256(args.image)
+    require_identity(image, "input_sha256", input_sha256, str(args.image))
     pe = pefile.PE(str(args.pe), fast_load=True)
     rc = Recompiler(image, pe)
     rc.import_uses = Counter()
@@ -648,6 +649,7 @@ def main():
     rc.dropped_entries = []
     if args.entries:
         payload = json.loads(args.entries.read_text(encoding="utf-8"))
+        require_identity(payload, "analysis_sha256", analysis_sha256, str(args.entries))
         rc.mid_entries = {int(owner, 16): [int(a, 16) for a in addresses]
                           for owner, addresses in payload["mid_function"].items()}
         rc.eh_frames = {int(ea, 16): align for ea, align in payload.get("eh_frames", {}).items()}
@@ -707,6 +709,8 @@ def main():
         # generated C. gen_dispatch.py builds its table from this, never from
         # the requested set, so the two cannot disagree.
         (args.out / "emitted_entries.json").write_text(json.dumps({
+            "analysis_sha256": analysis_sha256,
+            "complete": not args.limit,
             "entries": {f"{a:#010x}": n for a, n in sorted(rc.emitted_entries.items())},
             "dropped": [f"{a:#010x}" for a in sorted(rc.dropped_entries)],
         }, indent=2), encoding="utf-8")

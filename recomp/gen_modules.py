@@ -29,6 +29,7 @@ import pefile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gen_imports import dll_name, import_name, symbol
+from image_identity import file_sha256, require_identity
 
 
 def c_string(text: str) -> str:
@@ -51,6 +52,7 @@ def main():
     args.out.mkdir(parents=True, exist_ok=True)
 
     exe_image = json.loads(args.exe.read_text(encoding="utf-8"))
+    require_identity(exe_image, "input_sha256", file_sha256(args.exe_file), str(args.exe))
     modules = []
     for name, image_path, file_path in args.module:
         image = json.loads(Path(image_path).read_text(encoding="utf-8"))

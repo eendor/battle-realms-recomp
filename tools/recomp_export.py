@@ -19,6 +19,7 @@ Usage:
         --pe ../Battle_Realms_F.exe
 """
 import argparse
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -337,6 +338,12 @@ def main():
     if idapro.open_database(str(args.database.resolve()), True):
         raise RuntimeError(f"failed to open {args.database}")
     try:
+        input_sha256 = ida_nalt.retrieve_input_file_sha256()
+        if not input_sha256 or len(input_sha256) != 32:
+            raise ValueError("IDA database has no input SHA-256; create a fresh database")
+        input_sha256 = input_sha256.hex()
+        if args.pe and hashlib.sha256(args.pe.read_bytes()).hexdigest() != input_sha256:
+            raise ValueError("IDA database and --pe refer to different binaries")
         extra = set()
         if args.add_functions:
             payload = json.loads(args.add_functions.read_text(encoding="utf-8"))
@@ -361,6 +368,7 @@ def main():
         _JUMP_ITYPES, _CALL_ITYPES = _itypes()
 
         image = {
+            "input_sha256": input_sha256,
             "image_base": ida_ida.inf_get_min_ea(),
             "pe_image_base": ida_nalt.get_imagebase(),
             "exports": exported,

@@ -450,6 +450,25 @@ class MiscMixin:
         lane = (ops[2].imm & 7)
         return [f"((uint16_t *)&cpu->xmm[{d}])[{lane}] = (uint16_t)({src.read});"]
 
+    def _op_pinsrb(self, insn, ops):
+        d = self._xmm_index(insn, ops[0])
+        src = self.operand(insn, ops[1])
+        lane = ops[2].imm & 15
+        return [f"cpu->xmm[{d}].u8[{lane}] = (uint8_t)({src.read});"]
+
+    def _op_palignr(self, insn, ops):
+        # XMM form: concatenate the second operand (low 16 bytes) with
+        # the original destination (high 16 bytes), then shift right by
+        # the immediate byte count. Snapshot both to handle register aliasing.
+        d, a, b, lines = self._simd_sources(insn, ops)
+        shift = ops[2].imm & 255
+        for lane in range(16):
+            index = lane + shift
+            value = (f"{b}.u8[{index}]" if index < 16 else
+                     f"{a}.u8[{index - 16}]" if index < 32 else "0u")
+            lines.append(f"cpu->xmm[{d}].u8[{lane}] = {value};")
+        return lines
+
     # -- SSE comparisons ------------------------------------------------------
     # Predicate order is the encoding of the immediate in cmpps/cmpss/...
     SSE_PREDICATES = ("eq", "lt", "le", "unord", "neq", "nlt", "nle", "ord")

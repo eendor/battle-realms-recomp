@@ -670,10 +670,12 @@ int recomp_boot(const char *exe_path) {
     // Pin MSVC's __security_cookie to a deterministic non-default value so
     // CRT-encoded pointers (atexit/onexit) captured in workbook.cache decode
     // identically across launches.
+#if RECOMP_GAME_LEGACY_1601
     if (recomp_read32(0x7d6140u) == 0xbb40e64eu) {
         recomp_write32(0x7d6140u, 0x5a3c9617u);
         recomp_write32(0x7d6180u, ~0x5a3c9617u);
     }
+#endif
     recomp_boot_mark("exe-loaded");
     if (recomp_load_guest_modules(exe_path) != 0) {
         const char *err = recomp_pe_last_error();

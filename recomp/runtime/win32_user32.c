@@ -153,20 +153,33 @@ WIN32_IMPORT(user32, MonitorFromWindow) {
 }
 
 // MONITORINFO: cbSize, rcMonitor, rcWork, dwFlags
-WIN32_IMPORT(user32, GetMonitorInfoA) {
+static void get_monitor_info(Cpu *cpu, bool wide) {
     uint32_t info = ARG32(1);
-    if (!info || recomp_read32(info) < 40) { return_stdcall(cpu, 0, 2); return; }
+    uint32_t size = info ? recomp_read32(info) : 0;
+    uint32_t extended_size = wide ? 104u : 72u;
+    if (ARG32(0) != MAIN_MONITOR || (size != 40 && size != extended_size)) {
+        win32_set_last_error(ERROR_INVALID_PARAMETER);
+        return_stdcall(cpu, 0, 2);
+        return;
+    }
     uint32_t width, height;
     gles_display_size(&width, &height);
     write_rect(info + 4,  0, 0, (int32_t)width, (int32_t)height);
     write_rect(info + 20, 0, 0, (int32_t)width, (int32_t)height);
     recomp_write32(info + 36, 1u);   // MONITORINFOF_PRIMARY
-    if (recomp_read32(info) >= 72) {
-        memset(guest_ptr(info + 40), 0, 32);
-        memcpy(guest_ptr(info + 40), "\\\\.\\DISPLAY1", sizeof("\\\\.\\DISPLAY1"));
+    if (size == extended_size) {
+        static const char name[] = "\\\\.\\DISPLAY1";
+        memset(guest_ptr(info + 40), 0, wide ? 64 : 32);
+        if (wide) {
+            for (unsigned i = 0; i < sizeof(name); ++i)
+                recomp_write16(info + 40 + 2 * i, (uint8_t)name[i]);
+        } else memcpy(guest_ptr(info + 40), name, sizeof(name));
     }
     return_stdcall(cpu, 1, 2);
 }
+
+WIN32_IMPORT(user32, GetMonitorInfoA) { get_monitor_info(cpu, false); }
+WIN32_IMPORT(user32, GetMonitorInfoW) { get_monitor_info(cpu, true); }
 
 WIN32_IMPORT(user32, EnumDisplayMonitors) {
     uint32_t callback = ARG32(2);

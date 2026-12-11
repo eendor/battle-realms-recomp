@@ -53,6 +53,12 @@ release. The existing 1.60.1 runtime, address-specific mobile integrations,
 generated code and caches must not be assumed compatible with 1.61.
 Legacy lifter hooks now require the exact 1.60.1 executable fingerprint.
 
+The experimental executable lift and ARM64 diagnostic archive now build locally.
+See [1.61 development status and reproduction](docs/EXPERIMENTAL_161.md).
+The first graphics target is the game's official D3D9 fallback; D3D11
+device creation returns an unsupported-device HRESULT until a real backend
+exists. Gameplay, input and the full application have not yet been validated.
+
 The launcher APK contains the ARM64 recompiled runtime and the compatibility files, but not the PC game executable or the downloadable game-data archive. The lift, caches and data pack are staged locally under `build/`.
 
 ## 📸 Screenshots

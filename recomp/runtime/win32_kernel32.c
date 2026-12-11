@@ -713,12 +713,18 @@ static void system_filetime(Cpu *cpu) {
 WIN32_IMPORT(kernel32, GetSystemTimeAsFileTime) { system_filetime(cpu); }
 WIN32_IMPORT(kernel32, GetSystemTimePreciseAsFileTime) { system_filetime(cpu); }
 
-WIN32_IMPORT(kernel32, GetTickCount) {
+static uint64_t tick_count_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
-    uint32_t ms = (uint32_t)((uint64_t)ts.tv_sec * 1000ull +
-                             (uint64_t)ts.tv_nsec / 1000000ull);
-    return_stdcall(cpu, ms, 0);
+    return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+}
+
+WIN32_IMPORT(kernel32, GetTickCount) {
+    return_stdcall(cpu, (uint32_t)tick_count_ms(), 0);
+}
+
+WIN32_IMPORT(kernel32, GetTickCount64) {
+    return_stdcall64(cpu, tick_count_ms(), 0);
 }
 
 WIN32_IMPORT(kernel32, QueryPerformanceFrequency) {

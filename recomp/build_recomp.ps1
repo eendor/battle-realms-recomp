@@ -129,6 +129,8 @@ function Get-NewestStamp($items) {
 $runtimeDir = (Resolve-Path 'recomp/runtime').Path
 $runtimeHeaders = Get-ChildItem -Path $runtimeDir -Filter '*.h'
 $runtimeHeaderStamp = Get-NewestStamp $runtimeHeaders
+$generatedHeaderStamp = Get-NewestStamp (Get-ChildItem -Path $Src -Filter 'recomp_functions.h')
+if ($generatedHeaderStamp -gt $runtimeHeaderStamp) { $runtimeHeaderStamp = $generatedHeaderStamp }
 $shardHeaderStamp = Get-NewestStamp ($runtimeHeaders | Where-Object { $_.Name -in @('recomp_runtime.h', 'x86_state.h') })
 $flagsPath = Join-Path $Obj 'compile-flags.txt'
 $flagsKey = (@((Resolve-Path $clang).Path, (Get-Item $clang).LastWriteTimeUtc.Ticks) + $flags) -join "`n"

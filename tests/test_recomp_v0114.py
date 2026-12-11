@@ -51,16 +51,13 @@ class AddressSpace(unittest.TestCase):
 
 
 class FreezeDiagnostics(unittest.TestCase):
-    def test_every_game_thread_wait_is_published_and_cleared(self):
-        queue = source("gles_queue.c")
-        for wait in ("GLES_WAIT_SPACE", "GLES_WAIT_FRAME"):
-            self.assertIn(f"gles_queue_set_game_wait({wait});", queue)
-        self.assertGreaterEqual(queue.count("gles_queue_set_game_wait(GLES_WAIT_NONE);"), 4)
-        platform = source("gles_platform.c")
-        run = platform[platform.index("int gles_run("):]
-        run = run[:run.index("\n}\n")]
-        self.assertLess(run.index("GLES_WAIT_SYNC"), run.index("gles_await_phase"))
-        self.assertLess(run.index("gles_await_phase"), run.index("GLES_WAIT_NONE"))
+    def test_render_path_is_v0113(self):
+        # The render queue and GL platform are the v0.11.2.1 (v0.11.3) code:
+        # no per-command or per-wait bookkeeping.
+        for name in ("gles_queue.c", "gles_platform.c"):
+            text = source(name)
+            for gone in ("game_wait", "gl_sequence", "gl_command", "note_task", "QUEUE_LINE"):
+                self.assertNotIn(gone, text, name)
 
     def test_report_has_memory_and_freezes(self):
         diag = source("recomp_diag.c")

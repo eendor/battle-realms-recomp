@@ -23,17 +23,13 @@ _Static_assert(sizeof(Packet) == 16, "the header keeps payloads 16-byte aligned"
 _Static_assert(GLES_QUEUE_MAX_INLINE * 2 + 64 <= QUEUE_BYTES, "a padded command always fits");
 
 static uint8_t *ring;
-// Each counter is written by one thread and read by the other. Keeping them on
-// separate cache lines stops every command from bouncing a shared line
-// between the game and GL cores.
-#define QUEUE_LINE _Alignas(64)
-static QUEUE_LINE _Atomic uint64_t head;  // end of the last published command
-static QUEUE_LINE _Atomic uint64_t tail;  // end of the last finished command
-static QUEUE_LINE _Atomic uint32_t consumer_parked;
-static QUEUE_LINE _Atomic uint32_t producer_parked;
-static QUEUE_LINE _Atomic uint32_t frames_submitted;
-static QUEUE_LINE _Atomic uint32_t frames_retired;
-static QUEUE_LINE _Atomic uint32_t frame_waiter;
+static _Atomic uint64_t head;  // end of the last published command
+static _Atomic uint64_t tail;  // end of the last finished command
+static _Atomic uint32_t consumer_parked;
+static _Atomic uint32_t producer_parked;
+static _Atomic uint32_t frames_submitted;
+static _Atomic uint32_t frames_retired;
+static _Atomic uint32_t frame_waiter;
 static Packet *reserved;
 static uint64_t reserved_end;
 
@@ -48,19 +44,14 @@ static int64_t monotonic_ns(void) {
 // flag, or the other side sees the flag after publishing the position.
 static void wait_for_space(uint64_t end) {
     for (unsigned spin = 0;; ++spin) {
-        if (end - atomic_load(&tail) <= QUEUE_BYTES) {
-            if (spin >= 4096) gles_queue_set_game_wait(GLES_WAIT_NONE);
-            return;
-        }
+        if (end - atomic_load(&tail) <= QUEUE_BYTES) return;
         if (spin < 4096) {
             gles_cpu_relax();
             continue;
         }
-        gles_queue_set_game_wait(GLES_WAIT_SPACE);
         atomic_store(&producer_parked, 1);
         if (end - atomic_load(&tail) <= QUEUE_BYTES) {
             atomic_store_explicit(&producer_parked, 0, memory_order_relaxed);
-            gles_queue_set_game_wait(GLES_WAIT_NONE);
             return;
         }
         gles_futex_wait(&producer_parked, 1);
@@ -97,40 +88,6 @@ void gles_queue_commit(GlesCommand fn) {
         atomic_store(&consumer_parked, 0);
         gles_futex_wake(&consumer_parked, 1);
     }
-}
-
-static QUEUE_LINE _Atomic uintptr_t gl_task;
-static QUEUE_LINE _Atomic unsigned game_wait;
-
-// Read by the freeze watchdog only. Nothing extra is written per command: the
-// command at `tail` is the one running (or next), and `tail` (bytes finished)
-// is the progress count.
-void gles_queue_state(GlesQueueState *out) {
-    uint64_t done = atomic_load_explicit(&tail, memory_order_relaxed);
-    uint64_t published = atomic_load_explicit(&head, memory_order_acquire);
-    out->command = 0;
-    if (ring && done != published) {
-        const volatile Packet *packet = (const volatile Packet *)(ring + (done & QUEUE_MASK));
-        out->command = (uintptr_t)packet->fn;
-    }
-    out->task = atomic_load_explicit(&gl_task, memory_order_relaxed);
-    out->sequence = done;
-    out->game_wait = atomic_load_explicit(&game_wait, memory_order_relaxed);
-}
-
-void gles_queue_set_game_wait(unsigned wait) {
-    // Time spent blocked, for the report's per-frame split.
-    static _Thread_local int64_t since;
-    if (wait != GLES_WAIT_NONE) since = monotonic_ns();
-    else if (since) {
-        recomp_diag_note(DIAG_WORK_GAME_WAIT_NS, (uint64_t)(monotonic_ns() - since));
-        since = 0;
-    }
-    atomic_store_explicit(&game_wait, wait, memory_order_relaxed);
-}
-
-void gles_queue_note_task(void (*task)(void *)) {
-    atomic_store_explicit(&gl_task, (uintptr_t)task, memory_order_relaxed);
 }
 
 static uint64_t await_more(uint64_t consumed);
@@ -203,21 +160,14 @@ void gles_queue_wait_frames(uint32_t ahead) {
     uint32_t submitted = atomic_load(&frames_submitted);
     for (unsigned spin = 0;; ++spin) {
         uint32_t done = atomic_load(&frames_retired);
-        if (submitted - done <= ahead) {
-            if (spin >= 2048) gles_queue_set_game_wait(GLES_WAIT_NONE);
-            return;
-        }
+        if (submitted - done <= ahead) return;
         if (spin < 2048) {
             gles_cpu_relax();
             continue;
         }
-        gles_queue_set_game_wait(GLES_WAIT_FRAME);
         atomic_store(&frame_waiter, 1);
         done = atomic_load(&frames_retired);
-        if (submitted - done <= ahead) {
-            gles_queue_set_game_wait(GLES_WAIT_NONE);
-            return;
-        }
+        if (submitted - done <= ahead) return;
         gles_futex_wait(&frames_retired, done);
     }
 }

@@ -18,10 +18,11 @@
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app before installing. Tap **Scan app** — starting with v0.11.7, Standard editions remove the high-risk `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` permissions and scan as safe. The app is built from the source in this repository and contains no game files.
 
-> [!TIP]
-> 🌐 **Help fund online multiplayer.** Many players have asked for internet matches. Today multiplayer works only on the same Wi-Fi or hotspot. Mobile networks don't let phones accept incoming connections, so playing over the internet needs a server. The plan is a public game list where you can host or join a match from anywhere, plus a relay that carries the match traffic between players.
->
-> Building it starts once donations can cover the server for the long term (hosting, bandwidth and upkeep). If you'd like online play, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention "online server" in your message. Progress will be posted here.
+> [!IMPORTANT]
+> 🌐 **Online PvP (Beta) server limit & v0.11.9 update notice:**
+> - **v0.11.9 users — please update to v0.11.10:** Early `v0.11.9` builds send unbatched relay packets and reconnect every 15 seconds, which burns through the shared Online PvP relay quota very quickly. **v0.11.10** adds packet batching, broadcast throttling, and backoff so everyone can play longer.
+> - **Cloudflare Workers free-tier cap ($5/month to remove):** Online PvP currently runs on Cloudflare Workers' free plan (capped at 100,000 requests/day, resetting daily at `00:00 UTC` / `8:00 AM PHT`). When the daily cap is hit, the app automatically falls back to local Wi-Fi LAN until the next reset.
+> - **Help keep Online PvP online 24/7:** Keeping the relay on **Cloudflare Workers Paid costs $5/month** and removes the tight daily free-tier cap. If you'd like to help cover the monthly relay upkeep, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention `"online server"` in your message.
 
 The public project was built with paid development tool subscriptions. If you'd like to support that work, see [Ko-fi](https://ko-fi.com/X0E22BZ8QV).
 
@@ -110,7 +111,7 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 - 🌐 **Online PvP relay batching & quota protection:** Coalesces bursty outbound WebSocket frames (`proto = 5`), throttles duplicate Goldberg UDP discovery broadcasts over WAN (3.5 s), lengthens idle keepalives, and adds exponential quota-aware reconnect backoff (`15s → 300s`).
 - 🔢 **All v0.11.9 features & fixes included (`versionCode 25`):** 1-tap global Online PvP (250 slots) with silent offline LAN fallback, custom LAN player names, multi-pack mod + map mounting, custom-map `BitSet` crash guards, Clean diagnostics fix, touch HUD upgrade tooltips, peasant harvesting fix, and Play Protect-safe permissions.
 
-🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. Install over your existing app to keep your downloaded game data, saves and mods. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
+🔄 **Updating (#34):** **All v0.11.9 users should update to v0.11.10** to pick up Online PvP relay batching/throttling (reducing free-tier server limit hits), plus the #37 mouse and #38 resume fixes. v0.11 and later notify you of this release at startup. Install over your existing app to keep your downloaded game data, saves and mods. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
 
 ## 🎮 Controls
 

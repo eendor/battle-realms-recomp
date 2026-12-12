@@ -255,6 +255,16 @@ static pthread_cond_t g_queue_ready = PTHREAD_COND_INITIALIZER;
 
 static void post_message(uint32_t hwnd, uint32_t message, uint32_t wparam, uint32_t lparam) {
     pthread_mutex_lock(&g_queue_lock);
+    if (message == WM_ACTIVATEAPP) {
+        // Keep only the latest activation state so a resume wake-up can never
+        // be dropped if the queue fills while the app is paused (#38).
+        unsigned dst = 0;
+        for (unsigned i = 0; i < g_queue_count; ++i) {
+            if (g_queue[i].message != WM_ACTIVATEAPP)
+                g_queue[dst++] = g_queue[i];
+        }
+        g_queue_count = dst;
+    }
     if (g_queue_count < MSG_QUEUE_SIZE) {
         g_queue[g_queue_count++] = (GuestMessage){ hwnd, message, wparam, lparam };
         pthread_cond_signal(&g_queue_ready);

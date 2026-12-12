@@ -13,6 +13,7 @@
         <activity
             android:name=".BootActivity"
             android:exported="true"
+            android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:windowSoftInputMode="adjustNothing|stateHidden"
             android:configChanges="orientation|screenSize|screenLayout|density|uiMode|keyboard|keyboardHidden|navigation|smallestScreenSize">

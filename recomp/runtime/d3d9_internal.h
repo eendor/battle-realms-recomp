@@ -235,6 +235,7 @@ struct D3dDevice {
     bool gl_read_fb_bound;
     GLuint gl_read_fb_tex;
     unsigned gl_read_fb_face, gl_read_fb_level;
+    uint32_t gl_surface_gen;
     uint32_t gl_state_serial, gl_raster_serial, gl_key_serial;
     void *gl_key_program;
     D3dImage *gl_key_images[D3D_STAGES];

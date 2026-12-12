@@ -67,6 +67,8 @@ static EGLSurface onscreen = EGL_NO_SURFACE;
 static ANativeWindow *window;
 static int window_requested;
 static int swap_interval = -1;
+static uint32_t surface_generation;
+static bool onscreen_bound;
 static int offscreen_width, offscreen_height;
 static _Atomic uint64_t screen_size = (UINT64_C(1920) << 32) | 1080u;
 static _Atomic uint64_t mobile_mode;
@@ -325,6 +327,7 @@ static int initialize_display(EGLDisplay new_display, GpuProvider provider) {
     (void)provider;
 #endif
     onscreen = new_window;
+    onscreen_bound = new_window != EGL_NO_SURFACE;
     display = new_display;
     config = new_config;
     context = new_context;
@@ -372,6 +375,7 @@ int gles_initialize(void) {
 }
 
 static void detach_surface(void) {
+    onscreen_bound = false;
     if (onscreen == EGL_NO_SURFACE) return;
     eglMakeCurrent(display, offscreen, offscreen, context);
     eglDestroySurface(display, onscreen);
@@ -388,13 +392,21 @@ static void replace_window(void *arg) {
             atomic_store_explicit(&screen_size, ((uint64_t)width << 32) | (uint32_t)height,
                                   memory_order_relaxed);
     }
-    if (next == window) return;
+    if (!next && !window) return;
+    // Always detach the old EGLSurface on resume/surface replacement — even when
+    // Android hands back the same ANativeWindow* after lock/unlock or app switch,
+    // its underlying swapchain/buffer queue may have been invalidated (#38).
     if (next) ANativeWindow_acquire(next);
     detach_surface();
     if (window) ANativeWindow_release(window);
     window = next;
+    ++surface_generation;
     atomic_store(&window_attached, next != NULL);
     gles_set_presented_frame((GlesFrame){0});
+}
+
+uint32_t gles_surface_generation(void) {
+    return surface_generation;
 }
 
 void gles_set_window(ANativeWindow *next) {
@@ -410,6 +422,8 @@ int gles_begin_present(int interval, int *width, int *height) {
             detach_surface();
             return 0;
         }
+        onscreen_bound = true;
+        ++surface_generation;
     }
     if (onscreen == EGL_NO_SURFACE) {
         if (window_requested) return 0;
@@ -417,10 +431,25 @@ int gles_begin_present(int interval, int *width, int *height) {
         *height = offscreen_height;
         return 1;
     }
+    if (!onscreen_bound) {
+        if (!eglMakeCurrent(display, onscreen, onscreen, context)) {
+            LOGE("EGL could not rebind the Android surface: %#x", eglGetError());
+            detach_surface();
+            return 0;
+        }
+        onscreen_bound = true;
+        ++surface_generation;
+    }
     if (interval != swap_interval && eglSwapInterval(display, interval))
         swap_interval = interval;
-    return eglQuerySurface(display, onscreen, EGL_WIDTH, width) &&
-           eglQuerySurface(display, onscreen, EGL_HEIGHT, height);
+    if (!eglQuerySurface(display, onscreen, EGL_WIDTH, width) ||
+        !eglQuerySurface(display, onscreen, EGL_HEIGHT, height))
+        return 0;
+    if ((*width <= 0 || *height <= 0) && window) {
+        *width = ANativeWindow_getWidth(window);
+        *height = ANativeWindow_getHeight(window);
+    }
+    return *width > 0 && *height > 0;
 }
 
 static void dump_frame(uint64_t frame, int width, int height) {
@@ -489,6 +518,7 @@ static void release_egl(void *unused) {
         gles_provider_restore_env();
 #endif
         onscreen = offscreen = EGL_NO_SURFACE;
+        onscreen_bound = false;
         context = EGL_NO_CONTEXT;
         gles_ext = (GlesExtensions){0};
         display = EGL_NO_DISPLAY;

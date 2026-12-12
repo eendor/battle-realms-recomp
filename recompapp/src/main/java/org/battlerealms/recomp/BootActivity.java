@@ -254,6 +254,7 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        activeInstance = this;
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         applyDisplayMode();
@@ -549,6 +550,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     }
 
     private void initStartupMode() {
+        if (guestStarted) {
+            readyToBoot = true;
+            if (launcherHub != null) launcherHub.setVisibility(View.GONE);
+            if (downloader != null) downloader.setVisibility(View.GONE);
+            loading.setVisibility(nativeHasGuestFrame() ? View.GONE : View.VISIBLE);
+            return;
+        }
         boolean forceDownloader = getIntent().getBooleanExtra("downloader", false);
         if (forceDownloader || (!bundledApk && resolveReadyGameDir() == null)) {
             startDataDownloadFromHub();
@@ -1643,6 +1651,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
             lanLock = wifi.createMulticastLock("Battle Realms LAN");
             lanLock.acquire();
         }
+        if (gameSurface != null) {
+            android.view.Surface s = gameSurface.getHolder().getSurface();
+            if (s != null && s.isValid() && gameSurface.getWidth() > 0 && gameSurface.getHeight() > 0) {
+                nativeSetSurface(s);
+                surfaceReady = true;
+            }
+        }
         nativeSetActive(surfaceReady);
         refreshStatus.run();
     }
@@ -1668,6 +1683,13 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
         super.onWindowFocusChanged(focused);
         if (focused) {
             hideSystemBars();
+            if (resumed && !surfaceReady && gameSurface != null) {
+                android.view.Surface s = gameSurface.getHolder().getSurface();
+                if (s != null && s.isValid() && gameSurface.getWidth() > 0 && gameSurface.getHeight() > 0) {
+                    nativeSetSurface(s);
+                    surfaceReady = true;
+                }
+            }
             if (resumed && surfaceReady) nativeSetActive(true);
         } else {
             resetHardwareInput();

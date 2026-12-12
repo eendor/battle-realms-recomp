@@ -4,7 +4,7 @@
 [![Android API 24+](https://img.shields.io/badge/Android-7.0%2B%20(API%2024)-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/eendor/battle-realms-recomp/releases)
 [![ABI](https://img.shields.io/badge/ABI-arm64--v8a-blue?style=flat-square)](https://github.com/eendor/battle-realms-recomp/releases)
 [![License](https://img.shields.io/github/license/eendor/battle-realms-recomp?style=flat-square)](LICENSE)
-[![Android build](https://img.shields.io/badge/Android-v0.11.9-blue?style=flat-square)](#android-v0119)
+[![Android build](https://img.shields.io/badge/Android-v0.11.10-blue?style=flat-square)](#android-v01110)
 
 <a href='https://ko-fi.com/X0E22BZ8QV' target='_blank'><img height='36' style='border:0px;height:36px;' src='https://storage.ko-fi.com/cdn/kofi6.png?v=6' border='0' alt='Buy Me a Coffee at ko-fi.com' /></a>
 
@@ -13,7 +13,7 @@
   <br><sub>🎬 Running on a Xiaomi phone (Helio G95, Mali-G76) at its native 2400×1080 resolution.</sub>
 </p>
 
-📱 **Android v0.11.9:** [Download an APK](#android-downloads) or read [what changed](#android-v0119).
+📱 **Android v0.11.10:** [Download an APK](#android-downloads) or read [what changed](#android-v01110).
 
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app before installing. Tap **Scan app** — starting with v0.11.7, Standard editions remove the high-risk `REQUEST_INSTALL_PACKAGES` and `MANAGE_EXTERNAL_STORAGE` permissions and scan as safe. The app is built from the source in this repository and contains no game files.
@@ -84,14 +84,14 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Android downloads
 
-| v0.11.9 APK | What happens on launch | Import Mod |
+| v0.11.10 APK | What happens on launch | Import Mod |
 | --- | --- | --- |
-| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-recomp/BattleRealmsRecomp-v0.11.9-clean.apk) | Downloads game data if needed, then boots directly. | No |
-| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-recomp/BattleRealmsRecomp-v0.11.9-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
-| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
-| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
+| 🧹 [Clean](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-recomp/BattleRealmsRecomp-v0.11.10-clean.apk) | Downloads game data if needed, then boots directly. | No |
+| 🎮 [Launcher+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-recomp/BattleRealmsRecomp-v0.11.10-launcher-hud.apk) | Downloads missing game data automatically; opens the hub on subsequent launches. | Yes |
+| 📁 [BYO-Folder](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-byo-folder/BattleRealmsRecomp-v0.11.10-byo-folder.apk) | Select your PC game folder once; subsequent launches boot directly. | Yes |
+| 🗂️ [BYO-Folder+HUD](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-byo-folder/BattleRealmsRecomp-v0.11.10-byo-folder-hud.apk) | Opens the folder launcher with the shortcut HUD available in game. | Yes |
 
-[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.9-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.9-byo-folder)
+[Standard release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.10-recomp) · [BYO-Folder release](https://github.com/eendor/battle-realms-recomp/releases/tag/v0.11.10-byo-folder)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 Install the APK over the existing app to keep downloaded data, saves and the mod library. The four APKs share an application ID and signing certificate. Only one edition can be installed at a time. Standard Clean ignores any selected mod pack without deleting it.
@@ -100,19 +100,17 @@ Install the APK over the existing app to keep downloaded data, saves and the mod
 
 🚀 **First launch:** The standard editions use three direct ZIP mirrors (Hugging Face, Internet Archive, and Google Drive) with HTTP resume and failover. When no usable game folder is present, setup starts automatically. The temporary ZIP is removed after extraction. BYO editions read the supplied game folder in place and do not download the base game.
 
-<a id="android-v0119"></a>
+<a id="android-v01110"></a>
 
-## 🆕 Android v0.11.9
+## 🆕 Android v0.11.10
 
-- 🌐 **1-Tap Global Online PvP (Beta):** Automatically connects to the shared public virtual-LAN lobby (`10.240.0.0/24`, up to 250 players) when internet is available and silently falls back to local Wi-Fi LAN when offline — no room codes or manual setup. Open **Multiplayer** in-game to see and join all public matches, or toggle **Online PvP: ON/OFF** with 1 tap in the Launcher Hub, **⚙ HUD**, or **Display settings** (works in Clean too; zero extra Android permissions).
-- 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the Launcher Hub or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
-- 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
-- 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.
-- 📊 **Clean edition diagnostics fixed:** Startup cache logging no longer overwrites `diagnostics.txt` with all zeros before frames render, and opening **Share performance diagnostics** now flushes the live frame window first.
-- 🧩 **Multi-pack mod mounting & safer custom maps:** Layer a primary gameplay pack alongside an additional map-only pack (**Mods and custom maps**), guard `BitSet` routines (`0x4db55f` / `0x4db58f` / `0x4db605`) against null-pointer `0x00000000` crashes on broken legacy `.sam`/`.bre` custom maps, and display a clear warning if an outdated pre-1.60.1 `.xlsx` workbook exits with `ExitProcess(-1)`.
-- ⚡ **All v0.11.8 optimizations & fixes kept:** Native ARM64 math/3D/CRT/fog-of-war hooks, SEH-free D3D9 draws, 3D camera zoom/tilt/orbit (#35), mouse edge-scrolling (#36), 3 reliable mirrors, and Play Protect-safe permissions (`versionCode 24`).
+- 🖤 **Black screen on resume fixed (#38):** Always detaches and recreates the `EGLSurface` on surface resume/reattach (even when Android reuses the same `ANativeWindow` handle after locking the screen, minimizing, or switching apps), invalidates cached GL/FBO bindings on surface generation changes, coalesces `WM_ACTIVATEAPP` wake-up messages, and uses `singleTask` launch mode so returning to an active session never shows a black screen or resets overlays.
+- 🖱️ **Sideways mouse camera movement fixed (#37):** Uses window-relative hover coordinates (`getLocationInWindow`), pins near-border `ACTION_HOVER_EXIT` events instead of recentering the cursor, and snaps left/right edges against both viewport and display-cutout safe bounds so sideways mouse camera scrolling works alongside up/down on notched and widescreen phones.
+- ⚡ **Additional FPS improvements:** Caches the `Present` read-framebuffer attachment (eliminating per-frame `glCheckFramebufferStatus` stalls), skips redundant per-draw `ProgramKey` / `raster_state` / binding checks via state serials, and trims texture-stage uniform uploads (`u_tm`, `u_const`, `u_borders`, `u_bias`) to active stages.
+- 🌐 **Online PvP relay batching & quota protection:** Coalesces bursty outbound WebSocket frames (`proto = 5`), throttles duplicate Goldberg UDP discovery broadcasts over WAN (3.5 s), lengthens idle keepalives, and adds exponential quota-aware reconnect backoff (`15s → 300s`).
+- 🔢 **All v0.11.9 features & fixes included (`versionCode 25`):** 1-tap global Online PvP (250 slots) with silent offline LAN fallback, custom LAN player names, multi-pack mod + map mounting, custom-map `BitSet` crash guards, Clean diagnostics fix, touch HUD upgrade tooltips, peasant harvesting fix, and Play Protect-safe permissions.
 
-🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.9 cleanly.
+🔄 **Updating (#34):** v0.11 and later notify you of this release at startup. Install over your existing app to keep your downloaded game data, saves and mods. If Android shows **"App not installed"** when updating from the brief initial v0.11.5 upload (which used a different signing key before v0.11.5 was re-released), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
 
 ## 🎮 Controls
 

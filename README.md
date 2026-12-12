@@ -81,8 +81,8 @@ The game thread runs the translated game and records its drawing commands. A sep
 
 ## 📥 Download (Bring-Your-Own-Folder Edition)
 
-- **[BattleRealmsRecomp-v0.11.9-byo-folder.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
-- **[BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.9-byo-folder/BattleRealmsRecomp-v0.11.9-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
+- **[BattleRealmsRecomp-v0.11.10-byo-folder.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-byo-folder/BattleRealmsRecomp-v0.11.10-byo-folder.apk)** — clean edition: once your PC folder is set, boots straight into the game with no launcher popup and no HUD buttons
+- **[BattleRealmsRecomp-v0.11.10-byo-folder-hud.apk (~86 MB)](https://github.com/eendor/battle-realms-recomp/releases/download/v0.11.10-byo-folder/BattleRealmsRecomp-v0.11.10-byo-folder-hud.apk)** — Launcher Hub on startup plus the customizable shortcut HUD
 - [All GitHub Releases & Release Notes](https://github.com/eendor/battle-realms-recomp/releases)
 
 Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
@@ -91,7 +91,7 @@ Requires Android 7.0 (API 24) or newer on a 64-bit ARM device (`arm64-v8a`).
 
 1. Copy your PC **Battle Realms: Zen Edition `1.60.1` (DirectX 9)** folder onto your Android phone (for example `/sdcard/BattleRealms/` or `/sdcard/Download/BattleRealms/`).
    - Select the folder that contains `Battle_Realms_F.exe` and `Battle Realms.xlsx`, not an archive or a data subfolder. Keep the original game folders when copying the installation.
-2. Install one of the `BattleRealmsRecomp-v0.11.9-byo-folder*.apk` files and open it.
+2. Install one of the `BattleRealmsRecomp-v0.11.10-byo-folder*.apk` files and open it.
 3. Tap **1. Grant Storage** to allow direct in-place reading of your game folder.
 4. Tap **2. Browse Folder** and select your Battle Realms folder (or let the launcher auto-detect `/sdcard/BattleRealms`).
 5. Tap **Play**.
@@ -108,7 +108,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### 🔄 Updating
 
-Install the v0.11.9 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.9 cleanly.
+Install the v0.11.10 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
 
 ### ❌ If the folder is rejected
 
@@ -131,15 +131,12 @@ Android launchers (7.1+), you can also long-press the app icon and open
 distort the image. A physical notch or rounded corners may still cover the
 edges.
 
-## 🆕 What's new in v0.11.9-byo-folder
+## 🆕 What's new in v0.11.10-byo-folder
 
-- 🌐 **1-Tap Global Online PvP (Beta):** Automatically connects to the shared public virtual-LAN lobby (`10.240.0.0/24`, up to 250 players) when internet is available and silently falls back to local Wi-Fi LAN when offline — no room codes or manual setup. Open **Multiplayer** in-game to see and join all public matches, or toggle **Online PvP: ON/OFF** with 1 tap in the launcher, **⚙ HUD**, or **Display settings**.
-- 👤 **Custom LAN player name:** Replace the default `"GSE Orca"` nickname from **LAN player name** in the launcher or **Display settings** (writes `steam_settings/configs.user.ini` for the next launch).
-- 🌾 **Mid-game peasant rice & water harvesting fixed:** Tapping a rice patch, water source, or friendly Water Well with peasants selected now issues the harvest/water order even when another friendly peasant is already standing there, instead of switching selection to that worker.
-- 📖 **Building upgrade & Yin tooltips fixed on touch:** Touching match HUD buttons now hovers without immediately firing `DeskPress`, so holding (`~0.45 s`) or sliding across upgrade/technique buttons shows Battle Realms' native descriptions and Yin/Yang costs without buying; quick taps still activate normally.
-- 📊 **Clean edition diagnostics fixed:** Startup cache logging no longer overwrites `diagnostics.txt` with all zeros before frames render, and opening **Share performance diagnostics** now flushes the live frame window first.
-- 🧩 **Multi-pack mod mounting & safer custom maps:** Layer a primary gameplay pack alongside an additional map-only pack (**Mods and custom maps**), guard `BitSet` routines (`0x4db55f` / `0x4db58f` / `0x4db605`) against null-pointer `0x00000000` crashes on broken legacy `.sam`/`.bre` custom maps, and display a clear warning if an outdated pre-1.60.1 `.xlsx` workbook exits with `ExitProcess(-1)`.
-- 🔢 **Version code 24:** installs cleanly over v0.11.8 (`versionCode 23`) and earlier builds while keeping all v0.11.4–v0.11.8 performance optimizations, 3D camera zoom (#35), and mouse edge-scrolling fixes (#36).
+- 🖱️ **Sideways mouse camera movement fixed (#37):** Uses window-relative hover coordinates (`getLocationInWindow`), pins near-border `ACTION_HOVER_EXIT` events instead of recentering the cursor, and snaps left/right edges against both viewport and display-cutout safe bounds so sideways mouse camera scrolling works alongside up/down on notched and widescreen phones.
+- ⚡ **Additional FPS improvements:** Caches the `Present` read-framebuffer attachment (eliminating per-frame `glCheckFramebufferStatus` stalls), skips redundant per-draw `ProgramKey` / `raster_state` / binding checks via state serials, and trims texture-stage uniform uploads (`u_tm`, `u_const`, `u_borders`, `u_bias`) to active stages.
+- 🌐 **Online PvP relay batching & quota protection:** Coalesces bursty outbound WebSocket frames (`proto = 5`), throttles duplicate Goldberg UDP discovery broadcasts over WAN (3.5 s), lengthens idle keepalives, and adds exponential quota-aware reconnect backoff (`15s → 300s`).
+- 🔢 **Version code 25:** Installs cleanly over v0.11.9 (`versionCode 24`) and earlier builds while keeping all v0.11.9 features (1-tap global Online PvP with silent offline LAN fallback, custom LAN player name, two-layer mod + map mounting, custom-map `BitSet` crash guards, Clean diagnostics fix, touch HUD upgrade tooltips, and peasant harvesting fix).
 
 ## 🎮 Controls
 

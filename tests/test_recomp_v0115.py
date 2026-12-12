@@ -111,6 +111,20 @@ class FixesV0119(unittest.TestCase):
         self.assertTrue((ROOT / "recompapp/src/main/java/org/battlerealms/recomp/OnlinePvp.java").is_file())
         self.assertTrue((ROOT / "recompapp/src/main/java/org/battlerealms/recomp/PlayerProfile.java").is_file())
 
+    def test_resume_recreates_egl_surface_and_preserves_running_session(self):
+        plat = (RUNTIME / "gles_platform.c").read_text(encoding="utf-8")
+        self.assertIn("if (!next && !window) return;", plat)
+        self.assertIn("gles_surface_generation(void)", plat)
+        self.assertIn("if (!onscreen_bound)", plat)
+        present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
+        self.assertIn("dev->gl_surface_gen != surf_gen", present)
+        user32 = (RUNTIME / "win32_user32.c").read_text(encoding="utf-8")
+        self.assertIn("if (message == WM_ACTIVATEAPP)", user32)
+        manifest = (ROOT / "recompapp/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+        self.assertIn('android:launchMode="singleTask"', manifest)
+        boot = (ROOT / "recompapp/src/main/java/org/battlerealms/recomp/BootActivity.java").read_text(encoding="utf-8")
+        self.assertIn("if (guestStarted) {", boot)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -232,6 +232,12 @@ uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
     if (!gles_begin_present(swap_iv, &width, &height) ||
         width <= 0 || height <= 0) return D3D_OCCLUDED;
 
+    uint32_t surf_gen = gles_surface_generation();
+    if (dev->gl_surface_gen != surf_gen) {
+        dev->gl_surface_gen = surf_gen;
+        d3d_invalidate_gl_cache(dev);
+    }
+
     if (!dev->gpu_info_recorded) {
         dev->gpu_info_recorded = true;
         recomp_diag_set_gpu((const char *)glGetString(GL_RENDERER),

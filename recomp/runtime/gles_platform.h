@@ -43,5 +43,6 @@ void gles_set_gamma(const uint16_t ramp[3][256]);
 bool gles_get_gamma(uint16_t ramp[3][256]);
 int gles_begin_present(int interval, int *width, int *height);
 int gles_end_present(uint64_t frame, int width, int height);
+uint32_t gles_surface_generation(void);
 
 #endif

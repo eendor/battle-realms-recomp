@@ -1438,11 +1438,32 @@ void recomp_touch_frame(Cpu *cpu) {
             frame.destination.bottom > frame.destination.top) {
             Pixel p = map_point(frame, hover);
             if (world_ready(top_panel(active_desk()))) {
-                float edge = 8.0f * atomic_load(&dp_scale);
-                if (hover.x <= frame.destination.left + edge) p.x = frame.source.left;
-                else if (hover.x >= frame.destination.right - 1.0f - edge) p.x = frame.source.right - 1;
-                if (hover.y <= frame.destination.top + edge) p.y = frame.source.top;
-                else if (hover.y >= frame.destination.bottom - 1.0f - edge) p.y = frame.source.bottom - 1;
+                float edge_x = 16.0f * atomic_load(&dp_scale);
+                float edge_y = 12.0f * atomic_load(&dp_scale);
+                int left_edge = frame.destination.left;
+                int right_edge = frame.destination.right;
+                int top_edge = frame.destination.top;
+                int bottom_edge = frame.destination.bottom;
+                if (frame.safe.right > frame.safe.left) {
+                    if (frame.safe.left > left_edge) left_edge = frame.safe.left;
+                    if (frame.safe.right < right_edge) right_edge = frame.safe.right;
+                }
+                if (frame.safe.bottom > frame.safe.top) {
+                    if (frame.safe.top > top_edge) top_edge = frame.safe.top;
+                    if (frame.safe.bottom < bottom_edge) bottom_edge = frame.safe.bottom;
+                }
+                if (hover.x <= left_edge + edge_x) p.x = frame.source.left;
+                else if (hover.x >= right_edge - 1.0f - edge_x) {
+                    p.x = frame.source.right - 1;
+                    int vw = (int)recomp_read32(VideoWidthGlobal);
+                    if (vw - 1 > p.x) p.x = vw - 1;
+                }
+                if (hover.y <= top_edge + edge_y) p.y = frame.source.top;
+                else if (hover.y >= bottom_edge - 1.0f - edge_y) {
+                    p.y = frame.source.bottom - 1;
+                    int vh = (int)recomp_read32(VideoHeightGlobal);
+                    if (vh - 1 > p.y) p.y = vh - 1;
+                }
                 win32_set_cursor_pos(p.x, p.y);
                 world_point(p);
                 if (gesture.mode == Idle && !hud_hit(cpu, p) && !call(cpu, 0x4e49bf, 0, 0, NULL)) {

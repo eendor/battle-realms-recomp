@@ -252,17 +252,37 @@ uint32_t d3d_present_frame(D3dDevice *dev, D3dSurface *surface, D3dRect from,
     uint16_t ramp[3][256];
     bool gamma = gles_get_gamma(ramp);
 
-    if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL, false)) {
-        d3d_invalidate_gl_cache(dev);
-        return D3D_INVALIDCALL;
-    }
-    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
-    glDisable(GL_SCISSOR_TEST);
-    glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
     D3dCompositor *c = gamma || bar.cell_size ? compositor(dev) : NULL;
     if (c) {
+        if (!d3d_prepare_image(surface->image)) {
+            d3d_invalidate_gl_cache(dev);
+            return D3D_INVALIDCALL;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         composite(dev, c, surface, frame, width, height, bar, gamma, ramp);
     } else {
+        if (dev->gl_read_fb_bound && surface->image->name != 0 &&
+            dev->gl_read_fb_tex == surface->image->name &&
+            dev->gl_read_fb_face == surface->face &&
+            dev->gl_read_fb_level == surface->level &&
+            surface->image->uploaded_lod == surface->image->r_lod) {
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, dev->read_fb);
+        } else {
+            if (!d3d_attach(GL_READ_FRAMEBUFFER, dev->read_fb, surface, NULL, false)) {
+                dev->gl_read_fb_bound = false;
+                d3d_invalidate_gl_cache(dev);
+                return D3D_INVALIDCALL;
+            }
+            dev->gl_read_fb_bound = true;
+            dev->gl_read_fb_tex = surface->image->name;
+            dev->gl_read_fb_face = surface->face;
+            dev->gl_read_fb_level = surface->level;
+        }
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
+        glDisable(GL_SCISSOR_TEST);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         if (to.left || to.top || to.right != width || to.bottom != height) {
             const float black[] = {0, 0, 0, 1};
             glClearBufferfv(GL_COLOR, 0, black);

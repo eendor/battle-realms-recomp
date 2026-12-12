@@ -275,6 +275,8 @@ void d3d_invalidate_gl_cache(D3dDevice *dev) {
     dev->gl_fbo_bound = false;
     dev->gl_program = 0;
     dev->gl_raster_valid = false;
+    dev->gl_key_program = NULL;
+    ++dev->gl_state_serial;
     memset(dev->gl_tex, 0, sizeof(dev->gl_tex));
 }
 

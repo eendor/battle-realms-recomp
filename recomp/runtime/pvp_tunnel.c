@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
 enum {
@@ -55,6 +56,21 @@ static uint16_t g_next_conn_id = 1000;
 static int g_udp_inject_fd = -1;
 static int g_wake_pipe[2] = { -1, -1 };
 static bool g_pump_started = false;
+static uint32_t g_last_bcast_hash = 0;
+static uint16_t g_last_bcast_port = 0;
+static int64_t g_last_bcast_ms = 0;
+
+static int64_t pvp_now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint32_t pvp_fnv1a(const uint8_t *data, size_t len) {
+    uint32_t h = 2166136261u;
+    for (size_t i = 0; i < len; ++i) h = (h ^ data[i]) * 16777619u;
+    return h;
+}
 
 static inline bool is_virtual_subnet(uint32_t ip_be) {
     uint32_t h = ntohl(ip_be);
@@ -310,7 +326,25 @@ bool pvp_tunnel_udp_send(int fd, const struct sockaddr *dst, socklen_t dst_len,
     }
     uint16_t src_port = socket_local_port(fd);
     uint16_t dst_port = ntohs(sin->sin_port);
-    send_relay_frame(dst_slot, PVP_PROTO_UDP, 0, src_port, dst_port, payload, payload_len);
+    // Throttle identical UDP broadcast discovery beacons over the WAN relay
+    // (local LAN still receives every broadcast) to avoid burning relay quota.
+    bool send_now = true;
+    if (dst_slot == 0) {
+        int64_t now = pvp_now_ms();
+        uint32_t h = pvp_fnv1a(payload, payload_len);
+        pthread_mutex_lock(&g_lock);
+        if (dst_port == g_last_bcast_port && h == g_last_bcast_hash && (now - g_last_bcast_ms) < 3500LL) {
+            send_now = false;
+        } else {
+            g_last_bcast_port = dst_port;
+            g_last_bcast_hash = h;
+            g_last_bcast_ms = now;
+        }
+        pthread_mutex_unlock(&g_lock);
+    }
+    if (send_now) {
+        send_relay_frame(dst_slot, PVP_PROTO_UDP, 0, src_port, dst_port, payload, payload_len);
+    }
     if (payload != stack_buf) free(payload);
     if (virtual_only) *virtual_only = v_only;
     return true;

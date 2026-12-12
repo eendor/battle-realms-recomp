@@ -212,6 +212,7 @@ struct D3dDevice {
     uint64_t state_dirty[D3D_STATE_WORDS];
     uint32_t state_dirty_mask;
     bool bindings_dirty;
+    bool bind_unsent;
     D3dBindings bind, sent_bind;
     uint32_t bind_handles[D3D_BIND_SLOTS];
     uint32_t bind_serial;
@@ -231,6 +232,12 @@ struct D3dDevice {
     GLuint gl_fbo_color_tex, gl_fbo_depth_tex;
     unsigned gl_fbo_color_face, gl_fbo_color_level, gl_fbo_depth_level;
     bool gl_fbo_stencil;
+    bool gl_read_fb_bound;
+    GLuint gl_read_fb_tex;
+    unsigned gl_read_fb_face, gl_read_fb_level;
+    uint32_t gl_state_serial, gl_raster_serial, gl_key_serial;
+    void *gl_key_program;
+    D3dImage *gl_key_images[D3D_STAGES];
     GLuint gl_program;
     uint32_t gl_attr_mask;
     GLuint up_attr_buffer;

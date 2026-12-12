@@ -39,10 +39,15 @@ class MouseFixes(unittest.TestCase):
         hover = hover[:hover.index("if (ocount) {")]
         self.assertIn("if (hover.x >= 0 && hover.y >= 0 &&", hover)
         self.assertNotIn("if (contains(frame.destination, hover))", hover)
-        # Edge-scrolling (#36): snap near border to exact edge pixel and always update world_point.
+        # Edge-scrolling (#36, #37): snap near border (including safe cutout edges) and always update world_point.
         self.assertIn("p.x = frame.source.left;", hover)
         self.assertIn("p.x = frame.source.right - 1;", hover)
+        self.assertIn("frame.safe.left", hover)
+        self.assertIn("frame.safe.right", hover)
         self.assertLess(hover.index("world_point(p);"), hover.index("!hud_hit(cpu, p)"))
+        boot = (ROOT / "recompapp/src/main/java/org/battlerealms/recomp/BootActivity.java").read_text(encoding="utf-8")
+        self.assertIn("getLocationInWindow(surfaceLocation)", boot)
+        self.assertIn("action == MotionEvent.ACTION_HOVER_EXIT", boot)
 
     def test_camera_3d_zoom_tilt_and_orbit(self):
         touch = (RUNTIME / "game_touch.c").read_text(encoding="utf-8")
@@ -74,8 +79,11 @@ class PerformancePathV0118(unittest.TestCase):
     def test_runtime_optimizations_without_regressions(self):
         ffp = (RUNTIME / "d3d9_ffp.c").read_text(encoding="utf-8")
         self.assertIn("#define CHANGED(i)", ffp)
+        self.assertIn("gl_raster_serial == dev->gl_state_serial", ffp)
+        self.assertIn("dev->gl_key_program", ffp)
         self.assertIn("recomp_cpu_allow_all();", ffp)
         present = (RUNTIME / "d3d9_present.c").read_text(encoding="utf-8")
+        self.assertIn("dev->gl_read_fb_bound", present)
         self.assertNotIn("prefer_fast_gl", present)
         self.assertIn("recomp_perfhint_set_target_ns(fps > 0 ? (1000000000LL / fps) : 16666667LL);", present)
         hint = (RUNTIME / "android_perfhint.c").read_text(encoding="utf-8")

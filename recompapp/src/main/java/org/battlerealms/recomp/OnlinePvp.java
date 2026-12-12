@@ -41,7 +41,12 @@ final class OnlinePvp {
     private static final String RELAY_HOST =
         "br-pvp-relay" + "." + "s-rgamartin" + ".workers.dev";
     private static final String RELAY_WSS = "wss://" + RELAY_HOST;
-    private static final long RETRY_DELAY_MS = 15000L;
+    private static final long RETRY_BASE_MS = 15000L;
+    private static final long RETRY_MAX_MS = 300000L;
+    private static final long BATCH_WINDOW_MS = 18L;
+    private static final int BATCH_MAX_FRAMES = 24;
+    private static final int BATCH_MAX_BYTES = 24576;
+    private static final int KEEPALIVE_SEC = 50;
 
     static {
         System.loadLibrary("recompjni");
@@ -61,6 +66,7 @@ final class OnlinePvp {
     private static volatile int activePeerCount = 0;
     private static volatile Context appContext;
     private static volatile boolean retryScheduled;
+    private static volatile int consecutiveFailures = 0;
 
     private OnlinePvp() {}
 
@@ -196,11 +202,14 @@ final class OnlinePvp {
             session.startAndWaitWelcome(6000);
             synchronized (LOCK) {
                 connecting = false;
+                consecutiveFailures = 0;
             }
             notifyListeners();
         } catch (Exception e) {
-            Log.i(TAG, "Online PvP unavailable (LAN fallback): " + e.getMessage());
+            String msg = e.getMessage();
+            Log.i(TAG, "Online PvP unavailable (LAN fallback): " + msg);
             Session old;
+            boolean quotaHit = msg != null && (msg.contains("429") || msg.contains("503") || msg.contains("529"));
             synchronized (LOCK) {
                 old = activeSession;
                 activeSession = null;
@@ -208,14 +217,17 @@ final class OnlinePvp {
                 activeSlot = 0;
                 activeVip = "";
                 activePeerCount = 0;
+                if (quotaHit) consecutiveFailures = 5;
+                else if (consecutiveFailures < 5) consecutiveFailures++;
             }
             if (old != null) old.close();
             try { nativeSetSlot(0); } catch (Throwable ignored) {}
             notifyListeners();
             if (userInitiated && appContext != null && isEnabled(appContext)) {
-                MAIN.post(() -> Toast.makeText(appContext,
-                    "No internet — using local LAN (will auto-connect when online)",
-                    Toast.LENGTH_SHORT).show());
+                String toastMsg = quotaHit
+                    ? "Online PvP relay busy — using local LAN"
+                    : "No internet — using local LAN (will auto-connect when online)";
+                MAIN.post(() -> Toast.makeText(appContext, toastMsg, Toast.LENGTH_SHORT).show());
             }
             scheduleRetry();
         }
@@ -224,16 +236,19 @@ final class OnlinePvp {
     private static void scheduleRetry() {
         Context ctx = appContext;
         if (ctx == null || !isEnabled(ctx)) return;
+        long delayMs;
         synchronized (LOCK) {
             if (retryScheduled || activeSession != null || connecting) return;
             retryScheduled = true;
+            int exp = Math.max(0, Math.min(4, consecutiveFailures));
+            delayMs = Math.min(RETRY_MAX_MS, RETRY_BASE_MS << exp);
         }
         MAIN.postDelayed(() -> {
             synchronized (LOCK) {
                 retryScheduled = false;
             }
             ensureConnectedAsync(false);
-        }, RETRY_DELAY_MS);
+        }, delayMs);
     }
 
     /** Minimal RFC 6455 WSS client using standard Android SSLSocket. */
@@ -450,15 +465,68 @@ final class OnlinePvp {
 
         private void writeLoop() {
             byte[] mask = new byte[4];
+            ByteArrayOutputStream batch = new ByteArrayOutputStream(4096);
             try {
                 while (!closed) {
-                    OutFrame f = sendQueue.poll(20, TimeUnit.SECONDS);
+                    OutFrame first = sendQueue.poll(KEEPALIVE_SEC, TimeUnit.SECONDS);
                     if (closed) break;
-                    if (f == null) {
+                    if (first == null) {
                         // Cloudflare DO auto-response keepalive (0 compute cost)
-                        f = new OutFrame(0x01, "ping".getBytes(StandardCharsets.US_ASCII));
+                        writeMaskedFrame(0x01, "ping".getBytes(StandardCharsets.US_ASCII), mask);
+                        continue;
                     }
-                    writeMaskedFrame(f.opcode, f.data, mask);
+                    if (first.opcode != 0x02) {
+                        writeMaskedFrame(first.opcode, first.data, mask);
+                        continue;
+                    }
+                    // Coalesce bursty outbound packets within a short window into a single
+                    // proto=5 batch frame to dramatically reduce relay WebSocket requests.
+                    long deadline = System.nanoTime() + BATCH_WINDOW_MS * 1_000_000L;
+                    int count = 1;
+                    int payloadBytes = 8 + 2 + first.data.length;
+                    batch.reset();
+                    while (!closed && count < BATCH_MAX_FRAMES && payloadBytes < BATCH_MAX_BYTES) {
+                        OutFrame next = sendQueue.peek();
+                        if (next == null) {
+                            long remNs = deadline - System.nanoTime();
+                            if (remNs <= 0L) break;
+                            next = sendQueue.poll(remNs, TimeUnit.NANOSECONDS);
+                            if (next == null) break;
+                        } else {
+                            if (next.opcode != 0x02) break;
+                            if (payloadBytes + 2 + next.data.length > BATCH_MAX_BYTES) break;
+                            next = sendQueue.poll();
+                            if (next == null) break;
+                        }
+                        if (next.opcode != 0x02) {
+                            // Flush current data before sending control frame.
+                            if (count == 1) {
+                                writeMaskedFrame(0x02, first.data, mask);
+                            } else {
+                                writeMaskedFrame(0x02, batch.toByteArray(), mask);
+                            }
+                            writeMaskedFrame(next.opcode, next.data, mask);
+                            count = 0;
+                            break;
+                        }
+                        if (count == 1) {
+                            // Initialize proto=5 batch header + first subframe
+                            batch.write(new byte[] {0, 0, 5, 0, 0, 0, 0, 0});
+                            batch.write((first.data.length >> 8) & 0xFF);
+                            batch.write(first.data.length & 0xFF);
+                            batch.write(first.data);
+                        }
+                        batch.write((next.data.length >> 8) & 0xFF);
+                        batch.write(next.data.length & 0xFF);
+                        batch.write(next.data);
+                        payloadBytes += 2 + next.data.length;
+                        count++;
+                    }
+                    if (count == 1) {
+                        writeMaskedFrame(0x02, first.data, mask);
+                    } else if (count > 1) {
+                        writeMaskedFrame(0x02, batch.toByteArray(), mask);
+                    }
                 }
             } catch (InterruptedException ignored) {
             } catch (IOException e) {

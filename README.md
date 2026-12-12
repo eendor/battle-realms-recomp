@@ -39,10 +39,11 @@ You supply the PC game folder on your phone. BYO reads it in place without downl
 > [!NOTE]
 > 🛡️ **Google Play Protect.** These APKs are installed from GitHub, not Google Play, so Play Protect may offer to scan the app or warn that it comes from an unknown developer. Tap **Scan app**, or **More details → Install anyway**. The app is built from the source in this repository and contains no game files. v0.11.4 was blocked as a "Harmful app"; v0.11.5 and later remove the two v0.11.4 additions behind that block and install normally. If Play Protect blocks a release, report the exact message in an issue.
 
-> [!TIP]
-> 🌐 **Help fund online multiplayer.** Many players have asked for internet matches. Today multiplayer works only on the same Wi-Fi or hotspot. Mobile networks don't let phones accept incoming connections, so playing over the internet needs a server. The plan is a public game list where you can host or join a match from anywhere, plus a relay that carries the match traffic between players.
->
-> Building it starts once donations can cover the server for the long term (hosting, bandwidth and upkeep). If you'd like online play, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention "online server" in your message. Progress will be posted here.
+> [!IMPORTANT]
+> 🌐 **Online PvP (Beta) server limit & v0.11.9 update notice:**
+> - **v0.11.9 users — please update to v0.11.10:** Early `v0.11.9` builds send unbatched relay packets and reconnect every 15 seconds, which burns through the shared Online PvP relay quota very quickly. **v0.11.10** adds packet batching, broadcast throttling, and backoff so everyone can play longer.
+> - **Cloudflare Workers free-tier cap ($5/month to remove):** Online PvP currently runs on Cloudflare Workers' free plan (capped at 100,000 requests/day, resetting daily at `00:00 UTC` / `8:00 AM PHT`). When the daily cap is hit, the app automatically falls back to local Wi-Fi LAN until the next reset.
+> - **Help keep Online PvP online 24/7:** Keeping the relay on **Cloudflare Workers Paid costs $5/month** and removes the tight daily free-tier cap. If you'd like to help cover the monthly relay upkeep, please support it on **[Ko-fi](https://ko-fi.com/X0E22BZ8QV)** and mention `"online server"` in your message.
 
 ## 📸 Screenshots
 
@@ -62,7 +63,7 @@ You supply the PC game folder on your phone. BYO reads it in place without downl
 | 👆 | **Touch controls** | Tap to select and order, tap again to run, hold and drag for a selection box, hold a button to read it. HUD editions add shortcut buttons (G, F, SA, SC, control groups). |
 | 🖱️ | **Mouse and keyboard** | USB or Bluetooth: click to select, right click to order, middle drag to pan, wheel to zoom, physical hotkeys. |
 | 🧩 | **Mods and maps** | **Import Mod** takes data ZIPs, `.bre`/`.sam` maps and gameplay workbooks without touching the base game. |
-| 🤝 | **LAN multiplayer** | Play on the same Wi-Fi or hotspot. Online servers are planned; see the funding note above. |
+| 🤝 | **LAN & Online PvP (Beta)** | Auto-connects to the shared public Online PvP lobby when internet is available (falls back silently to local LAN when offline). Toggle ON/OFF with 1 tap from the launcher, **⚙ HUD**, or **Display settings**. |
 | 📊 | **Diagnostics** | **Share performance diagnostics** reports FPS, frame times, draw calls, memory and freezes. |
 
 ## 🏗️ How it works
@@ -108,7 +109,7 @@ Choose a compatible data ZIP, loose map (`.bre` or `.sam`), or Zen 1.60.1 gamepl
 
 ### 🔄 Updating
 
-Install the v0.11.10 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
+**All v0.11.9 BYO users should update to v0.11.10** to get Online PvP relay batching/throttling (helping avoid the free-tier daily server limit), plus the #37 mouse and #38 black-screen-on-resume fixes. Install the v0.11.10 BYO APK over the previous version to retain the folder selection, settings and saves. BYO does not include the standard editions’ in-app update check, so an earlier BYO install is not notified of this update. If Android shows **"App not installed"** when updating from the brief early v0.11.5 release-key build (#34), uninstall that build completely (leave "Keep app data" unchecked) and install v0.11.10 cleanly.
 
 ### ❌ If the folder is rejected
 

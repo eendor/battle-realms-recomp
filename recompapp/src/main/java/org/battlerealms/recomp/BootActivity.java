@@ -520,13 +520,36 @@ public final class BootActivity extends Activity implements SurfaceHolder.Callba
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
         // Keep hover, scroll and drag motion flowing to the game surface even
         // when the pointer crosses the Android HUD overlay or screen border so
-        // edge-scrolling works reliably (#36).
+        // edge-scrolling works reliably (#36, #37).
         if (gameSurface != null && MouseCursorView.isMouse(event)) {
             int action = event.getActionMasked();
             if (gameMouseButtons != 0 || (gameInputReady() && (action == MotionEvent.ACTION_HOVER_MOVE
-                    || action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_SCROLL))) {
-                gameSurface.getLocationOnScreen(surfaceLocation);
-                if (onSurfaceMouse(event, event.getRawX() - surfaceLocation[0], event.getRawY() - surfaceLocation[1]))
+                    || action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_EXIT
+                    || action == MotionEvent.ACTION_SCROLL))) {
+                gameSurface.getLocationInWindow(surfaceLocation);
+                float sx = event.getX() - surfaceLocation[0];
+                float sy = event.getY() - surfaceLocation[1];
+                int sw = gameSurface.getWidth();
+                int sh = gameSurface.getHeight();
+                if (action == MotionEvent.ACTION_HOVER_EXIT && sw > 0 && sh > 0) {
+                    float border = dp(28);
+                    boolean nearBorder = sx <= border || sx >= sw - border
+                            || sy <= border || sy >= sh - border;
+                    if (nearBorder && gameMouseButtons == 0) {
+                        sx = Math.max(0f, Math.min(sw - 1f, sx));
+                        sy = Math.max(0f, Math.min(sh - 1f, sy));
+                        if (mouseCursor != null) mouseCursor.moveTo(sx, sy);
+                        nativeMouse(sx, sy, 0, 0f,
+                            KeyEvent.normalizeMetaState(event.getMetaState()), event.getEventTime());
+                        return true;
+                    }
+                }
+                if (sw > 0 && sh > 0 && action != MotionEvent.ACTION_HOVER_EXIT
+                        && action != MotionEvent.ACTION_CANCEL) {
+                    sx = Math.max(0f, Math.min(sw - 1f, sx));
+                    sy = Math.max(0f, Math.min(sh - 1f, sy));
+                }
+                if (onSurfaceMouse(event, sx, sy))
                     return true;
             }
         }

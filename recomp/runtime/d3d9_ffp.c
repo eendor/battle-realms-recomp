@@ -707,8 +707,8 @@ static void program_state(D3dDevice *dev, Program *p) {
         p->ep_proj = ep->proj;
     }
     if (p->ep_texmat != ep->texmat) {
-        if (p->tex_matrices >= 0)
-            glUniformMatrix4fv(p->tex_matrices, D3D_STAGES, GL_FALSE, s->transforms[16]);
+        if (p->tex_matrices >= 0 && p->key.stages > 0)
+            glUniformMatrix4fv(p->tex_matrices, p->key.stages, GL_FALSE, s->transforms[16]);
         p->ep_texmat = ep->texmat;
     }
     if (p->ep_viewport != ep->viewport) {
@@ -780,23 +780,23 @@ static void program_state(D3dDevice *dev, Program *p) {
         p->ep_lights = ep->lights;
     }
     if (p->ep_tss_const != ep->tss_const) {
-        if (p->constants >= 0) {
+        if (p->constants >= 0 && p->key.stages > 0) {
             float constants[D3D_STAGES][4];
-            for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->tss[i][32], constants[i]);
-            glUniform4fv(p->constants, D3D_STAGES, constants[0]);
+            for (unsigned i = 0; i < p->key.stages; ++i) d3d_argb(s->tss[i][32], constants[i]);
+            glUniform4fv(p->constants, p->key.stages, constants[0]);
         }
         p->ep_tss_const = ep->tss_const;
     }
     if (p->ep_sampler_misc != ep->sampler_misc) {
-        if (p->borders >= 0) {
+        if (p->borders >= 0 && p->key.stages > 0) {
             float borders[D3D_STAGES][4];
-            for (unsigned i = 0; i < D3D_STAGES; ++i) d3d_argb(s->sampler[i][4], borders[i]);
-            glUniform4fv(p->borders, D3D_STAGES, borders[0]);
+            for (unsigned i = 0; i < p->key.stages; ++i) d3d_argb(s->sampler[i][4], borders[i]);
+            glUniform4fv(p->borders, p->key.stages, borders[0]);
         }
-        if (p->bias >= 0) {
+        if (p->bias >= 0 && p->key.stages > 0) {
             float bias[D3D_STAGES];
-            for (unsigned i = 0; i < D3D_STAGES; ++i) bias[i] = float_state(s->sampler[i][8]);
-            glUniform1fv(p->bias, D3D_STAGES, bias);
+            for (unsigned i = 0; i < p->key.stages; ++i) bias[i] = float_state(s->sampler[i][8]);
+            glUniform1fv(p->bias, p->key.stages, bias);
         }
         p->ep_sampler_misc = ep->sampler_misc;
     }
@@ -896,6 +896,9 @@ static void capability(GLenum cap, bool enabled) {
 // pipeline lookups on every one. Code that changes GL state elsewhere clears
 // gl_raster_valid (d3d_invalidate_gl_cache), which re-applies everything.
 static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
+    if (__builtin_expect(dev->gl_raster_valid && dev->gl_raster_serial == dev->gl_state_serial &&
+                         dev->gl_depth_buf == depth_buffer && dev->gl_has_alpha == has_alpha, 1))
+        return;
     const D3dState *s = &dev->rstate;
     const uint32_t *r = s->rs;
     const D3dViewport *v = &s->viewport;
@@ -917,8 +920,10 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
     bool scissor_changed = all || memcmp(&dev->gl_scissor, &s->scissor, sizeof(s->scissor)) != 0;
     if (!all && !viewport_changed && dev->gl_depth_buf == depth_buffer &&
         dev->gl_has_alpha == has_alpha && (!r[174] || !scissor_changed) &&
-        memcmp(o, snap, sizeof(snap)) == 0)
+        memcmp(o, snap, sizeof(snap)) == 0) {
+        dev->gl_raster_serial = dev->gl_state_serial;
         return;
+    }
 #define CHANGED(i) (all || o[i] != snap[i])
     if (viewport_changed) {
         glViewport(v->x, v->y, v->width, v->height);
@@ -995,6 +1000,7 @@ static void raster_state(D3dDevice *dev, bool depth_buffer, bool has_alpha) {
 #undef CHANGED
 
     dev->gl_raster_valid = true;
+    dev->gl_raster_serial = dev->gl_state_serial;
     dev->gl_depth_buf = depth_buffer;
     dev->gl_has_alpha = has_alpha;
     dev->gl_viewport = *v;
@@ -1441,16 +1447,28 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
         AUDIT("Framebuffer");
         return;
     }
-    ProgramKey key;
+    Program *program;
     D3dImage *images[D3D_STAGES];
-    make_key(s, dev->rbind.textures, layout, &key, images);
-    Program *program = find_program(dev, &key);
-    if (!program || !program->handle) {
-        AUDIT("Program");
-        return;
+    D3dImage *const *draw_images;
+    if (__builtin_expect(dev->gl_cache_valid && dev->gl_key_program &&
+                         dev->gl_key_serial == dev->gl_state_serial, 1)) {
+        program = (Program *)dev->gl_key_program;
+        draw_images = dev->gl_key_images;
+    } else {
+        ProgramKey key;
+        make_key(s, dev->rbind.textures, layout, &key, images);
+        program = find_program(dev, &key);
+        if (!program || !program->handle) {
+            AUDIT("Program");
+            return;
+        }
+        dev->gl_key_program = program;
+        dev->gl_key_serial = dev->gl_state_serial;
+        memcpy(dev->gl_key_images, images, sizeof(images));
+        draw_images = dev->gl_key_images;
     }
     program_state(dev, program);
-    if (!bind_textures(dev, &key, target, images)) {
+    if (!bind_textures(dev, &program->key, target, draw_images)) {
         AUDIT("Textures");
         return;
     }
@@ -1508,6 +1526,7 @@ void d3d_ffp_draw(D3dDevice *dev, const D3dDrawCall *call) {
 }
 
 void d3d_ffp_destroy(D3dDevice *dev) {
+    dev->gl_key_program = NULL;
     if (!dev->programs) return;
     for (unsigned i = 0; i < ARRAY_COUNT(dev->programs->buckets); ++i) {
         Program *p = dev->programs->buckets[i];

@@ -63,6 +63,10 @@ static void forget_texture(GLuint name) {
             if (dev->gl_tex[unit] == name) dev->gl_tex[unit] = 0;
         if (dev->gl_fbo_color_tex == name || dev->gl_fbo_depth_tex == name)
             dev->gl_fbo_bound = false;
+        if (dev->gl_read_fb_tex == name)
+            dev->gl_read_fb_bound = false;
+        dev->gl_key_program = NULL;
+        ++dev->gl_state_serial;
     }
 }
 
@@ -138,6 +142,7 @@ void d3d_mark_state(D3dDevice *dev, const void *member, size_t size) {
 
 void d3d_mark_state_all(D3dDevice *dev) {
     dev->bindings_dirty = true;
+    dev->bind_unsent = true;
     for (size_t chunk = 0; chunk < D3D_STATE_CHUNKS; ++chunk) mark_chunk(dev, chunk);
 }
 
@@ -206,6 +211,7 @@ static void resolve_bindings(D3dDevice *dev) {
         }
     }
     dev->bind_serial = serial;
+    dev->bind_unsent = true;
 }
 
 enum { STATE_EPOCHS = 1, STATE_BINDINGS = 2 };
@@ -230,6 +236,7 @@ static void apply_state_payload(D3dDevice *dev, uint32_t flags, uint32_t chunks,
         memcpy(&chunk, in, 4);
         memcpy(state + (size_t)chunk * D3D_STATE_CHUNK, in + 4, chunk_bytes(chunk));
     }
+    ++dev->gl_state_serial;
 }
 
 static void run_state(void *payload) {
@@ -248,6 +255,7 @@ static void pack_state_payload(D3dDevice *dev, bool epochs, bool bindings, uint3
         memcpy(out, &dev->bind, sizeof(dev->bind));
         out += sizeof(dev->bind);
         dev->sent_bind = dev->bind;
+        dev->bind_unsent = false;
     }
     const uint8_t *state = (const uint8_t *)&dev->state;
     dev->state_dirty_mask = 0;
@@ -270,7 +278,7 @@ static void pack_state_payload(D3dDevice *dev, bool epochs, bool bindings, uint3
 static bool sync_state(D3dDevice *dev) {
     resolve_bindings(dev);
     bool epochs = memcmp(&dev->ep, &dev->sent_ep, sizeof(dev->ep)) != 0;
-    bool bindings = memcmp(&dev->bind, &dev->sent_bind, sizeof(dev->bind)) != 0;
+    bool bindings = dev->bind_unsent;
     uint32_t chunks = 0;
     uint32_t dmask = dev->state_dirty_mask;
     for (uint32_t m = dmask; m; m &= m - 1u) {
@@ -556,7 +564,7 @@ uint32_t d3d_record_draw(D3dDevice *dev, uint32_t type, uint32_t primitives, int
     size_t data_bytes = vertex_bytes || index_bytes ? align16(vertex_bytes) + index_bytes : 0;
 
     bool epochs = memcmp(&dev->ep, &dev->sent_ep, sizeof(dev->ep)) != 0;
-    bool bindings = memcmp(&dev->bind, &dev->sent_bind, sizeof(dev->bind)) != 0;
+    bool bindings = dev->bind_unsent;
     uint32_t chunks = 0;
     uint32_t dmask = dev->state_dirty_mask;
     for (uint32_t m = dmask; m; m &= m - 1u) {
